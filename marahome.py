@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6r"
+VERSION = "0.6s"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -416,6 +416,11 @@ def load_system_prompt(username=None) -> str:
     if _t1.exists():
         parts.append(_t1.read_text())
     d = _user_memory_dir(username)
+    # S06 (0.6s): the memory box is a real fence now. A share principal with
+    # allow_memory=0 (the default) gets its memory namespace NEVER projected -
+    # not even files the include-memories box copied at creation. Fail-closed.
+    if (username or "").startswith("share-") and not _share_memory_allowed(username):
+        d = None  # cheap prefix belt: _share_memory_allowed is the real fence
     if d is not None and d.exists():
         for f in sorted(d.glob("*.md")):
             try:
@@ -925,7 +930,7 @@ def _share_public_row(sh):
             "enabled": bool(int(sh["enabled"] or 0)), "created_at": sh["created_at"],
             "expires_at": sh["expires_at"], "alive": _share_alive(sh),
             "url": "/share/" + sh["id"]}
-def share_create(owner_username, label, expires_days):
+def share_create(owner_username, label, expires_days, include_mem=False):
     """Creation ceremony (canon): random principal + random password shown
     ONCE. Persona copied into the share's OWN settings row; the sharer's
     Tier-1 copy is snapshotted ONLY when they keep one (the owner's Tier 1 IS
@@ -979,6 +984,12 @@ def share_create(owner_username, label, expires_days):
                  expires_at, time.time(), has_t1))
         if _persona:
             set_setting("custom_instructions", _persona, principal)
+        # S06 (0.6s): the include-memories box (canon ruling 5) - the ONE
+        # deliberate exception to an empty share namespace. One-way copy,
+        # capped; originals untouched; projection still gated by allow_memory.
+        _mem_n = 0
+        if include_mem:
+            _mem_n = _share_copy_memories_at_creation(share_get(sid), owner_username)
     except Exception:
         log.exception("S06: share create rollback for %s", owner_username)
         try:
@@ -988,8 +999,11 @@ def share_create(owner_username, label, expires_days):
             pass
         return None, "share creation failed - nothing was kept", None
     _SP_CACHE.pop(principal, None)
-    log_event(owner_username, "share.create", share_id=sid)
-    return _share_public_row(share_get(sid)), None, pw
+    log_event(owner_username, "share.create", share_id=sid, memories_copied=_mem_n)
+    _row = _share_public_row(share_get(sid))
+    if _mem_n:
+        _row["memories_copied"] = _mem_n
+    return _row, None, pw
 def share_rotate_password(sh):
     pw = os.urandom(12).hex()
     salt = os.urandom(16).hex()
@@ -1176,6 +1190,168 @@ def _share_effective_tools(principal):
     if not g["allow_memory"]:
         names -= SHARE_MEMORY_TOOLS
     return frozenset(names)
+# ── S06 0.6s: memory copy-at-creation, projection gate, history box, merge-back ─
+# Canon rulings 5 + 8: memories created inside a share stay SEPARATE; merge-back
+# is per-file, human-reviewed, provenance-marked ("learned during a share, not
+# lived experience"). The copy-at-creation box is the one deliberate exception
+# to an empty namespace (K80 checked the box; ruling 5, "document the cliff,
+# don't nanny"). Enforcement stays at existing choke points, not new ones.
+SHARE_MEM_PREVIEW_CAP = 8000       # review pane caps at ~8KB per file
+SHARE_MEM_COPY_CAP  = 262144       # total bytes copied at creation (per share)
+SHARE_MEM_PROV = ("Merged back from share '{label}' (share {sid}) on {date}. "
+                  "Learned during a share, not lived experience.\n\n")
+def _share_mem_dir(principal):
+    """Containment: the share's OWN memory directory or None. Re-derives from
+    the validated principal string - never from a caller-supplied path."""
+    d = _user_memory_dir(principal)
+    if d is None or not _is_share_principal(principal):
+        return None
+    return d
+def _share_copy_memories_at_creation(sh, owner_username):
+    """The include-memories box: copy the sharer's .md memory files INTO the
+    share's namespace (one-way, capped, .md only, silent on any error is NOT
+    allowed - returns a count and a note). Never writes outside the share dir."""
+    src = _user_memory_dir(owner_username)
+    dst = _share_mem_dir(sh["principal"])
+    if src is None or dst is None or not src.exists():
+        return 0
+    copied = total = 0
+    try:
+        for f in sorted(src.glob("*.md")):
+            try:
+                data = f.read_bytes()
+            except Exception:
+                continue
+            if total + len(data) > SHARE_MEM_COPY_CAP:
+                continue  # per-file skip: one oversized file must not veto the rest
+            dst.mkdir(parents=True, exist_ok=True)
+            dst.chmod(0o700)
+            (dst / f.name).write_bytes(data)
+            copied += 1; total += len(data)
+        if copied:
+            dst.chmod(0o700)
+    except Exception:
+        log.warning("S06s: copy-at-creation failed for share %s", sh["id"])
+    return copied
+def _share_mem_list(sh):
+    d = _share_mem_dir(sh["principal"])
+    out = []
+    if d is None or not d.exists():
+        return out
+    for f in sorted(d.glob("*.md")):
+        try:
+            stt = f.stat()
+            out.append({"name": f.name, "size": stt.st_size, "mtime": stt.st_mtime})
+        except Exception:
+            continue
+    return out
+def _share_mem_read(sh, name):
+    """Review pane: read ONE file inside the share namespace, capped. The
+    name is validated here, never trusted from the caller otherwise."""
+    d = _share_mem_dir(sh["principal"])
+    if d is None or not isinstance(name, str) or "/" in name or ".." in name or not name.endswith(".md"):
+        return None
+    p = d / name
+    try:
+        if not p.exists() or not p.resolve().is_relative_to(d.resolve()):
+            return None
+        return p.read_text(errors="replace")[:SHARE_MEM_PREVIEW_CAP]
+    except Exception:
+        return None
+def _share_mem_merge_back(sh, name, decided_by):
+    """Per-file human-reviewed merge-back into the OWNER's memory namespace,
+    provenance-marked, never overwriting (collision gets a numbered suffix).
+    Returns (dest_name, None) or (None, error)."""
+    content = _share_mem_read(sh, name)
+    if content is None:
+        return None, "file not found in the share's memory (or too large to review)"
+    dst_dir = _user_memory_dir(sh["owner"])
+    if dst_dir is None:
+        return None, "owner namespace unavailable"
+    base = "share-" + sh["id"] + "-" + name
+    dest = dst_dir / base
+    n = 2
+    while dest.exists() and n < 100:
+        dest = dst_dir / ("share-%s-%s-%d.md" % (sh["id"], name[:-3], n)); n += 1
+    if dest.exists():
+        return None, "too many numbered collisions - clean up memory and retry"
+    try:
+        _lab = sh["label"]
+    except Exception:
+        _lab = "untitled"
+    prov = SHARE_MEM_PROV.format(label=str(_lab or "untitled"),
+                                 sid=sh["id"], date=time.strftime("%Y-%m-%d"))
+    try:
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst_dir.chmod(0o700)
+        dest.write_text(prov + content)
+    except Exception as e:
+        return None, "write failed: %s" % e
+    reload_identity()
+    log_event(sh["owner"], "share.memory.merged", share_id=sh["id"], file=dest.name)
+    return dest.name, None
+def _share_memories_api_get(h):
+    u = h._need_user()
+    if not u:
+        return
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
+    sid = (qs.get("id") or [""])[0]
+    sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
+    staff = u["role"] in ("owner", "admin")
+    if sh is None or (sh["owner"] != u["username"] and not staff):
+        h._json(404, {"error": "not found"})
+        return
+    h._json(200, {"files": _share_mem_list(sh), "label": sh["label"]})
+def _share_memories_api_post(h):
+    u = h._need_user()
+    if not u:
+        return
+    body = h._read_body()
+    if body is None:
+        return
+    try:
+        body = json.loads(body)
+    except Exception:
+        h._json(400, {"error": "invalid JSON body"})
+        return
+    if not isinstance(body, dict):
+        h._json(400, {"error": "JSON body must be an object"})
+        return
+    sid = str(body.get("id") or "")
+    sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
+    staff = u["role"] in ("owner", "admin")
+    if sh is None or (sh["owner"] != u["username"] and not staff):
+        h._json(404, {"error": "not found"})
+        return
+    action = body.get("action")
+    name = str(body.get("name") or "")
+    if action == "read":
+        c = _share_mem_read(sh, name)
+        if c is None:
+            h._json(404, {"error": "not found"})
+            return
+        h._json(200, {"name": name, "content": c})
+        return
+    if action == "merge":
+        dest, err = _share_mem_merge_back(sh, name, u["username"])
+        if err:
+            h._json(400, {"error": err})
+            return
+        h._json(200, {"ok": True, "merged_as": dest})
+        return
+    h._json(400, {"error": "unknown action"})
+def _share_history_allowed(principal):
+    """S06 (0.6s): the guest-side history box (0.6r addendum, enforceable
+    now). Fail-closed: anything unparseable means 'not allowed'.
+    NOTE (scar): rows from the registry are sqlite3.Row - NO .get() method.
+    A .get() inside a fail-closed try/except is a silent always-deny bug."""
+    try:
+        sh = share_get_by_principal(principal)
+        if sh is None:
+            return False
+        return bool(int(sh["allow_history"] or 0))
+    except Exception:
+        return False
 def _share_approvals_expire():
     try:
         with _reg_db() as db:
@@ -1493,7 +1669,8 @@ def _shares_api_post(h):
     action = body.get("action")
     staff = u["role"] in ("owner", "admin")
     if action == "create":
-        row, err, pw = share_create(u["username"], body.get("label"), body.get("days"))
+        row, err, pw = share_create(u["username"], body.get("label"), body.get("days"),
+                                    include_mem=bool(body.get("include_memories")))
         if err:
             h._json(400, {"error": err})
             return
@@ -1650,11 +1827,15 @@ Keeping THIS tab open is also what keeps granted tools alive - step away over a 
 <div class="card"><b>New share</b><p>
 <input id="label" maxlength="64" placeholder="label (what the guest sees)" style="width:320px">
 <input id="days" type="number" min="0" style="width:90px" placeholder="days">
+<label><input type="checkbox" id="inc_mem"> include a copy of my memories</label>
 <button id="createBtn">Create</button></p>
-<p class="hint">days = 0 or blank means the share never expires by itself. All grant boxes start OFF - open them per share below.</p></div>
+<p class="hint">days = 0 or blank means the share never expires by itself. All grant boxes start OFF - open them per share below. Include-memories copies your memory files into THIS clone's private namespace (one-way; your originals stay untouched, and the clone only projects them if you also turn its memory box on).</p></div>
 <div id="pwcard" class="card"><b>Share password (this is the only time it is shown)</b>
 <p class="mono" id="pwtext"></p><button id="pwcopy">Copy</button> <span class="hint" id="pwurl"></span></div>
-<div id="grantscard" class="card"><b>Grants: <span id="glabel"></span> <span class="hint" id="gtoolsstate"></span></b>
+<div id="memcard" class="card" style="display:none"><b>Clone memories: <span id="mlabel"></span></b>
+<p class="hint">This is what <i>this clone</i> learned inside its own private memory namespace - never your memory, never another share's. Nothing merges automatically: review a file, then merge it back if it is worth keeping. Merged files are marked with their provenance in your own memory.</p>
+<div id="mfiles"><p class="hint">No memory files in this share yet.</p></div>
+<pre id="mpane" class="mono" style="display:none;white-space:pre-wrap;max-height:340px;overflow:auto"></pre></div><div id="grantscard" class="card"><b>Grants: <span id="glabel"></span> <span class="hint" id="gtoolsstate"></span></b>
 <p><label><input type="checkbox" id="g_tools"> allow tools in this share</label> &nbsp;
 <label><input type="checkbox" id="g_memory"> allow this clone its own memory</label> &nbsp;
 <label><input type="checkbox" id="g_history"> let guests re-read older conversations</label></p>
@@ -1709,13 +1890,29 @@ document.getElementById("g_save").addEventListener("click",function(){if(!curGra
   allow_memory:document.getElementById("g_memory").checked,allow_history:document.getElementById("g_history").checked,tools:tools})
  .then(function(d){if(!d)return;document.getElementById("g_status").textContent="saved";
   document.getElementById("grantscard").style.display="none";curGrants=null;load()})});
-function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
+var curMem=null;
+function loadMem(s){curMem=s;document.getElementById("memcard").style.display="block";
+ document.getElementById("mlabel").textContent=s.label;
+ document.getElementById("mpane").style.display="none";
+ var box=document.getElementById("mfiles");box.innerHTML='<p class="hint">loading...</p>';
+ fetch("/api/share-memories?id="+encodeURIComponent(s.id),{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return {}})}).then(function(d){
+  var fs=(d&&d.files)||[];
+  if(!fs.length){box.innerHTML='<p class="hint">No memory files in this share yet.</p>';return}
+  var h="";for(var i=0;i<fs.length;i++){var f=fs[i];
+   h+='<p><button data-n="'+esc(f.name)+'" data-act="read">Read</button> <button data-n="'+esc(f.name)+'" data-act="merge">Merge back</button> <span class="mono">'+esc(f.name)+'</span> <span class="hint">'+f.size+' bytes, '+ago(f.mtime)+'</span></p>'}
+  box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
+   var n=this.getAttribute("data-n"),a=this.getAttribute("data-act");
+   if(a==="read"){post("/api/share-memories",{action:"read",id:curMem.id,name:n}).then(function(r){if(!r)return;
+     var p=document.getElementById("mpane");p.textContent=r.content;p.style.display="block"})}
+   else{if(!confirm("Copy this file INTO your own memory? It will be marked as learned during a share - and the clone keeps its own copy."))return;
+    post("/api/share-memories",{action:"merge",id:curMem.id,name:n}).then(function(r){if(r){alert("Merged as "+r.merged_as);loadMem(curMem)}})})}}})}function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
  rows.innerHTML="";for(var k=0;k<(r||[]).length;k++){(function(s){var tr=document.createElement("tr");
  tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+
  (s.alive?(s.enabled?"open":"disabled"):"closed")+"</td><td>"+esc(grantSummary(s))+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
  var td=tr.lastElementChild;
  var mk=function(t,fn,cls){var b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.addEventListener("click",fn);td.appendChild(b);td.appendChild(document.createTextNode(" "));return b};
  mk("Grants",function(){openGrants(s)});
+ mk("Memories",function(){loadMem(s)});
  mk(s.enabled?"Disable":"Enable",function(){post("/api/shares",{action:s.enabled?"disable":"enable",id:s.id}).then(load)});
  mk("Rotate password",function(){post("/api/shares",{action:"rotate",id:s.id}).then(function(d){if(d)showPw(d.password,"password rotated - older guests were signed out")})});
  mk("Expiry",function(){var v=prompt("Days from now (0 = never):","30");if(v===null)return;post("/api/shares",{action:"expiry",id:s.id,days:parseInt(v,10)}).then(load)});
@@ -1724,7 +1921,9 @@ function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r
 document.getElementById("createBtn").addEventListener("click",function(){var label=document.getElementById("label").value.trim();
  if(!label){alert("a label is required");return}
  var days=parseInt(document.getElementById("days").value||"0",10)||0;
- post("/api/shares",{action:"create",label:label,days:days}).then(function(d){if(!d)return;
+ var inc=document.getElementById("inc_mem").checked;
+ post("/api/shares",{action:"create",label:label,days:days,include_memories:inc}).then(function(d){if(!d)return;
+  document.getElementById("inc_mem").checked=false;
   document.getElementById("label").value="";document.getElementById("days").value="";showPw(d.password,location.origin+d.share.url);load()})});
 load();loadInbox();beacon();setInterval(function(){beacon();loadInbox()},20000);
 </script></main></body></html>'''
@@ -8404,6 +8603,15 @@ def _tool_memory(args: dict, username=None) -> str:
     memory, and the owner's Mara cannot reach into a resident's."""
     action = str(args.get("action") or "list").strip().lower()
     name = str(args.get("name") or "").strip()
+    # S06 (0.6s): the allow_memory box OFF means a share clone gets NO memory
+    # plane at all - not the projection (gated in load_system_prompt), not
+    # reads, not writes. Polite in-band decline, not a schema error, so the
+    # agent can tell the guest instead of hallucinating a memory.
+    if action in ("list", "read", "append") and _is_share_principal(username) \
+            and not _share_memory_allowed(username):
+        return ("Memory is turned off for this share. Chat stays private in "
+                "both directions, but nothing is remembered between "
+                "conversations here.")
     md = _user_memory_dir(username)
     if md is None:
         return "Error: no valid user context for memory."
@@ -13369,6 +13577,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _shares_api_get(self)
         elif path == "/api/share-approvals":  # S06r approval inbox (staff side)
             _share_approvals_api_get(self)
+        elif path == "/api/share-memories":  # S06s clone-memory review + merge-back (staff side)
+            _share_memories_api_get(self)
         elif path == "/api/me":
             u = self._auth_user()
             if u:
@@ -13465,6 +13675,16 @@ class MaraHandler(BaseHTTPRequestHandler):
                 db.row_factory = sqlite3.Row
                 # F21: model_override rides along so the composer label renders.
                 rows = db.execute("SELECT id, title, created_at, updated_at, model_override FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 100", (u["username"],)).fetchall()
+                # S06 (0.6s): the history box. A share principal with
+                # allow_history=0 (the default) sees ONLY its most recent
+                # conversation - older threads stay in the DB (retained for the
+                # 0.6s merge-back review canon), just not listed. Ordinary
+                # principals are untouched, byte-for-byte.
+                # SHAPE SCAR: this MUST be a single-line conditional expression.
+                # An if-block at 12 spaces swallowed the 16-space response line
+                # that follows it in the source, so ungated requests hung.
+                rows = rows[:1] if (_is_share_principal(u["username"]) and not _share_history_allowed(u["username"])) else rows
+
                 self._json(200, [dict(r) for r in rows])
         elif path.startswith("/api/stream/"):
             u = self._need_user()
@@ -14092,6 +14312,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/share-approvals":  # S06r inbox decisions
             _share_approvals_api_post(self)
+            return
+        if path == "/api/share-memories":  # S06s memory review actions
+            _share_memories_api_post(self)
             return
         if path == "/api/setup/owner":
             # F19: the wizard's one API. Everything lives in _f19_setup_owner:
@@ -17179,7 +17402,8 @@ HELP_BODIES["shares"] = """
 <p>If a guest genuinely needs a capability, the clone can send you a <b>request</b> - it appears here on the Shares page, never inside your own chat. Approving adds that tool as a standing grant for the share; denying changes nothing. Requests expire on their own after a day.</p>
 <h2>The one-minute presence switch</h2>
 <p>Tools in shares live only while <b>you are present</b>: keep the Shares page open and a quiet beacon tells the daemon you are home. Close the tab or step away for more than a minute and every share's tools pause - the clones become chat-only until you come back. Nothing else breaks; chat and your data are unaffected.</p>
-<h2>Deleting</h2>
+<h2>Memory boxes and merge-back</h2>
+<p>When the memory box is on, a clone writes to <b>its own private memory</b>. Nothing is ever copied into your memory automatically. The <b>Memories</b> button on the Shares page lists what a clone has learned; reading it there is review-only, and merging a file back into your own memory is deliberate, per-file, and marked with its provenance - "learned during a share, not lived experience." The include-memories box at creation copies your memory files into that clone's namespace as a starting point; after that the copies diverge and your originals are never touched by anything the clone does.</p><h2>Deleting</h2>
 <p>Disabling closes the door instantly (sessions die mid-conversation). Deleting removes the share, its conversations, and anything its private memory learned. Neither can be undone, and neither ever touches your own data.</p>
 """
 _HELP_TITLE.update({"shares": "Share clones"})
