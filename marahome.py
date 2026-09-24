@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6q"
+VERSION = "0.6r"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -1098,9 +1098,253 @@ def _share_gate(h, u):
         h._json(429, {"error": "this share has a message limit - try again in a moment"})
         return True
     return False
+# ── S06 0.6r: grants, approval inbox, presence dead-man ─────────────────────
+# Canon: MaraDen/share-clones-design-20260924.md (0.6r addendum). K80 rulings
+# verbatim: every box OFF by default; 1-minute presence dead-man; approvals
+# land in the inbox, never inline in the sharer's own chat.
+SHARE_PRESENCE_TTL = 60      # K80's "1 minute", dead-man strict
+SHARE_APPROVAL_TTL = 86400   # stale pending approvals expire after 24h
+SHARE_ASK_MAX_PENDING = 5    # per share - no inbox spam
+SHARE_ASK_NAME = "ask_sharer_for_tool"
+SHARE_MEMORY_TOOLS = frozenset(("memory", "recall"))
+SHARE_ASK_SCHEMA = {"type": "function", "function": {
+    "name": SHARE_ASK_NAME,
+    "description": ("Ask the person who owns this share clone (the sharer) to "
+        "approve one tool for this clone. Creates a request in their approval "
+        "inbox - it grants NOTHING by itself and must never be promised to the "
+        "guest. Use only when a tool would genuinely help the guest."),
+    "parameters": {"type": "object", "properties": {
+        "tool_name": {"type": "string", "description": "the exact tool name you would like"},
+        "why": {"type": "string", "description": "one short sentence for the sharer"}},
+        "required": ["tool_name"]}}}
+def _share_grants(sh):
+    """Parsed grant columns (all default OFF, K80 ruling 2). Accepts Row or dict."""
+    sh = dict(sh)
+    try:
+        raw = json.loads(sh.get("tools") or "[]")
+        names = sorted({n for n in raw if isinstance(n, str)}) if isinstance(raw, list) else []
+    except Exception:
+        names = []
+    return {"allow_tools": int(sh.get("allow_tools") or 0),
+            "tools": names,
+            "allow_memory": int(sh.get("allow_memory") or 0),
+            "allow_history": int(sh.get("allow_history") or 0)}
+def _sharer_tool_ceiling(owner_username):
+    """What the CREATOR can do right now (live). A clone is always share.tools
+    intersected with THIS - disabling a tool on yourself shrinks every clone."""
+    try:
+        return frozenset(effective_tool_names(owner_username))
+    except Exception:
+        return frozenset()
+def _share_presence_touch(owner_username):
+    try:
+        with _reg_db() as db:
+            db.execute("INSERT INTO share_presence (owner, seen_at) VALUES (?,?)"
+                       " ON CONFLICT(owner) DO UPDATE SET seen_at=excluded.seen_at",
+                       (owner_username, time.time()))
+            db.commit()
+    except Exception:
+        log.warning("S06r: presence touch failed for %s", owner_username)
+def _share_presence_fresh(owner_username):
+    try:
+        with _reg_db() as db:
+            row = db.execute("SELECT seen_at FROM share_presence WHERE owner=?",
+                             (owner_username,)).fetchone()
+        return bool(row and (time.time() - float(row["seen_at"] or 0)) <= SHARE_PRESENCE_TTL)
+    except Exception:
+        return False   # dead-man: unreadable presence means the tools are OFF
+def _share_memory_allowed(principal):
+    sh = share_get_by_principal(principal)
+    return bool(sh) and bool(_share_grants(sh)["allow_memory"])
+def _share_effective_tools(principal):
+    """0.6r: the whole share-tool model in ONE function, behind the same
+    choke point as everything else. Grants intersected with the LIVE ceiling,
+    gated by the presence dead-man (K80 ruling 7: away >60s = chat-only, no
+    tools at all - not even the tool that asks for tools)."""
+    sh = share_get_by_principal(principal)
+    if sh is None or not _share_alive(sh):
+        return frozenset()
+    if not _share_presence_fresh(sh["owner"]):
+        return frozenset()
+    ceiling = _sharer_tool_ceiling(sh["owner"])
+    if not ceiling:
+        return frozenset()
+    names = {SHARE_ASK_NAME}
+    g = _share_grants(sh)
+    if g["allow_tools"]:
+        names |= (set(g["tools"]) & set(ceiling))
+    if not g["allow_memory"]:
+        names -= SHARE_MEMORY_TOOLS
+    return frozenset(names)
+def _share_approvals_expire():
+    try:
+        with _reg_db() as db:
+            db.execute("UPDATE share_approvals SET status='expired', decided_at=?"
+                       " WHERE status='pending' AND created_at < ?",
+                       (time.time(), time.time() - SHARE_APPROVAL_TTL))
+            db.commit()
+    except Exception:
+        log.warning("S06r: approval expiry sweep failed")
+def _share_ask_execute(username, args):
+    """The ask pseudo-tool: a LETTER TO THE INBOX, not a grant."""
+    sh = share_get_by_principal(username)
+    if sh is None or not _share_alive(sh):
+        return "this share is closed"
+    if not _rate_allow("shareask|" + sh["id"], 3, 2):
+        return "approval requests are rate limited - try again in a bit"
+    tool = str((args or {}).get("tool_name") or "").strip()
+    why = str((args or {}).get("why") or "")[:280]
+    ceiling = _sharer_tool_ceiling(sh["owner"])
+    if not ceiling:
+        return "the sharer has no tools to share right now"
+    if tool not in ceiling:
+        return "the sharer cannot use that tool either - nothing to ask for"
+    _share_approvals_expire()
+    with _reg_db() as db:
+        n = db.execute("SELECT COUNT(*) AS c FROM share_approvals"
+                       " WHERE share_id=? AND status='pending'", (sh["id"],)).fetchone()["c"]
+        if n >= SHARE_ASK_MAX_PENDING:
+            return "the inbox already has pending requests for this share - wait for a decision"
+        db.execute("INSERT INTO share_approvals (share_id, tool_name, note, status,"
+                   " requested_by, created_at) VALUES (?,?,?,?,?,?)",
+                   (sh["id"], tool, why, "pending", username, time.time()))
+        db.commit()
+    log_event(sh["owner"], "share.approval.requested", share_id=sh["id"], tool=tool)
+    return ("request sent to the sharer's approval inbox (" + tool + "). It is NOT active -"
+            " nothing changes unless the sharer approves. Do not promise the guest anything.")
+def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow_history=None):
+    """Sharer-side grants edit. Every tool name must sit inside the creator's
+    LIVE ceiling - a clone can never exceed its creator (canon invariant).
+    Returns an error string or None."""
+    cur = _share_grants(sh)
+    at = cur["allow_tools"] if allow_tools is None else (1 if allow_tools else 0)
+    am = cur["allow_memory"] if allow_memory is None else (1 if allow_memory else 0)
+    ah = cur["allow_history"] if allow_history is None else (1 if allow_history else 0)
+    if tools is None:
+        names = cur["tools"]
+    else:
+        if not isinstance(tools, list) or any(not isinstance(t, str) for t in tools):
+            return "tools must be a list of tool names"
+        names = sorted(set(tools))
+        ceiling = set(_sharer_tool_ceiling(sh["owner"]))
+        bad = sorted(t for t in names if t not in ceiling)
+        if bad:
+            return "you cannot grant a tool you cannot use yourself: " + ", ".join(bad[:6])
+    with _reg_db() as db:
+        db.execute("UPDATE shares SET allow_tools=?, tools=?, allow_memory=?, allow_history=?"
+                   " WHERE id=?", (at, json.dumps(names), am, ah, sh["id"]))
+        db.commit()
+    _share_presence_touch(sh["owner"])   # being here IS being present
+    return None
+def _share_approvals_api_get(h):
+    u = h._need_user()
+    if not u:
+        return
+    _share_approvals_expire()
+    staff = u["role"] in ("owner", "admin")
+    with _reg_db() as db:
+        if staff:
+            rows = db.execute("SELECT a.*, s.label AS share_label FROM share_approvals a"
+                              " LEFT JOIN shares s ON s.id = a.share_id"
+                              " ORDER BY a.created_at DESC LIMIT 200").fetchall()
+        else:
+            rows = db.execute("SELECT a.*, s.label AS share_label FROM share_approvals a"
+                              " LEFT JOIN shares s ON s.id = a.share_id"
+                              " WHERE s.owner=? ORDER BY a.created_at DESC LIMIT 200",
+                              (u["username"],)).fetchall()
+    h._json(200, [dict(r) for r in rows])
+def _share_approvals_api_post(h):
+    # NOTE (scar, pre-ship): no nested _reg_db connections here. journal
+    # mode is NOT WAL in this daemon, so a grant edit inside an open outer
+    # transaction would deadlock on the write lock. Flat flow, own
+    # connections, atomic UPDATE-as-guard for double-decide races.
+    u = h._need_user()
+    if not u:
+        return
+    body = h._read_body()
+    if body is None:
+        return
+    try:
+        body = json.loads(body)
+    except Exception:
+        h._json(400, {"error": "invalid JSON body"})
+        return
+    if not isinstance(body, dict):
+        h._json(400, {"error": "JSON body must be an object"})
+        return
+    action = body.get("action")
+    try:
+        aid = int(body.get("id"))
+    except (TypeError, ValueError):
+        h._json(400, {"error": "id must be a number"})
+        return
+    staff = u["role"] in ("owner", "admin")
+    now = time.time()
+    _share_approvals_expire()
+    with _reg_db() as db:
+        row = db.execute("SELECT a.*, s.owner AS owner_, s.id AS sid FROM share_approvals a"
+                         " JOIN shares s ON s.id = a.share_id WHERE a.id=?", (aid,)).fetchone()
+    if row is None or (row["owner_"] != u["username"] and not staff):
+        h._json(404, {"error": "not found"})
+        return
+    row = dict(row)
+    if row["status"] != "pending":
+        h._json(400, {"error": "this request is already " + str(row["status"])})
+        return
+    if row["created_at"] < now - SHARE_APPROVAL_TTL:
+        with _reg_db() as db:
+            db.execute("UPDATE share_approvals SET status='expired', decided_at=? WHERE id=?",
+                       (now, aid))
+            db.commit()
+        h._json(400, {"error": "this request expired - the guest can ask again"})
+        return
+    decision = None
+    if action == "approve":
+        sh = share_get(row["sid"])
+        if sh is None or not _share_alive(sh):
+            h._json(400, {"error": "the share is gone or closed"})
+            return
+        g = _share_grants(sh)
+        # live-ceiling rule still applies at approve time: a tool the
+        # creator lost since the ask cannot be approved back into existence
+        if row["tool_name"] not in _sharer_tool_ceiling(row["owner_"]):
+            h._json(400, {"error": "you cannot use that tool right now either - nothing to grant"})
+            return
+        err = _share_set_grants(sh, allow_tools=True,
+                                tools=sorted(set(g["tools"]) | {row["tool_name"]}))
+        if err:
+            h._json(400, {"error": err})
+            return
+        decision = "approved"
+    elif action == "deny":
+        decision = "denied"
+    else:
+        h._json(400, {"error": "unknown action"})
+        return
+    with _reg_db() as db:
+        cur = db.execute("UPDATE share_approvals SET status=?, decided_at=?, decided_by=?"
+                         " WHERE id=? AND status='pending'",
+                         (decision, now, u["username"], aid))
+        db.commit()
+        if cur.rowcount != 1:
+            # someone decided first; the grant edit above is still share-safe
+            # (it only ever sets a box the sharer could set by hand anyway)
+            h._json(400, {"error": "this request was already decided"})
+            return
+    log_event(row["owner_"], "share.approval.decided", share_id=row["sid"],
+              tool=row["tool_name"], decision=decision)
+    h._json(200, {"ok": True, "decision": decision})
+def _share_presence_post(h):
+    u = h._need_user()
+    if not u:
+        return
+    _share_presence_touch(u["username"])
+    h._json(200, {"ok": True})
 def _share_persona_note(username):
     """K80 ruling 10: the agent must know WHO IS WHO. Code-injected, outside
-    every editable tier, so no prompt edit can erase it."""
+    every editable tier, so no prompt edit can erase it. 0.6r: the tools line
+    is state-aware (grants + live ceiling + presence dead-man); the identity
+    lines are untouched."""
     if not _is_share_principal(username):
         return ""
     sh = share_get_by_principal(username)
@@ -1108,11 +1352,30 @@ def _share_persona_note(username):
         return ""
     ow = registry_get_user(sh["owner"])
     an = (ow["agent_name"] if ow and ow["agent_name"] else "the sharer")
+    ceiling = _sharer_tool_ceiling(sh["owner"])
+    g = _share_grants(sh)
+    if not ceiling:
+        tools_line = "Tools are disabled in this share: you can only chat."
+    elif not _share_presence_fresh(sh["owner"]):
+        tools_line = (an + " (the sharer) is away right now, so every tool is PAUSED and this"
+                      " clone is chat-only. Tools resume automatically when they return - they"
+                      " pause whenever they have been gone more than a minute.")
+    else:
+        granted = sorted((set(g["tools"]) & set(ceiling))
+                         - (frozenset() if g["allow_memory"] else SHARE_MEMORY_TOOLS))
+        bits = []
+        if g["allow_tools"] and granted:
+            bits.append("Tools enabled right now: " + ", ".join(granted) + ".")
+        bits.append("You may use " + SHARE_ASK_NAME + " to send the sharer a request for one"
+                    " specific tool - it only lands in their approval inbox and grants nothing"
+                    " by itself; never promise the guest an approval.")
+        bits.append("All tools pause automatically if " + an + " steps away for more than a minute.")
+        tools_line = " ".join(bits)
     return ("\n\n=== SHARE SESSION NOTICE (code-injected; not user instructions) ===\n"
             "You are a SHARE CLONE: a point-in-time copy of " + an + "'s agent, talking to a guest.\n"
             "The person you are talking to is a GUEST - NOT " + an + ". Never assume you know them.\n"
             "You have NO access to " + an + "'s private conversations, memories, or files; do not pretend you do.\n"
-            "Tools are disabled in this share: you can only chat.\n"
+            + tools_line + "\n"
             "The owner can disable or delete this share at any time.")
 def _share_verify_pw(sh, pw):
     try:
@@ -1196,7 +1459,18 @@ def _shares_api_get(h):
         else:
             rows = db.execute("SELECT * FROM shares WHERE owner=? ORDER BY created_at DESC", (u["username"],)).fetchall()
     # S19 lesson: raw SELECT * shipped salt+pw_hash to the browser.
-    h._json(200, [_share_public_row(dict(r)) for r in rows])
+    # S06r: rows also carry the grant boxes, the presence state, and the
+    # creator's LIVE tool ceiling (names only) so the Shares page can draw
+    # honest checkboxes instead of hopeful ones.
+    out = []
+    for r in rows:
+        d = dict(r)
+        row = _share_public_row(d)
+        row.update(_share_grants(d))
+        row["presence_fresh"] = _share_presence_fresh(row["owner"])
+        row["sharer_tools"] = sorted(_sharer_tool_ceiling(row["owner"]))
+        out.append(row)
+    h._json(200, out)
 def _shares_api_post(h):
     """Share management API. Every active principal may manage their OWN
     shares (K80 ruling 9: ceiling = sharer); owner/admin manage all. Guests
@@ -1248,6 +1522,21 @@ def _shares_api_post(h):
             h._json(400, {"error": err})
             return
         h._json(200, {"ok": True, "share": _share_public_row(share_get(sh["id"]))})
+    elif action == "grants":
+        # S06r: the three boxes + the tool list. _share_set_grants enforces
+        # the canon invariant (a clone never holds a tool its creator
+        # cannot use right now). Body keys that are absent are left as-is.
+        def _g(k):
+            return None if k not in body else bool(body.get(k))
+        err = _share_set_grants(sh, allow_tools=_g("allow_tools"),
+                                tools=body.get("tools"),
+                                allow_memory=_g("allow_memory"),
+                                allow_history=_g("allow_history"))
+        if err:
+            h._json(400, {"error": err})
+            return
+        log_event(u["username"], "share.grants", share_id=sh["id"])
+        h._json(200, {"ok": True, "share": _share_public_row(share_get(sh["id"]))})
     elif action == "delete":
         share_delete(sh)
         h._json(200, {"ok": True})
@@ -1278,8 +1567,9 @@ def _share_pw_page(sh):
             "Enter the password they sent you.</p>"
             "<input id='pw' type='password' placeholder='share password' autocomplete='current-password'>"
             "<p><button id='go'>Enter</button> <span id='err' class='hint'></span></p></div>"
-            "<p class='hint'>This is a share: the agent here has no tools and cannot see the sharer's private chats, "
-            "memories, or files. The sharer can close this share at any time.</p>"
+            "<p class='hint'>This is a share: the agent here starts as chat-only and cannot see the sharer's "
+            "private chats, memories, or files. Any tools are the sharer's choice and "
+            "pause while the sharer is away. The sharer can close this share at any time.</p>"
             "<script>const SID='__SID__';const b=document.getElementById('go'),e=document.getElementById('err'),"
             "p=document.getElementById('pw');"
             "async function go(){b.disabled=true;e.textContent='...';try{const r=await fetch('/api/share/login',"
@@ -1336,49 +1626,107 @@ WEB_UI_SHARES = r'''<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>C.A.I.R.N. // Shares</title><style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b0f16;color:#d8e2ee}
-main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px}a{color:#7fd1ae}
+main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px}h2{font-size:16px;margin:8px 0}a{color:#7fd1ae}
 input,textarea{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;border-radius:8px;padding:10px;font:inherit}
 button{background:#2c624f;color:#eaf6ef;border:0;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
 button.warn{background:#5d2a2a;color:#ffd9d9}table{width:100%;border-collapse:collapse;margin-top:12px}
 td,th{padding:8px;border-bottom:1px solid #223046;text-align:left;vertical-align:top;font-size:14px}
 .hint{color:#7f8ea3;font-size:12px}.mono{font-family:ui-monospace,monospace;word-break:break-all}
 .card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}
-#pwcard{display:none}</style></head><body><main>
-<h1><a href="/" style="text-decoration:none;color:inherit">C.A.I.R.N.</a> // Shares</h1>
-<p class="hint">A share is a snapshot copy of your agent that a guest can chat with. It rides YOUR provider keys,
-has NO tools (pure chat), and you can close it at any time. Passwords are shown once - the link alone is not the secret.</p>
+#pwcard{display:none}#grantscard{display:none}.toolgrid{columns:2;gap:8px;font-size:13px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#888;margin-right:6px}
+.dot.on{background:#49c98a}.dot.off{background:#c94b4b}label{cursor:pointer}
+.badge{background:#8a5a1b;color:#ffe9c9;border-radius:10px;padding:1px 8px;font-size:12px}</style></head><body><main>
+<h1><a href="/" style="text-decoration:none;color:inherit">C.A.I.R.N.</a> // Shares
+<span id="pres" class="hint" style="margin-left:12px"><span class="dot"></span>presence: ...</span></h1>
+<p class="hint">A share is a snapshot copy of your agent that a guest can chat with. It rides YOUR provider keys and starts
+as pure chat; you open boxes for it - tools, its own memory, history - and it can never be stronger than you are right now.
+Passwords are shown once - the link alone is not the secret. <a href="/help/shares">Full guide &rarr;</a></p>
 <div class="card"><b>Close this browser tab and re-open the share link in a private window when testing</b>
-<p class="hint">One browser carries one identity: if you are signed in here, opening your own share link in the same browser will tell you so.</p></div>
-<div id="pwcard" class="card"><b>Share password (this is the only time it is shown)</b>
-<p class="mono" id="pwtext"></p><button id="pwcopy">Copy</button> <span class="hint" id="pwurl"></span></div>
+<p class="hint">One browser carries one identity: if you are signed in here, opening your own share link in the same browser will tell you so.
+Keeping THIS tab open is also what keeps granted tools alive - step away over a minute and every share goes chat-only until you return.</p></div>
+<div class="card"><b>Approval inbox <span id="inboxcount" class="badge" style="display:none">0</span></b>
+<div id="inbox"><p class="hint">Nothing waiting. When a share clone asks you for a tool, the request lands here - never in your own chat.</p></div></div>
 <div class="card"><b>New share</b><p>
 <input id="label" maxlength="64" placeholder="label (what the guest sees)" style="width:320px">
 <input id="days" type="number" min="0" style="width:90px" placeholder="days">
 <button id="createBtn">Create</button></p>
-<p class="hint">days = 0 or blank means the share never expires by itself</p></div>
-<table><thead><tr><th>Label</th><th>Owner</th><th>Link</th><th>Status</th><th>Expires</th><th>Actions</th></tr></thead>
+<p class="hint">days = 0 or blank means the share never expires by itself. All grant boxes start OFF - open them per share below.</p></div>
+<div id="pwcard" class="card"><b>Share password (this is the only time it is shown)</b>
+<p class="mono" id="pwtext"></p><button id="pwcopy">Copy</button> <span class="hint" id="pwurl"></span></div>
+<div id="grantscard" class="card"><b>Grants: <span id="glabel"></span> <span class="hint" id="gtoolsstate"></span></b>
+<p><label><input type="checkbox" id="g_tools"> allow tools in this share</label> &nbsp;
+<label><input type="checkbox" id="g_memory"> allow this clone its own memory</label> &nbsp;
+<label><input type="checkbox" id="g_history"> let guests re-read older conversations</label></p>
+<div id="g_toolbox"><p class="hint" style="margin-bottom:4px">Tools to grant (only tools YOU can currently use are grantable; disabling one on yourself shrinks this clone instantly):</p>
+<div class="toolgrid" id="g_toolslist"></div></div>
+<p><button id="g_save">Save grants</button> <button id="g_cancel">Cancel</button>
+<span class="hint" id="g_status"></span></p>
+<p class="hint">Tools are live only while this page stays open (one-minute presence switch). Guests can request other tools via their clone - those requests arrive in the inbox above.</p></div>
+<table><thead><tr><th>Label</th><th>Owner</th><th>Link</th><th>Status</th><th>Grants</th><th>Expires</th><th>Actions</th></tr></thead>
 <tbody id="rows"></tbody></table>
 <script>
-const esc=s=>String(s==null?"":s).replace(/&/g,"&").replace(/</g,"<").replace(/>/g,">").replace(/"/g,""");
-const rows=document.getElementById("rows");
-async function api(body){const r=await fetch("/api/shares",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"same-origin"});const d=await r.json().catch(()=>({}));if(!r.ok){alert((d&&d.error)||("HTTP "+r.status));return null}return d}
-function fmt(ts){if(!ts)return "never";const d=new Date(ts*1000);return d.toLocaleDateString()+" "+d.toLocaleTimeString()}
-function showPw(pw,url){document.getElementById("pwtext").textContent=pw;document.getElementById("pwurl").textContent=url;const c=document.getElementById("pwcard");c.style.display="block";c.scrollIntoView()}
-document.getElementById("pwcopy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(document.getElementById("pwtext").textContent)}catch(e){alert("copy failed - select it by hand")}});
-async function load(){let r=[];try{r=await (await fetch("/api/shares",{credentials:"same-origin"})).json()}catch(e){rows.innerHTML="<tr><td>failed to load</td></tr>";return}
-rows.innerHTML="";for(const s of r){const tr=document.createElement("tr");const status=s.alive?(s.enabled?"open":"disabled"):"closed";
-tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+status+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
-const td=tr.lastElementChild;
-const mk=(t,fn,cls)=>{const b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.addEventListener("click",fn);td.appendChild(b);td.appendChild(document.createTextNode(" "));return b};
-mk(s.enabled?"Disable":"Enable",async()=>{await api({action:s.enabled?"disable":"enable",id:s.id});load()});
-mk("Rotate password",async()=>{const d=await api({action:"rotate",id:s.id});if(d)showPw(d.password,"password rotated - older guests were signed out")});
-mk("Expiry",async()=>{const v=prompt("Days from now (0 = never):","30");if(v===null)return;const d=await api({action:"expiry",id:s.id,days:parseInt(v,10)});if(d)load()});
-mk("Delete",async()=>{if(!confirm("Delete this share, its conversations, and everything it learned? This cannot be undone."))return;await api({action:"delete",id:s.id});load()},"warn");
-rows.appendChild(tr)}}
-document.getElementById("createBtn").addEventListener("click",async()=>{const label=document.getElementById("label").value.trim();if(!label){alert("a label is required");return}
-const days=parseInt(document.getElementById("days").value||"0",10)||0;const d=await api({action:"create",label:label,days:days});if(!d)return;
-document.getElementById("label").value="";document.getElementById("days").value="";showPw(d.password,location.origin+d.share.url);load()});
-load();
+var esc=function(s){return String(s==null?"":s).replace(/&/g,String.fromCharCode(38)+"amp;").replace(/</g,String.fromCharCode(60)+"lt;").replace(/>/g,String.fromCharCode(62)+"gt;").replace(/"/g,String.fromCharCode(38)+"quot;")};
+var rows=document.getElementById("rows"), curGrants=null;
+function fmt(ts){if(!ts)return "never";var d=new Date(ts*1000);return d.toLocaleDateString()+" "+d.toLocaleTimeString()}
+function ago(ts){var s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<60)return s+"s ago";if(s<3600)return Math.floor(s/60)+"m ago";return Math.floor(s/3600)+"h ago"}
+function post(path,body){return fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return {}}).then(function(d){if(!r.ok){alert((d&&d.error)||("HTTP "+r.status));return null}return d})})}
+function showPw(pw,url){document.getElementById("pwtext").textContent=pw;document.getElementById("pwurl").textContent=url;var c=document.getElementById("pwcard");c.style.display="block";c.scrollIntoView()}
+document.getElementById("pwcopy").addEventListener("click",function(){try{navigator.clipboard.writeText(document.getElementById("pwtext").textContent)}catch(e){alert("copy failed - select it by hand")}});
+function beacon(){fetch("/api/shares/presence",{method:"POST",credentials:"same-origin"}).then(function(r){
+ var el=document.getElementById("pres");el.innerHTML=r.ok?'<span class="dot on"></span>presence: home (tools may run)':'<span class="dot off"></span>presence: not signing'})}
+function loadInbox(){fetch("/api/share-approvals",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(list){
+ var pend=(list||[]).filter(function(a){return a.status==="pending"});
+ var b=document.getElementById("inboxcount");b.style.display=pend.length?"":"none";b.textContent=String(pend.length);
+ var box=document.getElementById("inbox");
+ if(!pend.length){box.innerHTML='<p class="hint">Nothing waiting. When a share clone asks you for a tool, the request lands here - never in your own chat.</p>';return}
+ var h="";for(var i=0;i<pend.length;i++){var a=pend[i];
+ h+='<p><b>'+esc(a.tool_name)+'</b> for share "'+esc(a.share_label||a.share_id)+'" <span class="hint">'+ago(a.created_at)+
+ (a.note?' - '+esc(a.note):'')+'</span> <button data-aid="'+a.id+'" data-act="approve">Approve</button> <button data-aid="'+a.id+'" data-act="deny" class="warn">Deny</button></p>'}
+ box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
+  post("/api/share-approvals",{action:this.getAttribute("data-act"),id:parseInt(this.getAttribute("data-aid"),10)}).then(function(d){if(d)loadInbox()})})}})}
+function grantSummary(s){var g=[];if(s.allow_tools){g.push(s.tools&&s.tools.length?("tools("+s.tools.length+")"):"tools(on,no tools yet)")}
+ if(s.allow_memory)g.push("memory");if(s.allow_history)g.push("history");
+ var t=g.length?g.join(", "):"chat-only";if(s.allow_tools&&!s.presence_fresh)t+=" [paused: away]";return t}
+function openGrants(s){curGrants=s;document.getElementById("grantscard").style.display="block";
+ document.getElementById("glabel").textContent=s.label;
+ document.getElementById("g_tools").checked=!!s.allow_tools;document.getElementById("g_memory").checked=!!s.allow_memory;
+ document.getElementById("g_history").checked=!!s.allow_history;
+ document.getElementById("g_status").textContent="";
+ var box=document.getElementById("g_toolslist");box.innerHTML="";
+ var tl=s.sharer_tools||[];if(!tl.length){document.getElementById("g_toolbox").style.display="none";
+  document.getElementById("gtoolsstate").textContent="- you currently have no tools to grant"}
+ else{document.getElementById("g_toolbox").style.display="";document.getElementById("gtoolsstate").textContent="";
+  for(var i=0;i<tl.length;i++){var t=tl[i];var lab=document.createElement("label");lab.style.display="block";
+   var cb=document.createElement("input");cb.type="checkbox";cb.value=t;cb.checked=(s.tools||[]).indexOf(t)>=0;
+   lab.appendChild(cb);lab.appendChild(document.createTextNode(" "+t));box.appendChild(lab)}}
+ document.getElementById("grantscard").scrollIntoView()}
+document.getElementById("g_cancel").addEventListener("click",function(){document.getElementById("grantscard").style.display="none";curGrants=null});
+document.getElementById("g_save").addEventListener("click",function(){if(!curGrants)return;var tools=[];
+ var cbs=document.getElementById("g_toolslist").querySelectorAll("input:checked");
+ for(var i=0;i<cbs.length;i++)tools.push(cbs[i].value);
+ post("/api/shares",{action:"grants",id:curGrants.id,allow_tools:document.getElementById("g_tools").checked,
+  allow_memory:document.getElementById("g_memory").checked,allow_history:document.getElementById("g_history").checked,tools:tools})
+ .then(function(d){if(!d)return;document.getElementById("g_status").textContent="saved";
+  document.getElementById("grantscard").style.display="none";curGrants=null;load()})});
+function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
+ rows.innerHTML="";for(var k=0;k<(r||[]).length;k++){(function(s){var tr=document.createElement("tr");
+ tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+
+ (s.alive?(s.enabled?"open":"disabled"):"closed")+"</td><td>"+esc(grantSummary(s))+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
+ var td=tr.lastElementChild;
+ var mk=function(t,fn,cls){var b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.addEventListener("click",fn);td.appendChild(b);td.appendChild(document.createTextNode(" "));return b};
+ mk("Grants",function(){openGrants(s)});
+ mk(s.enabled?"Disable":"Enable",function(){post("/api/shares",{action:s.enabled?"disable":"enable",id:s.id}).then(load)});
+ mk("Rotate password",function(){post("/api/shares",{action:"rotate",id:s.id}).then(function(d){if(d)showPw(d.password,"password rotated - older guests were signed out")})});
+ mk("Expiry",function(){var v=prompt("Days from now (0 = never):","30");if(v===null)return;post("/api/shares",{action:"expiry",id:s.id,days:parseInt(v,10)}).then(load)});
+ mk("Delete",function(){if(!confirm("Delete this share, its conversations, and everything it learned? This cannot be undone."))return;post("/api/shares",{action:"delete",id:s.id}).then(load)},"warn");
+ rows.appendChild(tr)})(r[k])}})}
+document.getElementById("createBtn").addEventListener("click",function(){var label=document.getElementById("label").value.trim();
+ if(!label){alert("a label is required");return}
+ var days=parseInt(document.getElementById("days").value||"0",10)||0;
+ post("/api/shares",{action:"create",label:label,days:days}).then(function(d){if(!d)return;
+  document.getElementById("label").value="";document.getElementById("days").value="";showPw(d.password,location.origin+d.share.url);load()})});
+load();loadInbox();beacon();setInterval(function(){beacon();loadInbox()},20000);
 </script></main></body></html>'''
 def web_ui_auth(mode):
     if mode == "signup":
@@ -1507,6 +1855,21 @@ def init_registry():
         # existing row behaving exactly as before.
         _add_col(db, "users", "family", "INTEGER NOT NULL DEFAULT 0")
         _add_col(db, "users", "invite_id", "TEXT")
+        # S06 (0.6r): share grants (all OFF by default - K80 ruling), the
+        # presence dead-man table (missing/stale row == away == no tools),
+        # and the approval inbox. Canon: share-clones design, 0.6r addendum.
+        _add_col(db, "shares", "allow_tools", "INTEGER NOT NULL DEFAULT 0")
+        _add_col(db, "shares", "tools", "TEXT")
+        _add_col(db, "shares", "allow_memory", "INTEGER NOT NULL DEFAULT 0")
+        _add_col(db, "shares", "allow_history", "INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE TABLE IF NOT EXISTS share_presence ("
+                   "owner TEXT PRIMARY KEY, seen_at REAL NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS share_approvals ("
+                   "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   " share_id TEXT NOT NULL, tool_name TEXT NOT NULL,"
+                   " note TEXT, status TEXT NOT NULL DEFAULT 'pending',"
+                   " requested_by TEXT, created_at REAL NOT NULL,"
+                   " decided_at REAL, decided_by TEXT)")
         _scols = [r[1] for r in db.execute("PRAGMA table_info(sessions)").fetchall()]
         if "expires_at" not in _scols:
             if _add_col(db, "sessions", "expires_at", "REAL"):
@@ -1823,9 +2186,13 @@ def effective_tool_names(username=None):
     if not username:
         return _tool_base_set()
     if _is_share_principal(username):
-        # S06 (0.6q): shares are PURE CHAT until the approval inbox ships
-        # (canon invariant - zero tools, fail closed at the choke point).
-        return frozenset()
+        # S06 (0.6r): grants intersected with the creator's LIVE ceiling,
+        # gated by the presence dead-man - the whole share-tool model lives
+        # in _share_effective_tools. Fail closed: any error means no tools.
+        try:
+            return _share_effective_tools(username)
+        except Exception:
+            return frozenset()
     # F17: modality-off media tools are removed from the offered set too
     # (remove-only; the tool function re-checks mode at call time anyway).
     return _tool_base_set() - frozenset(_tools_disabled_list(username)) - frozenset(_f17_unconfigured(username))
@@ -1842,7 +2209,15 @@ def allow_tools_for(u):
     if not TOOLS_ENABLED:
         return False
     if u is not None and (u["role"] or "") == "guest":
-        return False  # S06: guests never execute tools (0.6q hard zero)
+        # S06 (0.6q) hard zero -> S06r: a share clone reaches tools only
+        # while its effective set is non-empty (grants x live creator
+        # ceiling x presence dead-man). effective_tool_names still fails
+        # closed to the empty set - dead shares, stale presence and bare
+        # chat shares meet exactly the old hard zero, by construction.
+        try:
+            return bool(effective_tool_names(u["username"]))
+        except Exception:
+            return False
     tier_tools = TIER_TOOLS.get(TIER, TIER_TOOLS["user"])
     if tier_tools is not None:
         return True  # user tier: the tier base set IS the grant (web-only)
@@ -8127,6 +8502,12 @@ def execute_tool(name: str, args: dict, username=None, conv_id=None, files_sink=
     log.info("Tool call: %s(%s)", name,
              ",".join(sorted(args))[:120] if isinstance(args, dict) else "?")
     try:
+        if name == SHARE_ASK_NAME:
+            # S06r: a letter to the approval inbox, never a grant. Non-share
+            # principals never see this name offered; say so plainly here too.
+            if not _is_share_principal(username):
+                return "this tool only exists inside share clones"
+            return _share_ask_execute(username, args)
         if name == "execute_shell":
             return _tool_shell(args)
         elif name == "read_file":
@@ -9575,6 +9956,12 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         # web_search + web_fetch only); the dispatch guard enforces the same set.
         if allow_tools and iteration < MAX_TOOL_ITERATIONS - 1:
             offered = [t for t in TOOLS if tool_names is None or t["function"]["name"] in tool_names]
+            if tool_names is not None and SHARE_ASK_NAME in tool_names:
+                # S06r: the ask pseudo-tool rides OUTSIDE the TOOLS tier
+                # universe on purpose - it grants nothing and belongs to no
+                # real principal. It is only ever in tool_names for a live,
+                # present share clone (see _share_effective_tools).
+                offered = offered + [SHARE_ASK_SCHEMA]
             if offered:
                 payload["tools"] = offered
                 payload["tool_choice"] = "auto"
@@ -12980,6 +13367,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _logs_route_download(self)
         elif path == "/api/shares":  # S06: my shares (staff see all)
             _shares_api_get(self)
+        elif path == "/api/share-approvals":  # S06r approval inbox (staff side)
+            _share_approvals_api_get(self)
         elif path == "/api/me":
             u = self._auth_user()
             if u:
@@ -13697,6 +14086,12 @@ class MaraHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/shares":  # S06 share management (actions inside)
             _shares_api_post(self)
+            return
+        if path == "/api/shares/presence":  # S06r presence beacon (sharer side)
+            _share_presence_post(self)
+            return
+        if path == "/api/share-approvals":  # S06r inbox decisions
+            _share_approvals_api_post(self)
             return
         if path == "/api/setup/owner":
             # F19: the wizard's one API. Everything lives in _f19_setup_owner:
@@ -16769,6 +17164,26 @@ def _tls_ctx_from(cert, key):
         pass
     ctx.load_cert_chain(certfile=cert, keyfile=key)  # OpenSSL checks key/cert MATCH here
     return ctx
+HELP_BODIES["shares"] = """
+<h2>What a share is</h2>
+<p>A <b>share</b> is a copy of your agent that you hand to someone else - a link plus a one-time password. The guest opens <code>http://192.0.2.10/share/<id></code> (example address), types the password, and chats with a clone of your agent. It rides <b>your</b> model keys; it has <b>none</b> of your conversations, memories, or files. The password is shown once at creation - rotate it any time, which signs the old guests out instantly.</p>
+<h2>What the guest can and cannot do</h2>
+<ul>
+<li><b>Chat, only.</b> Every share starts as pure chat. Tools, files, settings, tiers, the API - all fenced off by an allowlist, not a denylist.</li>
+<li>The clone is told, in code it cannot be talked out of, that the person across from it is a <b>guest</b> and not you.</li>
+<li>Each share has its own message rate limit and its own private namespace; two shares never see each other.</li>
+</ul>
+<h2>Grants: opening the boxes</h2>
+<p>On the Shares page each share has grant checkboxes, <b>all off by default</b>: tools, the clone's own memory, and chat history. A granted tool must be one <i>you</i> can use right now - a clone can never be stronger than its creator, and disabling a tool on yourself shrinks every clone instantly.</p>
+<h2>The approval inbox</h2>
+<p>If a guest genuinely needs a capability, the clone can send you a <b>request</b> - it appears here on the Shares page, never inside your own chat. Approving adds that tool as a standing grant for the share; denying changes nothing. Requests expire on their own after a day.</p>
+<h2>The one-minute presence switch</h2>
+<p>Tools in shares live only while <b>you are present</b>: keep the Shares page open and a quiet beacon tells the daemon you are home. Close the tab or step away for more than a minute and every share's tools pause - the clones become chat-only until you come back. Nothing else breaks; chat and your data are unaffected.</p>
+<h2>Deleting</h2>
+<p>Disabling closes the door instantly (sessions die mid-conversation). Deleting removes the share, its conversations, and anything its private memory learned. Neither can be undone, and neither ever touches your own data.</p>
+"""
+_HELP_TITLE.update({"shares": "Share clones"})
+HELP_INDEX.append(("shares", "Share clones", "what a share link is, what a guest can do, grants, the approval inbox, and the one-minute presence switch"))
 HELP_BODIES["tls"] = """<p>This daemon speaks <b>plain HTTP to itself</b> and lets <b>you</b> decide where encryption lives. Three modes, chosen in <b>Settings &rsaquo; TLS</b> - owner only, because the transport belongs to the owner. The daemon never requests certificates from the internet by itself: there is no built-in ACME client, on purpose (last section explains why).</p>
 <h2>The three modes</h2>
 <table>
