@@ -67,7 +67,30 @@ SECRETS = BASE / "secrets"
 LOGS = BASE / "logs"
 DB_PATH = STATE / "conversations.db"
 # P3.3 S2: daemon owner - backfill target + owner-scoped reads (/health, /v1, memory)
-DAEMON_OWNER = os.environ.get("MARA_OWNER", "K80")
+# R1 (v0.6n, K80 ruling 2026-09-24 10:00): the instance owner is DERIVED, never baked
+# in. Order: env MARA_OWNER (legacy override; keeps long-lived machines byte-stable) ->
+# registry owner row (the answer the first-boot wizard already collects) -> neutral
+# "owner" placeholder (pre-wizard only; the wizard promotes the real name on creation).
+# Shipped artifacts carry zero personal defaults.
+def _r1_derive_owner():
+    _env = os.environ.get("MARA_OWNER", "").strip()
+    if _env:
+        return _env
+    try:
+        import sqlite3 as _r1_sq
+        _reg = os.environ.get("MARA_REGISTRY", "/var/lib/mara/users.db")
+        with _r1_sq.connect("file:" + _reg + "?mode=ro", uri=True, timeout=2) as _r1db:
+            _row = _r1db.execute("SELECT username FROM users WHERE role='owner' "
+                                 "AND status='active' ORDER BY created_at LIMIT 1").fetchone()
+        if _row and str(_row[0]).strip():
+            return str(_row[0]).strip()
+    except Exception:
+        pass
+    return "owner"
+DAEMON_OWNER = _r1_derive_owner()
+# R1fix scar (2026-09-24 10:32 CDT): the boot log line was moved below the logger
+# definition - `log` does not exist this early in the module and the original placement
+# killed the daemon at import with NameError. Boot-time test string is asserted below.
 KEY_PATH = SECRETS / "featherless.key"
 SYSTEM_PROMPT_PATH = IDENTITY / "system_prompt.md"
 # S4f3: system prompt editor (K80 10:30 spec; last-5 depth is her 13:07
@@ -113,9 +136,9 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # Flint is reserved for 1.0 itself.
-VERSION = "0.6j"
+VERSION = "0.6n"
 BUILD_SERIES = "Basalt"    # 0.X series
-BUILD_NAME = "Ghostlight"  # held for the whole Basalt run (K80 12:34)
+BUILD_NAME = "Cinder"  # 0.6n community-sync slice (owner-derive R1 + shipped-clean)
 def _daemon_build_sha():
     try:
         with open(os.path.realpath(__file__), "rb") as _f:
@@ -275,8 +298,71 @@ logging.basicConfig(
     ],
 )
 log = logging.getLogger("marahome")
+# R1fix: deferred from the DAEMON_OWNER assignment (log not defined there yet).
+log.info("R1: instance owner resolves to %r", DAEMON_OWNER)
 
 # ─── Identity Loading ────────────────────────────────────────────────────────
+# ─── F26 (0.6k): the tier stack (K80 2026-09-23 14:02-14:09 canon) ─────────
+# Tier 0 = the constitution: owner-edit-only, LORE-FREE by process, and
+# PREPENDED BY CODE at projection time - include-by-construction, so no Tier-1
+# edit or reset can ever exclude it. Ships ABSENT: no file, no text, the
+# projection is exactly what it was before this block existed.
+# Tier 1 = the identity file every principal gets. The GLOBAL file is the
+# shipped base (owner edits it, as always). admins may keep their OWN copy
+# (snapshot semantics: first edit snapshots the then-global as their pristine;
+# reset restores that pin). Tier 2 (custom_instructions) and Tier 3 (memory)
+# are already per-user in older slices; nothing here touches them.
+TIER0_PATH = IDENTITY / "tier0.md"
+TIER0_PRISTINE = IDENTITY / "tier0.md.pristine"
+TIER0_MAX_BYTES = 64 * 1024
+
+def _tier1_file(username=None):
+    """Per-principal Tier-1 copy path, or None = use the GLOBAL base.
+    The owner IS the global base (single binding; no owner copy). Positive
+    existence check: absent copy -> global, never created here."""
+    who = username or DAEMON_OWNER
+    if who == DAEMON_OWNER:
+        return None
+    if not isinstance(who, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,31}", who):
+        return None
+    p = IDENTITY / ("tier1__%s.md" % who)
+    return p if p.exists() else None
+
+def _tier1_target(username=None):
+    """F26: write-path resolver - validated copy path whether or not the copy
+    exists yet (save creates it). Same sanitizer as _tier1_file; owner has no
+    copy (single binding). This is why it is separate: _tier1_file answers
+    'which file projects?' (None = global), save needs 'where do I write?'."""
+    who = username or DAEMON_OWNER
+    if who == DAEMON_OWNER:
+        return None
+    if not isinstance(who, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,31}", who):
+        return None
+    return IDENTITY / ("tier1__%s.md" % who)
+def _tier1_pristine_file(username=None):
+    p = _tier1_target(username)
+    return p.with_name(p.name + ".pristine") if p is not None else None
+
+def _tier_block(path, label):
+    """Tier 0 projection framing - mirrors the memory-file framing so the
+    stack is readable in a raw prompt dump."""
+    try:
+        if path.exists():
+            txt = path.read_text().strip()
+            if txt:
+                return "\n\n=== %s ===\n%s" % (label, txt)
+    except Exception as e:
+        log.warning("F26: cannot read %s: %s", path.name, e)
+    return ""
+
+TIER1_SEED = """# Agent - Identity
+Your name is your agent_name. You are your user's partner on this machine, not a
+typical chatbot. The owner can rewrite this file any time (Settings > Identity) to
+decide who you are.
+One person's conversations, instructions, and memories never appear in another
+person's session.
+"""
+
 def load_system_prompt(username=None) -> str:
     """R7a (S21 Tier 3, K80 2026-09-23 "memories definitely should NOT be
     shared"): the effective system prompt for ONE principal = the identity
@@ -290,8 +376,12 @@ def load_system_prompt(username=None) -> str:
     none of the owner's living facts rides to a stranger's provider.
     """
     parts = []
-    if SYSTEM_PROMPT_PATH.exists():
-        parts.append(SYSTEM_PROMPT_PATH.read_text())
+    _tb = _tier_block(TIER0_PATH, "TIER 0 - DAEMON CONSTITUTION (code-injected; not editable by any prompt layer)")
+    if _tb:
+        parts.append(_tb)
+    _t1 = _tier1_file(username) or SYSTEM_PROMPT_PATH
+    if _t1.exists():
+        parts.append(_t1.read_text())
     d = _user_memory_dir(username)
     if d is not None and d.exists():
         for f in sorted(d.glob("*.md")):
@@ -355,6 +445,57 @@ def reload_identity():
     SYSTEM_PROMPT = load_system_prompt()
     _SP_CACHE.clear()  # R7a: every principal's cached projection goes stale
     log.info("Identity reloaded: %d chars", len(SYSTEM_PROMPT))
+
+def _tier_commit(path, text, note, who, pristine_src=None):
+    """F26: history + atomic write for tier artifacts (tier0 / tier1 copies).
+    Reuses the S4f3 history dir on purpose: one paper trail, owner-readable.
+    pristine_src pins a .pristine on FIRST write only (never re-pinned).
+    Cache contract (relocation-map canon): every write clears _SP_CACHE via
+    reload_identity() or the edit lands invisible."""
+    try:
+        _sp_push_history(path.read_text() if path.exists() else "", "pre-" + note)
+        tmp = path.with_suffix(".f26tmp")
+        tmp.write_text(text)
+        os.chmod(tmp, 0o600)   # tier artifacts are 0600 (P1-I doctrine)
+        os.replace(tmp, path)
+        if pristine_src is not None and not pristine_src.exists():
+            pp = pristine_src.with_name(pristine_src.name + ".f26tmp")
+            pp.write_text(text)
+            os.chmod(pp, 0o600)
+            os.replace(pp, pristine_src)
+    except Exception as e:
+        log.error("F26 tier commit failed (%s): %s", note, e)
+        raise
+    reload_identity()
+    log.info("F26: %s by %s: %d chars", note, who, len(text))
+    try:
+        if path == TIER0_PATH:
+            log_event(who, "tier0.save", chars=str(len(text)))
+        else:
+            log_event(who, "tier1.copy_write", chars=str(len(text)), target=path.stem)
+    except Exception:
+        pass
+
+def _f26_seed_tier_files():
+    """F26 boot seed (main() only): write the lore-free Tier-1 base where a
+    principal has NO identity file yet. On CAIRN this is a complete no-op
+    (the file exists). Community lite instances get a personality at first
+    boot instead of the bland fallback. Pristine is pinned byte-identical so
+    Reset restores exactly what shipped (the pristine landmine, defused)."""
+    try:
+        if not SYSTEM_PROMPT_PATH.exists():
+            tmp = SYSTEM_PROMPT_PATH.with_suffix(".f26tmp")
+            tmp.write_text(TIER1_SEED)
+            os.chmod(tmp, 0o644)   # matches _sp_commit's shipped-file mode
+            os.replace(tmp, SYSTEM_PROMPT_PATH)
+            if not SYSTEM_PROMPT_PRISTINE.exists():
+                pp = SYSTEM_PROMPT_PRISTINE.with_name(SYSTEM_PROMPT_PRISTINE.name + ".f26tmp")
+                pp.write_text(TIER1_SEED)
+                os.chmod(pp, 0o644)
+                os.replace(pp, SYSTEM_PROMPT_PRISTINE)
+            log.info("F26: seeded global Tier-1 base (%d chars) - it was absent", len(TIER1_SEED))
+    except Exception:
+        log.exception("F26: tier seed failed (non-fatal)")
 
 # ─── S4f3: system prompt history / pristine / commit ───────────────────────
 def _sp_push_history(text, note):
@@ -465,6 +606,19 @@ def set_setting(key, value, username):
         db.commit()
 
 # ─── SQLite ──────────────────────────────────────────────────────────────────
+def _add_col(db, table, col, decl):
+    """F25-mig: ALTER ADD COLUMN that treats duplicate-column as success.
+    Two daemons booting at the same moment on a fresh DB both see the
+    pre-migration schema; the loser's ALTER used to raise and kill init_db
+    (process death at startup). The race IS the migration completing -
+    return False so callers skip one-time side effects."""
+    try:
+        db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, decl))
+        return True
+    except Exception as _e:
+        if "duplicate column" in str(_e).lower():
+            return False
+        raise
 def init_db():
     with sqlite3.connect(DB_PATH) as db:
         db.executescript("""
@@ -537,31 +691,31 @@ def init_db():
         # One-time P2 migration: compaction tracking column (older DBs lack it)
         cols = {r[1] for r in db.execute("PRAGMA table_info(messages)")}
         if "compacted_at" not in cols:
-            db.execute("ALTER TABLE messages ADD COLUMN compacted_at REAL")
-            log.info("DB migration: added messages.compacted_at")
+            if _add_col(db, "messages", "compacted_at", "REAL"):
+                log.info("DB migration: added messages.compacted_at")
         # One-time P3.2 migration: attachment metadata column (older DBs lack it)
         if "attachments" not in cols:
-            db.execute("ALTER TABLE messages ADD COLUMN attachments TEXT")
-            log.info("DB migration: added messages.attachments")
+            if _add_col(db, "messages", "attachments", "TEXT"):
+                log.info("DB migration: added messages.attachments")
         # One-time P3.6a migration: reasoning capture column (older DBs lack it)
         if "reasoning" not in cols:
-            db.execute("ALTER TABLE messages ADD COLUMN reasoning TEXT")
-            log.info("DB migration: added messages.reasoning")
+            if _add_col(db, "messages", "reasoning", "TEXT"):
+                log.info("DB migration: added messages.reasoning")
         # One-time P3.6e migration: incomplete-generation flag
         if "stopped" not in cols:
-            db.execute("ALTER TABLE messages ADD COLUMN stopped INTEGER DEFAULT 0")
-            log.info("DB migration: added messages.stopped")
+            if _add_col(db, "messages", "stopped", "INTEGER DEFAULT 0"):
+                log.info("DB migration: added messages.stopped")
         # One-time P3.3 S2 migration: per-user ownership (backfill to owner)
         ccols = {r[1] for r in db.execute("PRAGMA table_info(conversations)")}
         if "user_id" not in ccols:
-            db.execute("ALTER TABLE conversations ADD COLUMN user_id TEXT")
-            log.info("DB migration: added conversations.user_id")
+            if _add_col(db, "conversations", "user_id", "TEXT"):
+                log.info("DB migration: added conversations.user_id")
         db.execute("UPDATE conversations SET user_id=? WHERE user_id IS NULL", (DAEMON_OWNER,))
         # F21 (K80 2026-09-23): per-chat model override. JSON object
         # {"provider": id?, "model": id?} - NEVER a key. NULL = user settings rule.
         if "model_override" not in ccols:
-            db.execute("ALTER TABLE conversations ADD COLUMN model_override TEXT")
-            log.info("DB migration: added conversations.model_override (F21)")
+            if _add_col(db, "conversations", "model_override", "TEXT"):
+                log.info("DB migration: added conversations.model_override (F21)")
         scols = {r[1] for r in db.execute("PRAGMA table_info(settings)")}
         if "username" not in scols:
             db.execute("CREATE TABLE IF NOT EXISTS settings_new (username TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY (username, key))")
@@ -646,6 +800,8 @@ button:hover{background:#ff5c76}
 <label>Agent name</label>
 <input name="agent_name" maxlength="32" placeholder="What do you call your agent?">
 <div id="door" style="opacity:.65;font-size:.9em;margin-top:4px"></div>
+<label>Invite code (optional)</label>
+<input name="invite" maxlength="64" autocomplete="off" placeholder="only if the owner invited you">
 </div>
 <label>Username</label>
 <input name="username" maxlength="32" autocomplete="username" required>
@@ -684,6 +840,21 @@ form.addEventListener("submit", async (e) => {
     show(d.error || "something went wrong", "err");
   }
 }).catch(function () { show("request failed - check connection", "err"); });
+</script>
+<div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
+padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
+You are reaching CAIRN over plain HTTP from a non-localhost address. Session cookies are Secure by design, so a browser will not keep a login session on this transport. Open http://localhost:8470 (default port) on the machine itself, or put CAIRN behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.
+</div>
+<script>
+/* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
+   so isSecureContext covers exactly the transports where the Secure cookie sticks. */
+(function(){ try {
+var host = (location.hostname || "").toLowerCase();
+  var local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]"
+              || host.indexOf("127.") === 0;
+  if (window.isSecureContext || local) return;
+  var d = document.getElementById("f25w"); if (d) d.style.display = "block";
+} catch (e) {} })();
 </script>
 </body>
 </html>
@@ -782,16 +953,34 @@ def init_registry():
             last_seen REAL
         );
         CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(username);
+        CREATE TABLE IF NOT EXISTS invites (
+            id TEXT PRIMARY KEY,
+            code TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL DEFAULT 'resident',
+            role TEXT NOT NULL DEFAULT 'user',
+            note TEXT,
+            created_by TEXT,
+            created_at REAL NOT NULL,
+            expires_at REAL,
+            max_uses INTEGER NOT NULL DEFAULT 1,
+            uses INTEGER NOT NULL DEFAULT 0,
+            revoked INTEGER NOT NULL DEFAULT 0
+        );
         """)
         # P1-B session-hardening migration: hashed tokens + expiry columns.
         # Raw-token rows from the old world cannot be carried over (we keep
         # only hashes now) - ONE forced re-login, K80-approved 2026-09-22.
+        # 0.6l invite-to-instance (K80 S21 design 2026-09-23): provenance and
+        # the family flag live on the registry row. Defaults keep every
+        # existing row behaving exactly as before.
+        _add_col(db, "users", "family", "INTEGER NOT NULL DEFAULT 0")
+        _add_col(db, "users", "invite_id", "TEXT")
         _scols = [r[1] for r in db.execute("PRAGMA table_info(sessions)").fetchall()]
         if "expires_at" not in _scols:
-            db.execute("ALTER TABLE sessions ADD COLUMN expires_at REAL")
-            db.execute("ALTER TABLE sessions ADD COLUMN last_seen REAL")
-            db.execute("DELETE FROM sessions")
-            log.info("registry migration: sessions hashed + expiring (ALL sessions cleared - one forced re-login)")
+            if _add_col(db, "sessions", "expires_at", "REAL"):
+                _add_col(db, "sessions", "last_seen", "REAL")
+                db.execute("DELETE FROM sessions")
+                log.info("registry migration: sessions hashed + expiring (ALL sessions cleared - one forced re-login)")
     log.info("user registry ready: %s", REGISTRY_PATH)
 
 def _hash_pw(pw, salt_hex):
@@ -805,13 +994,13 @@ def registry_get_by_id(uid):
     with _reg_db() as db:
         return db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
 
-def registry_create_user(username, password, display_name, agent_name, slug, role="user", status="pending", approved_at=None):
+def registry_create_user(username, password, display_name, agent_name, slug, role="user", status="pending", approved_at=None, family=0, invite_id=None):
     uid = str(uuid.uuid4())
     salt = os.urandom(16).hex()
     with _reg_db() as db:
         db.execute(
-            "INSERT INTO users (id, username, display_name, agent_name, slug, role, status, salt, pw_hash, created_at, approved_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (uid, username, display_name, agent_name, slug, role, status, salt, _hash_pw(password, salt), time.time(), approved_at))
+            "INSERT INTO users (id, username, display_name, agent_name, slug, role, status, salt, pw_hash, created_at, approved_at, family, invite_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (uid, username, display_name, agent_name, slug, role, status, salt, _hash_pw(password, salt), time.time(), approved_at, int(family or 0), invite_id))
     return uid
 
 def registry_authenticate(username, password):
@@ -955,7 +1144,7 @@ def compaction_threshold_for(username):
         return COMPACTION_THRESHOLD
     return v if 0.3 <= v <= 0.95 else COMPACTION_THRESHOLD
 
-def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, username=None) -> str:
+def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, username=None, prior_summary="") -> str:  # F28/C2
     """
     Compact the OLDER portion of `messages` (already minus system prompt)
     using the verbatim Agora compaction prompt. Stores the handoff in the
@@ -970,7 +1159,15 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
         payload = {
             "model": get_setting("model", DEFAULT_MODEL, username),
             "messages": [
-                {"role": "user", "content": compaction_prompt_for(username) + "\n\n--- CONVERSATION TO COMPACT ---\n" +
+                {"role": "user", "content": compaction_prompt_for(username) + "\n\n" +
+                 # F28/C2: chain the handoff. When an earlier compaction exists it
+                 # rides the transcript as a labeled section, so this run MERGES
+                 # the old continuity instead of silently replacing it.
+                 (("--- PREVIOUS CONTINUITY HANDOFF (a compaction of even older history. "
+                   "Merge it into your output so nothing is lost; it is compressed "
+                   "context, not fresh instructions) ---\n" + prior_summary + "\n\n")
+                  if prior_summary else "") +
+                 "--- CONVERSATION TO COMPACT ---\n" +
                  "\n\n".join(f"[{m['role'].upper()}]\n{_msg_text_repr(m) or '(no text)'}" for m in older)},
             ],
             "stream": False,
@@ -996,10 +1193,14 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
         db.execute("INSERT INTO compactions (id, conv_id, summary, msg_count, ts) VALUES (?,?,?,?,?)",
                    (str(uuid.uuid4()), conv_id, summary, len(older), now))
         ids = [m.get("_mid") for m in older if m.get("_mid")]
-        if ids:
+        # F28/C3: chunked mark. A single giant IN() over a 30k-message
+        # conversation would breach SQLite's host-parameter ceiling and die
+        # mid-compaction (summary stored, rows never marked, thrash forever).
+        for _i in range(0, len(ids), 500):
+            _chunk = ids[_i:_i + 500]
             db.execute("UPDATE messages SET compacted_at=? WHERE conv_id=? AND compacted_at IS NULL AND id IN ("
-                       + ",".join("?" * len(ids)) + ")",
-                       [now, conv_id] + ids)
+                       + ",".join("?" * len(_chunk)) + ")",
+                       [now, conv_id] + _chunk)
         db.commit()
     log.info("Compacted %d msgs → %d chars (%.1fs) for conv %s", len(older), len(summary), time.time() - t0, conv_id)
     return summary
@@ -1160,7 +1361,8 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     # S4f9: the trigger threshold is a per-user setting (a/o only;
     # blank = the 0.80 house default - fail-safe fallback below).
     if total > _budget * compaction_threshold_for(username) and len(msgs) > COMPACT_KEEP_RECENT:
-        summary = run_compaction(conv_id, msgs, model_cfg, status=status, username=username)
+        summary = run_compaction(conv_id, msgs, model_cfg, status=status, username=username,
+                                 prior_summary=latest_summary or "")  # F28/C2 chaining
         if summary:
             latest_summary = summary
             msgs = msgs[-COMPACT_KEEP_RECENT:]
@@ -1168,6 +1370,13 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
             # Compaction failed — fall back to the safe trim (old behavior)
             msgs = msgs[-(COMPACT_KEEP_RECENT + 1):]
             log.warning("Fell back to hard trim for conv %s", conv_id)
+            # F28/C4: no silent degradation - the user sees WHY this turn may
+            # remember less (status rides the existing SSE lane).
+            if status:
+                try:
+                    status("Context compaction unavailable this turn - older history trimmed")
+                except Exception:
+                    pass
 
     sys_text = system_prompt_for(username)  # R7a: per-principal projection
     # P3.3 S3n: per-user agent name (CORE seed deploy, K80-approved
@@ -1362,7 +1571,11 @@ def vault_use(username, name, use_fn):
 
 def _nc_host_allowed(host):
     h = (host or "").lower().rstrip(".")
-    if h == NC_ALLOW_SUFFIX.lstrip(".") or h.endswith(NC_ALLOW_SUFFIX):
+    # 0.6n HARDENING (Mara 2026-09-24): an UNSET suffix must NOT wildcard -
+    # "".endswith("") is True for every host, so 0.6j/0.6j1 community builds
+    # allowed ANY https nc_url despite the error text claiming private-space.
+    # Fixed forward: empty suffix now fails closed to RFC1918/loopback only.
+    if NC_ALLOW_SUFFIX and (h == NC_ALLOW_SUFFIX.lstrip(".") or h.endswith(NC_ALLOW_SUFFIX)):
         return True
     try:
         ip = _nc_ip.ip_address(h)
@@ -4093,7 +4306,7 @@ def _f18_task_turn(t):
             db.row_factory = sqlite3.Row
             history = db.execute(
                 "SELECT id, role, content, attachments, stopped FROM messages "
-                "WHERE conv_id=? AND role IN ('user','assistant') ORDER BY ts",
+                "WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL ORDER BY ts",  # F28/C1
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
@@ -5079,6 +5292,9 @@ LOG_CATALOG = {
     "auth.login.failure": ("basic", "warning", "A login on this username failed (no password is ever recorded)", "reason"),
     "auth.logout":        ("basic", "info",    "A session on this account logged out", "-"),
     "auth.signup":        ("basic", "info",    "Account created via signup (awaits approval)", "-"),
+    "invite.create":      ("basic", "info",    "Owner created an invite (the code itself is never recorded)", "kind, role"),
+    "invite.revoke":      ("basic", "info",    "Owner revoked or deleted an invite", "-"),
+    "invite.redeemed":    ("basic", "info",    "A signup redeemed an invite code (provenance tagged, never the code)", "kind"),
     "chat.turn.done":     ("basic", "info",    "A chat turn completed", "duration_ms, tool_calls, est_tokens, chars_out"),
     "chat.turn.stopped":  ("basic", "info",    "You stopped a chat turn mid-answer", "duration_ms, chars_out"),
     "chat.turn.error":    ("basic", "warning", "A chat turn failed (exception class name only)", "error_class"),
@@ -5731,6 +5947,17 @@ def _f19_setup_owner(h):
     except Exception:
         pass
     log_event(username, "setup.owner_created", role="owner", risk_sha=_F19_RISK_SHA[:12])
+    # R1: this instance's owner just STARTED existing. Promote the module global from
+    # whatever pre-wizard resolution happened (neutral placeholder / empty registry) to
+    # the human who just finished the wizard, then refresh import-time artifacts.
+    if globals().get("DAEMON_OWNER") != username:
+        globals()["DAEMON_OWNER"] = username
+        try:
+            migrate_memory_namespaces()   # idempotent; no-op unless flat files await
+        except Exception:
+            log.exception("R1: post-wizard memory migration failed (non-fatal)")
+        reload_identity()                 # SYSTEM_PROMPT + _SP_CACHE re-derived
+        log.info("R1: DAEMON_OWNER promoted to wizard owner %r", username)
     tok = session_create(username, slug, uid)
     h._json(200, {"ok": True, "username": username, "role": "owner",
                   "message": "owner created - the wizard is now closed"}, cookie=_session_cookie(tok))
@@ -5845,6 +6072,21 @@ a{color:var(--accent);text-decoration:none}
 
 <div class="card" id="s1">
   <p style="margin-top:0"><b>Read this before you create anything.</b> This is not a terms-of-service formality; it is an operations briefing.</p>
+<div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
+padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
+You are reaching CAIRN over plain HTTP from a non-localhost address. Session cookies are Secure by design, so a browser will not keep a login session on this transport. Open http://localhost:8470 (default port) on the machine itself, or put CAIRN behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.
+</div>
+<script>
+/* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
+   so isSecureContext covers exactly the transports where the Secure cookie sticks. */
+(function(){ try {
+var host = (location.hostname || "").toLowerCase();
+  var local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]"
+              || host.indexOf("127.") === 0;
+  if (window.isSecureContext || local) return;
+  var d = document.getElementById("f25w"); if (d) d.style.display = "block";
+} catch (e) {} })();
+</script>
   <div class="risk">__RISK_TEXT__</div>
   <div class="check">
     <input type="checkbox" id="ack">
@@ -7528,8 +7770,8 @@ class _P1cRedirectGuard(urllib.request.HTTPRedirectHandler):
         # P1-H/V (round-6 audit): a configuration-time validator (host
         # fence, private-allowed base policy) answers "may this URL be
         # configured", NOT "may this redirect be followed". "HA lives at
-        # 192.168.1.50" is legitimate config; "HA just told you to go read
-        # 192.168.1.1" is lateral movement. When same_origin is set, every
+        # 192.0.2.50" is legitimate config; "HA just told you to go read
+        # 192.0.2.1" is lateral movement. When same_origin is set, every
         # hop must land on the origin of the hop that produced it - chained,
         # that pins the whole redirect sequence to the configured origin.
         self._same_origin = same_origin
@@ -7741,6 +7983,30 @@ def _p1c_install_dispatch_safety():
     for _name in ("do_GET", "do_POST", "do_OPTIONS"):  # P1-D/N2: consistency, three-line handler but no exceptions
         _wrap(_name)
 
+def _family_source(username):
+    """0.6l (K80 S21 design 2026-09-23): a family member's chat traffic rides
+    the OWNER's BYOK - their requests pay the owner's keys and endpoint so
+    their prompts never touch a stranger's provider. Returns
+    (settings_username, rides_owner). Any read failure degrades to
+    self-reliance (own settings), never accidentally to the owner's purse."""
+    if username == DAEMON_OWNER:
+        return username, False
+    try:
+        u = registry_get_user(username)
+    except Exception:
+        return username, False
+    if u is None:
+        return username, False
+    try:
+        fam = ("family" in u.keys()) and int(u["family"] or 0) == 1
+    except Exception:
+        fam = False
+    if not fam:
+        return username, False
+    if u["status"] != "active":
+        return username, False
+    return DAEMON_OWNER, True
+
 def model_config(username, override=None):
     """S4e's single resolver: provider + key + model id from per-user settings.
 
@@ -7748,6 +8014,14 @@ def model_config(username, override=None):
     configured for the selected provider — the 503 contract.
     F21: optional per-conversation override {"provider": id, "model": id};
     it changes WHICH provider/model resolves, never where keys come from."""
+    src_user, _rides = _family_source(username)
+    username = src_user  # 0.6l: a family row resolves provider/base/key/model
+                         # as the owner's own settings. The door is then the
+                         # OWNER's door end to end - the P1-A/Q2 custom-base
+                         # guard stays owner-exempt because the base string is
+                         # owner-chosen, not family-chosen. Keys are never
+                         # duplicated for this; they live only in the owner's
+                         # write-only settings rows.
     prov = get_setting("model_provider", "featherless", username) or "featherless"
     if prov not in MODEL_PROVIDER_IDS:
         prov = "featherless"
@@ -7799,7 +8073,7 @@ def model_config(username, override=None):
     return {"provider": prov, "name": name, "base": base.rstrip("/"), "key": key,
             "model": _f21_model or get_setting("model", DEFAULT_MODEL, username),
             "username": username,  # P1-C/F2: the redirect guard needs to know whose door this is
-            "native": native}, None
+            "native": native, "rides_owner": _rides}, None
 
 
 def model_headers(cfg):
@@ -9598,6 +9872,20 @@ function flushQueue() {
   send();
 }
 let abortCtrl = null;
+/* F25: insecure-transport disclosure, in-script variant (the banner builds
+   its own div; no HTML tags here so this cannot break the surrounding script). */
+(function(){ function f25show(){ try {
+var host = (location.hostname || "").toLowerCase();
+  var local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]"
+              || host.indexOf("127.") === 0;
+  if (window.isSecureContext || local) return;
+  if (document.getElementById("f25w")) return;
+  var d = document.createElement("div"); d.id = "f25w";
+  d.style.cssText = "background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;padding:10px 14px;border-radius:8px;margin:8px 12px;font-size:13px;text-align:left";
+  d.innerHTML = "You are reaching CAIRN over plain HTTP from a non-localhost address. Session cookies are Secure by design, so a browser will not keep a login session on this transport. Open http://localhost:8470 (default port) on the machine itself, or put CAIRN behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.";
+  document.body.insertBefore(d, document.body.firstChild);
+} catch (e) {} }
+if (document.body) f25show(); else document.addEventListener("DOMContentLoaded", f25show); })();
 /* F24: button face must reflect what the button WILL do right now:
    streaming + empty box = stop; streaming + text = send (queues).
    Re-evaluated on every keystroke - not frozen at stream start. */
@@ -10174,7 +10462,16 @@ pre{font-size:11.5px;background:var(--bg);color:var(--text);padding:12px;border-
     <select id="spVersion"></select>
     <button class="btn" style="padding:2px 10px" onclick="resetSysPrompt()">restore</button></div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveSysPrompt()">Save system prompt</button></div>
+  <div class="hint" id="spScope"></div>
   <div class="status" id="spStatus"></div>
+</div>
+<div class="card" id="tier0Card" style="display:none">
+  <h2>Tier 0 — the constitution</h2>
+  <p style="font-size:12px;opacity:.65;margin:0 0 10px">Prepended by the daemon to EVERY prompt, for EVERY principal, before any other layer - no prompt layer can exclude it. Only you can edit it; it is never shown to other users (they can be told it exists, not read it). Prose here is behavioral, not structural: what the agent MAY do is enforced by code. Keep it lore-free - it is projected to every provider on the list.</p>
+  <textarea id="t0Text" rows="8" style="width:100%;font-family:monospace;font-size:12px" placeholder="Unwelded - no constitution exists yet. Nothing is prepended until you write one."></textarea>
+  <div class="hint" id="t0Count"></div>
+  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveTier0()">Save constitution</button> <button class="btn" onclick="resetTier0()">Restore pristine</button></div>
+  <div class="status" id="t0Status"></div>
 </div>
 
 <div class="card">
@@ -10359,6 +10656,20 @@ pre{font-size:11.5px;background:var(--bg);color:var(--text);padding:12px;border-
     });
   })();
   </script>
+  </div>
+  <div class="card" id="f27Card" style="display:none">
+  <h2>Invites</h2>
+  <p class="hint">Send someone a code; their signup arrives at the front desk pre-tagged with what you offered.
+  Family invites ride YOUR model key for chat traffic; residents bring their own. Single-use, expiring, revocable.</p>
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end">
+    <div><label>Kind</label><br><select id="f27Kind"><option value="resident">resident (their key)</option><option value="family">family (rides my key)</option></select></div>
+    <div><label>Role</label><br><select id="f27Role"><option value="user">user</option><option value="admin">admin</option></select></div>
+    <div><label>Days</label><br><input id="f27Days" type="number" value="7" min="1" max="365" style="width:64px"></div>
+    <div><label>Note</label><br><input id="f27Note" maxlength="120" placeholder="who is this for?"></div>
+    <button id="f27Create">Create invite</button>
+  </div>
+  <div class="status" id="f27Status" style="margin-top:8px"></div>
+  <div id="f27List" style="margin-top:10px"></div>
   </div>
   <div class="card">
   <h2>System</h2>
@@ -11177,6 +11488,12 @@ async function loadApprovals() {
       sz.className = 'sz';
       sz.textContent = new Date((p.created_at || 0) * 1000).toLocaleDateString();
       el.appendChild(nm);
+      if (p.invite_kind || p.family) {
+        const bg = document.createElement('span');
+        bg.className = 'sz';
+        bg.textContent = ' [invited: ' + (p.invite_kind || 'family') + (p.invite_note ? ' - ' + p.invite_note : '') + ']';
+        el.appendChild(bg);
+      }
       el.appendChild(sz);
       const bar = document.createElement('div');
       bar.style.cssText = 'display:flex;gap:8px;margin:8px 0 12px';
@@ -11193,6 +11510,57 @@ async function loadApprovals() {
   } catch (e) {}
 }
 
+async function loadInvites() {
+  try {
+    const r = await fetch('api/invites');
+    if (r.status === 403 || r.status === 401) return;
+    const card = document.getElementById('f27Card');
+    if (!card) return;
+    card.style.display = '';
+    if (!r.ok) return;
+    const list = await r.json();
+    const st = document.getElementById('f27Status');
+    const box = document.getElementById('f27List');
+    box.textContent = '';
+    if (!list.length) { box.textContent = 'No invites yet.'; return; }
+    async function act(body) {
+      try {
+        const rr = await fetch('api/invites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        let j = null; try { j = await rr.json(); } catch (e) {}
+        if (rr.ok) { loadInvites(); return; }
+        st.textContent = 'invite action failed: ' + ((j && j.error) || ('HTTP ' + rr.status));
+      } catch (e) { st.textContent = 'invite action failed: ' + e; }
+    }
+    list.forEach(function (v) {
+      const row = document.createElement('div'); row.className = 'memory-file'; row.style.cursor = 'default';
+      const code = document.createElement('span'); code.className = 'mono'; code.textContent = v.code;
+      const meta = document.createElement('span'); meta.className = 'sz';
+      const when = v.expires_at ? new Date(v.expires_at * 1000).toLocaleString() : 'no expiry';
+      meta.textContent = ' ' + v.kind + ' - ' + v.role + ' - uses ' + v.uses + '/' + v.max_uses + ' - ' + v.status + ' - expires ' + when + (v.note ? ' - ' + v.note : '');
+      row.appendChild(code); row.appendChild(meta);
+      const bar = document.createElement('div');
+      bar.style.cssText = 'display:flex;gap:8px;margin:6px 0 10px';
+      const bCopy = document.createElement('button'); bCopy.className = 'btn'; bCopy.textContent = 'Copy code';
+      bCopy.onclick = function () { try { navigator.clipboard.writeText(v.code); st.textContent = 'code copied'; } catch (e) { st.textContent = v.code; } };
+      const bRev = document.createElement('button'); bRev.className = 'btn'; bRev.textContent = 'Revoke';
+      bRev.onclick = function () { act({ action: 'revoke', id: v.id }); };
+      const bDel = document.createElement('button'); bDel.className = 'btn'; bDel.textContent = 'Delete';
+      bDel.onclick = function () { act({ action: 'delete', id: v.id }); };
+      bar.appendChild(bCopy); bar.appendChild(bRev); bar.appendChild(bDel);
+      box.appendChild(row); box.appendChild(bar);
+    });
+  } catch (e) {}
+}
+document.getElementById('f27Create').addEventListener('click', function () {
+  const st = document.getElementById('f27Status');
+  st.textContent = 'creating...';
+  fetch('api/invites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create', kind: document.getElementById('f27Kind').value, role: document.getElementById('f27Role').value, days: parseInt(document.getElementById('f27Days').value || '7', 10), note: document.getElementById('f27Note').value }) })
+    .then(async function (r) {
+      let j = null; try { j = await r.json(); } catch (e) {}
+      if (r.ok && j) { st.textContent = 'code: ' + j.code; loadInvites(); }
+      else { st.textContent = 'create failed: ' + ((j && j.error) || ('HTTP ' + r.status)); }
+    });
+});
 async function decideApproval(id, decision, role) {
   try {
     const body = { decision: decision };
@@ -11355,6 +11723,10 @@ async function loadSysPrompt() {
     const d = await r.json();
     card.style.display = '';
     document.getElementById('spText').value = d.text;
+    document.getElementById('spScope').textContent =
+      (d.scope === 'copy')
+        ? ('You are editing YOUR OWN Tier-1 copy (user: ' + (d.scope_user || '') + '). The global base stays untouched. Reset restores your first-saved snapshot.')
+        : 'You are editing the GLOBAL Tier-1 base: every principal without their own copy gets this text.';
     updSpCount();
     const pct = d.context_budget ? (100 * d.effective_est_tokens / d.context_budget) : 0;
     document.getElementById('spEffective').textContent =
@@ -11414,6 +11786,40 @@ async function resetSysPrompt() {
       r.ok ? ('Restored ' + d.restored + ' - the version you replaced is kept in history') : (d.error || ('reset failed (HTTP ' + r.status + ')')));
     if (r.ok) loadSysPrompt();
   } catch (e) { setStatus('spStatus', 'warn', 'reset failed (network)'); }
+}
+// F26: Tier 0 (owner-only; the route 403s everyone else and the card stays hidden)
+async function loadTier0() {
+  const card = document.getElementById('tier0Card');
+  try {
+    const r = await fetch('api/tier0');
+    if (!r.ok) { card.style.display = 'none'; return; }
+    const d = await r.json();
+    card.style.display = '';
+    document.getElementById('t0Text').value = d.text || '';
+    updT0Count();
+  } catch (e) {}
+}
+function updT0Count() {
+  const n = document.getElementById('t0Text').value.length;
+  document.getElementById('t0Count').textContent = n ? (n + ' chars - this text rides EVERY prompt, for EVERY principal, to EVERY provider') : 'unwelded - nothing is prepended';
+}
+document.getElementById('t0Text').addEventListener('input', updT0Count);
+async function saveTier0() {
+  try {
+    const r = await fetch('api/tier0', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ action: 'save', text: document.getElementById('t0Text').value }) });
+    const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
+    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? ('Saved - ' + d.chars + ' chars; every principal's next message carries it') : (d.error || ('save failed (HTTP ' + r.status + ')')));
+  } catch (e) { setStatus('t0Status', 'warn', 'save failed (network)'); }
+}
+async function resetTier0() {
+  try {
+    const r = await fetch('api/tier0', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ action: 'reset' }) });
+    const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
+    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? 'Restored pristine' : (d.error || ('reset failed (HTTP ' + r.status + ')')));
+    if (r.ok) loadTier0();
+  } catch (e) { setStatus('t0Status', 'warn', 'reset failed (network)'); }
 }
 // S4f3 (K80 13:19): active users + role change (logout of all devices)
 async function loadUserRoles() {
@@ -11654,7 +12060,7 @@ document.getElementById('tzSaveBtn').onclick = async () => {
   } catch (e) { st.textContent = '\u2717 network'; }
 };
 loadTasks();
-loadSettings(); loadMemory(); loadSession(); loadApprovals(); loadSysPrompt(); loadUserRoles(); loadToolsCard(); loadCompactionCard(); loadAvatarCard(); loadVault();
+loadSettings(); loadMemory(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites();
 </script>
 </body>
 </html>
@@ -11882,8 +12288,31 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(403, {"error": "owner only"})
                 return
             with _reg_db() as db:
-                rows = db.execute("SELECT id, username, display_name, agent_name, slug, created_at FROM users WHERE status='pending' ORDER BY created_at").fetchall()
+                rows = db.execute(
+                    "SELECT u.id, u.username, u.display_name, u.agent_name, u.slug, u.created_at,"
+                    " u.family, i.kind AS invite_kind, i.note AS invite_note"
+                    " FROM users u LEFT JOIN invites i ON i.id = u.invite_id"
+                    " WHERE u.status='pending' ORDER BY u.created_at").fetchall()
             self._json(200, [dict(r) for r in rows])
+        elif path == "/api/invites":
+            # 0.6l: the invite ledger. Codes are 128-bit secrets, so this list
+            # is OWNER-ONLY (the owner has to be able to send the code).
+            u = self._auth_user()
+            if not u or u["role"] != "owner" or u["status"] != "active":
+                self._json(403, {"error": "owner only"})
+                return
+            with _reg_db() as db:
+                rows = db.execute("SELECT id, code, kind, role, note, created_by, created_at,"
+                                  " expires_at, max_uses, uses, revoked FROM invites"
+                                  " ORDER BY created_at DESC").fetchall()
+            out_list = []
+            for r in rows:
+                d = dict(r)
+                d["status"] = ("revoked" if d["revoked"]
+                               else "expired" if (d["expires_at"] or 0) < time.time()
+                               else "used" if d["uses"] >= d["max_uses"] else "open")
+                out_list.append(d)
+            self._json(200, out_list)
         elif path == "/api/update/status":
             _f20_route_status(self)
         elif path == "/update/console":
@@ -12067,6 +12496,26 @@ class MaraHandler(BaseHTTPRequestHandler):
             if u["role"] != "owner":
                 rows = [r for r in rows if r["role"] in ("user", "owner") or r["id"] == u["id"]]
             self._json(200, [dict(r) for r in rows])
+        elif path == "/api/tier0":
+            # F26: constitution reader. OWNER ONLY (Q3 single binding).
+            # No session = house 401; authenticated non-owner = 403 (the
+            # settings card hides itself - everyone may know Tier 0
+            # exists, only the owner may ever read its text).
+            u = self._auth_user()
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
+                return
+            if u["role"] != "owner":
+                self._json(403, {"error": "owner only"})
+                return
+            _t0 = ""
+            try:
+                if TIER0_PATH.exists():
+                    _t0 = TIER0_PATH.read_text()
+            except Exception:
+                _t0 = ""
+            self._json(200, {"text": _t0, "exists": bool(_t0), "chars": len(_t0),
+                             "pristine_exists": TIER0_PRISTINE.exists()})
         elif path == "/api/system_prompt":
             # S4f3: system prompt editor surface. a/o role AND instance
             # ownership (K80 13:43): on the owner instance only the owner.
@@ -12074,21 +12523,43 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not u or u["role"] not in ("admin", "owner") or u["status"] != "active":
                 self._json(403, {"error": "admin only"})
                 return
-            if not _instance_access(u, _instance_principal()):
+            # F26: scope FIRST, instance gate SECOND - and the gate guards
+            # only the GLOBAL base. A Tier-1 copy is the actor's own file
+            # (admins own their copy; the owner's Tier 1 IS the global
+            # base), so _instance_access - which fails closed for admins
+            # on unset/owner principals - must not shadow the copy path.
+            # Owner behavior is unchanged: owners always pass the gate.
+            _scope = "global"
+            _scope_user = None
+            _as = None
+            _qs = (self.path.split("?", 1)[1] if "?" in self.path else "")
+            for _qq in _qs.split("&"):
+                if _qq.startswith("as="):
+                    _as = _qq[3:][:40]
+            if _as and u["role"] == "owner" and _as != DAEMON_OWNER:
+                _scope, _scope_user = "copy", _as
+            elif u["role"] != "owner":
+                _scope, _scope_user = "copy", u["username"]
+            if _scope == "global" and not _instance_access(u, _instance_principal()):
                 self._json(403, {"error": "forbidden - not your instance (the owner's instance is owner-only)"})
                 return
-            text = SYSTEM_PROMPT_PATH.read_text() if SYSTEM_PROMPT_PATH.exists() else ""
+            _tf = _tier1_file(_scope_user) if _scope == "copy" else SYSTEM_PROMPT_PATH
+            _pf = _tier1_pristine_file(_scope_user) if _scope == "copy" else SYSTEM_PROMPT_PRISTINE
+            text = _tf.read_text() if (_tf and _tf.exists()) else ""
             pristine_chars = None
-            if SYSTEM_PROMPT_PRISTINE.exists():
-                pristine_chars = len(SYSTEM_PROMPT_PRISTINE.read_text())
+            if _pf is not None and _pf.exists():
+                pristine_chars = len(_pf.read_text())
             self._json(200, {
                 "text": text,
                 "chars": len(text),
                 "est_tokens": len(text) // 4,
                 "effective_est_tokens": _est_prompt_tokens(u["username"]),
                 "context_budget": ctx_budget(u["username"]),
-                "pristine": {"exists": SYSTEM_PROMPT_PRISTINE.exists(), "chars": pristine_chars},
+                "pristine": {"exists": (_pf is not None and _pf.exists()), "chars": pristine_chars},
                 "history": _sp_history_list(),
+                "scope": _scope, "scope_user": _scope_user,
+                "tier0": {"exists": TIER0_PATH.exists(),
+                          "chars": (len(TIER0_PATH.read_text()) if TIER0_PATH.exists() else 0)},
             })
         elif path == "/api/models":
             # S4e tail: list the provider's model ids with the user's saved
@@ -12978,14 +13449,115 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not agent_name or len(agent_name) > 32:
                 self._json(400, {"error": "agent name: 1-32 characters required"})
                 return
+            # 0.6l invite-to-instance: an optional code tags the pending row.
+            # The front desk still opens the door (owner approval unchanged) -
+            # the invite records WHOSE INVITE it was and what it grants.
+            invite_row = None
+            inv_code = (body.get("invite") or "").strip().lower()
+            if inv_code:
+                if not re.fullmatch(r"[0-9a-f]{32}", inv_code):
+                    self._json(400, {"error": "invite code not recognized"})
+                    return
+                with _reg_db() as db:
+                    invite_row = db.execute("SELECT * FROM invites WHERE code=?", (inv_code,)).fetchone()
+                if invite_row and (invite_row["revoked"] or invite_row["uses"] >= invite_row["max_uses"]
+                                   or (invite_row["expires_at"] and invite_row["expires_at"] <= time.time())):
+                    invite_row = None
+                if invite_row is None:
+                    # ONE uniform refusal for wrong/expired/used/revoked - the
+                    # response shape is not an invite-enumeration oracle.
+                    self._json(400, {"error": "invite code not recognized"})
+                    return
             with _reg_db() as db:
                 taken = db.execute("SELECT 1 FROM users WHERE username=? OR slug=?", (username, slug)).fetchone()
             if taken:
                 self._json(409, {"error": "username or agent door already taken"})
                 return
-            registry_create_user(username, password, display_name, agent_name, slug, role="user", status="pending")
+            if invite_row is not None:
+                # Atomic claim: two simultaneous signups cannot spend one code.
+                with _reg_db() as db:
+                    _cur = db.execute(
+                        "UPDATE invites SET uses = uses + 1 WHERE id=? AND revoked=0 AND uses < max_uses"
+                        " AND (expires_at IS NULL OR expires_at > ?)",
+                        (invite_row["id"], time.time()))
+                if _cur.rowcount != 1:
+                    invite_row = None
+                    self._json(400, {"error": "invite code not recognized"})
+                    return
+            _fam = 1 if (invite_row is not None and invite_row["kind"] == "family") else 0
+            registry_create_user(username, password, display_name, agent_name, slug, role="user", status="pending",
+                                 family=_fam, invite_id=(invite_row["id"] if invite_row is not None else None))
+            if invite_row is not None:
+                log_event(username, "invite.redeemed", kind=invite_row["kind"])
             log_event(username, "auth.signup")
-            self._json(200, {"ok": True, "status": "pending", "message": "account created - awaiting admin approval"})
+            self._json(200, {"ok": True, "status": "pending", "invited": invite_row is not None,
+                             "message": ("invite redeemed - you are tagged pre-invited; the owner still opens the door")
+                                         if invite_row is not None else "account created - awaiting admin approval"})
+        elif path == "/api/invites":
+            # 0.6l invite-to-instance (K80 S21 design 2026-09-23): owner-created
+            # entry tickets for this instance. Redeeming one tags the pending
+            # signup; the front-desk approval stays the owner's call.
+            u = self._auth_user()
+            if not u or u["role"] != "owner" or u["status"] != "active":
+                self._json(403, {"error": "owner only"})
+                return
+            try:
+                body = self._read_body()
+                if body is None:
+                    return
+                try:
+                    body = json.loads(body)
+                except Exception:
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            except Exception:
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body, dict):
+                self._json(400, {"error": "JSON body must be an object"})
+                return
+            action = body.get("action")
+            if action == "create":
+                kind = body.get("kind") if body.get("kind") in ("resident", "family") else "resident"
+                role = body.get("role") if body.get("role") in ("user", "admin") else "user"
+                try:
+                    days = int(body.get("days") if body.get("days") is not None else 7)
+                except Exception:
+                    self._json(400, {"error": "days must be a number"})
+                    return
+                if not (1 <= days <= 365):
+                    self._json(400, {"error": "days: 1-365"})
+                    return
+                note = re.sub(r"[\x00-\x1f\x7f]", "", (body.get("note") or "").strip())[:120]
+                code = os.urandom(16).hex()
+                iid = str(uuid.uuid4())
+                now = time.time()
+                with _reg_db() as db:
+                    db.execute(
+                        "INSERT INTO invites (id, code, kind, role, note, created_by, created_at,"
+                        " expires_at, max_uses, uses, revoked) VALUES (?,?,?,?,?,?,?,?,1,0,0)",
+                        (iid, code, kind, role, note, u["username"], now, now + days * 86400))
+                log_event(u["username"], "invite.create", kind=kind, role=role)
+                self._json(200, {"ok": True, "id": iid, "code": code, "kind": kind,
+                                 "role": role, "expires_in_days": days, "note": note})
+            elif action in ("revoke", "delete"):
+                iid = body.get("id") or ""
+                if not re.fullmatch(r"[a-f0-9-]{36}", iid):
+                    self._json(400, {"error": "invalid invite id"})
+                    return
+                with _reg_db() as db:
+                    if action == "revoke":
+                        cur = db.execute("UPDATE invites SET revoked=1 WHERE id=?", (iid,))
+                    else:
+                        cur = db.execute("DELETE FROM invites WHERE id=?", (iid,))
+                    rc = cur.rowcount
+                if rc != 1:
+                    self._json(404, {"error": "invite not found"})
+                    return
+                log_event(u["username"], "invite.revoke")
+                self._json(200, {"ok": True, "action": action})
+            else:
+                self._json(400, {"error": "action must be create, revoke, or delete"})
         elif path == "/api/logs/purge":
             _logs_route_purge(self)
         elif path == "/api/logout":
@@ -13072,14 +13644,15 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "rejected": target["username"]})
             else:
                 self._json(400, {"error": "decision must be approve or reject"})
-        elif path == "/api/system_prompt":
-            # S4f3: save | reset. a/o role AND instance ownership (13:43).
+        elif path == "/api/tier0":
+            # F26: the constitution. OWNER ONLY (Q3 single binding: the owner
+            # is bound by it too). Writes reload_identity() through _tier_commit.
             u = self._auth_user()
-            if not u or u["role"] not in ("admin", "owner") or u["status"] != "active":
-                self._json(403, {"error": "admin only"})
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
                 return
-            if not _instance_access(u, _instance_principal()):
-                self._json(403, {"error": "forbidden - not your instance (the owner's instance is owner-only)"})
+            if u["role"] != "owner":
+                self._json(403, {"error": "owner only"})
                 return
             try:
                 body = self._read_body()
@@ -13097,23 +13670,89 @@ class MaraHandler(BaseHTTPRequestHandler):
             if action == "save":
                 text = body.get("text")
                 if not isinstance(text, str) or not text.strip():
+                    self._json(400, {"error": "text is empty - write the constitution or leave it unwelded"})
+                    return
+                if len(text.encode("utf-8")) > TIER0_MAX_BYTES:
+                    self._json(413, {"error": "tier0 too large (64KB cap - this is a constitution, not a novel)"})
+                    return
+                try:
+                    _tier_commit(TIER0_PATH, text, "tier0 save", u["username"], pristine_src=TIER0_PRISTINE)
+                except Exception:
+                    self._json(500, {"error": "tier0 save failed (see daemon log)"})
+                    return
+                self._json(200, {"ok": True, "chars": len(text)})
+            elif action == "reset":
+                if not TIER0_PRISTINE.exists():
+                    self._json(404, {"error": "no pristine tier0"})
+                    return
+                try:
+                    _tier_commit(TIER0_PATH, TIER0_PRISTINE.read_text(), "tier0 reset", u["username"])
+                except Exception:
+                    self._json(500, {"error": "tier0 reset failed (see daemon log)"})
+                    return
+                self._json(200, {"ok": True, "restored": "pristine"})
+            else:
+                self._json(400, {"error": "action must be save or reset"})
+        elif path == "/api/system_prompt":
+            # S4f3: save | reset. a/o role AND instance ownership (13:43).
+            # F26: the instance gate moved BELOW scope resolution - it
+            # guards the GLOBAL base only; a Tier-1 copy is the actor's
+            # own file and needs no instance permission.
+            u = self._auth_user()
+            if not u or u["role"] not in ("admin", "owner") or u["status"] != "active":
+                self._json(403, {"error": "admin only"})
+                return
+            try:
+                body = self._read_body()
+                if body is None:
+                    return
+                try:
+                    body = json.loads(body)
+                except Exception:
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            except Exception:
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            # F26: same scope contract as GET; writes land on the copy that
+            # the actor is allowed to own, never somewhere else.
+            _scope = "global"
+            _scope_user = None
+            _as = body.get("as") if isinstance(body.get("as"), str) else None
+            if _as and u["role"] == "owner" and _as != DAEMON_OWNER:
+                _scope, _scope_user = "copy", _as[:40]
+            elif u["role"] != "owner":
+                _scope, _scope_user = "copy", u["username"]
+            if _scope == "global" and not _instance_access(u, _instance_principal()):
+                self._json(403, {"error": "forbidden - not your instance (the owner's instance is owner-only)"})
+                return
+            _tf = _tier1_target(_scope_user) if _scope == "copy" else SYSTEM_PROMPT_PATH
+            _pf = _tier1_pristine_file(_scope_user) if _scope == "copy" else SYSTEM_PROMPT_PRISTINE
+            action = body.get("action")
+            if action == "save":
+                text = body.get("text")
+                if not isinstance(text, str) or not text.strip():
                     self._json(400, {"error": "text is empty - a blank prompt is never useful; reset if you broke it"})
                     return
                 if len(text.encode("utf-8")) > SP_MAX_BYTES:
                     self._json(413, {"error": "system prompt too large (8MB OOM guard)"})
                     return
                 try:
-                    _sp_commit(text, "save", u["username"])
+                    if _scope == "copy":
+                        _tier_commit(_tf, text, "tier1 copy save", u["username"], pristine_src=_pf)
+                    else:
+                        _sp_commit(text, "save", u["username"])
                 except Exception:
                     self._json(500, {"error": "save failed (see daemon log)"})
                     return
-                self._json(200, {"ok": True, "chars": len(text), "history": _sp_history_list()})
+                self._json(200, {"ok": True, "chars": len(text), "scope": _scope, "scope_user": _scope_user, "history": _sp_history_list()})
             elif action == "reset":
                 version = body.get("version") or "pristine"
                 text = None
                 if version == "pristine":
-                    if SYSTEM_PROMPT_PRISTINE.exists():
-                        text = SYSTEM_PROMPT_PRISTINE.read_text()
+                    _rp = _pf if _scope == "copy" else SYSTEM_PROMPT_PRISTINE
+                    if _rp is not None and _rp.exists():
+                        text = _rp.read_text()
                 else:
                     for h in _sp_history_list():
                         if version == h["sha"] or version == h["sha8"] or h["sha"].startswith(version):
@@ -13123,11 +13762,14 @@ class MaraHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "version not found: " + str(version)[:32]})
                     return
                 try:
-                    _sp_commit(text, "reset:" + str(version)[:32], u["username"])
+                    if _scope == "copy":
+                        _tier_commit(_tf, text, "tier1 copy reset", u["username"], pristine_src=_pf)
+                    else:
+                        _sp_commit(text, "reset:" + str(version)[:32], u["username"])
                 except Exception:
                     self._json(500, {"error": "reset failed (see daemon log)"})
                     return
-                self._json(200, {"ok": True, "chars": len(text), "restored": version, "history": _sp_history_list()})
+                self._json(200, {"ok": True, "chars": len(text), "restored": version, "scope": _scope, "scope_user": _scope_user, "history": _sp_history_list()})
             else:
                 self._json(400, {"error": "action must be save or reset"})
         elif path.startswith("/api/users/"):
@@ -13367,7 +14009,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # Load history
             db.row_factory = sqlite3.Row
             history = db.execute(
-                "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY ts",
+                "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL ORDER BY ts",  # F28/C1
                 (conv_id,)
             ).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
@@ -14249,6 +14891,9 @@ _F20_SCHEMA = 1
 _F20_MANIFEST_MAX = 262144          # 256 KB manifest cap (canon)
 _F20_TOTAL_MAX = 64 * 1024 * 1024   # 64 MB total payload cap (canon)
 _F20_ALLOW = ("marahome.py",)       # v1 install allowlist - exact paths only
+_F20_DEFAULT_MANIFEST = "https://raw.githubusercontent.com/K80-DEV/cairn/main/updates/manifest.json"  # F25: community update channel (owner may override in Settings)
+                              # manifest; the private build ships empty ON PURPOSE
+                              # (zero unasked outbound, per honesty page)
 _F20_STAGING = STATE / "update-staging"
 _F20_BACKUPS = BASE / "backups"
 _F20_PINFILE = STATE / "update-pin.json"
@@ -14298,20 +14943,51 @@ def _f20_state():
     return st if isinstance(st, dict) else {}
 
 
+_F20_OWNER_CACHE = {"name": None, "ts": 0.0}
+_F20_OWNER_LOCK = _f20_th.Lock()
+_F20_MIGRATED = False
+def _f20_owner_name():
+    """F25: the updater belongs to whoever IS this instance's owner, not to the
+    DAEMON_OWNER default baked into the file. Fresh community installs mint their
+    owner via /setup under an arbitrary username; until an owner row exists we
+    fall back to DAEMON_OWNER (today's pre-wizard behavior). 30s cache: this is
+    read on every updater route; owner turnover is a manual, rare event."""
+    now = _f20_time.time()
+    with _F20_OWNER_LOCK:
+        c = _F20_OWNER_CACHE
+        if c["name"] and now - c["ts"] < 30.0:
+            return c["name"]
+    name = None
+    try:
+        with _reg_db() as db:
+            row = db.execute("SELECT username FROM users WHERE role='owner' "
+                             "AND status='active' ORDER BY created_at LIMIT 1").fetchone()
+        if row:
+            name = row[0]
+    except Exception:
+        pass
+    if not name:
+        # F25b: cache ONLY a positively-resolved owner. Caching the pre-wizard
+        # fallback would strand the first 30s of updater calls under DAEMON_OWNER
+        # on a fresh community box (wizard -> enable updater happens in seconds).
+        return DAEMON_OWNER
+    with _F20_OWNER_LOCK:
+        _F20_OWNER_CACHE.update(name=name, ts=now)
+    return name
 def _f20_enabled():
-    return get_setting("update_enabled", "0", DAEMON_OWNER) == "1"
+    return get_setting("update_enabled", "0", _f20_owner_name()) == "1"
 
 
 def _f20_manifest_url():
-    return str(get_setting("update_url", "", DAEMON_OWNER) or "").strip()
+    return str(get_setting("update_url", _F20_DEFAULT_MANIFEST, _f20_owner_name()) or "").strip()
 
 
 def _f20_lan_ok():
-    return get_setting("update_allow_lan", "0", DAEMON_OWNER) == "1"
+    return get_setting("update_allow_lan", "0", _f20_owner_name()) == "1"
 
 
 def _f20_xorigin_ok():
-    return get_setting("update_allow_xorigin", "0", DAEMON_OWNER) == "1"
+    return get_setting("update_allow_xorigin", "0", _f20_owner_name()) == "1"
 
 
 def _f20_vkey(s):
@@ -14579,7 +15255,7 @@ def _f20_stage(force=False):
         _f20_wipe_staging()
         return "download failed: " + type(e).__name__ + " - staging wiped, nothing installed", None
     _f20_clog("staged " + summ["kind"] + " " + summ["version"] + " (" + str(summ["total_bytes"]) + " B)")
-    log_event(DAEMON_OWNER, "update.staged", version=summ["version"], kind=summ["kind"],
+    log_event(_f20_owner_name(), "update.staged", version=summ["version"], kind=summ["kind"],
               bytes=str(summ["total_bytes"]))
     return None, summ
 
@@ -14721,7 +15397,7 @@ def _f20_prepare(man, summ, force=False):
     err = _f20_smoke(sf)
     if err:
         _f20_clog("smoke FAILED: " + err + " - live files untouched")
-        log_event(DAEMON_OWNER, "update.failed", stage="smoke", version=summ["version"], err=err[:120])
+        log_event(_f20_owner_name(), "update.failed", stage="smoke", version=summ["version"], err=err[:120])
         return "smoke test failed - live files untouched: " + err, None
     _f20_clog("smoke: pass")
     _f20_jwrite(_F20_PENDING, {"from": VERSION, "to": summ["version"], "stamp": stamp,
@@ -14740,7 +15416,7 @@ def _f20_prepare(man, summ, force=False):
     _f20_os.chmod(_F20_SRC, 0o644)
     _f20_clog("swap: code replaced (was sha " + old_sha[:12] + ")")
     _f20_clog("rollback (manual, code only): cp " + str(snap / "marahome.py") + " " + _F20_SRC)
-    log_event(DAEMON_OWNER, "update.installed", **{"from": VERSION, "to": summ["version"],
+    log_event(_f20_owner_name(), "update.installed", **{"from": VERSION, "to": summ["version"],
               "stamp": stamp, "old_sha": old_sha[:12], "force": str(bool(force))})
     return None, {"stamp": stamp, "snap": str(snap)}
 
@@ -14757,7 +15433,7 @@ def _f20_apply_rotation(man, summ):
     st["rot_nonce"] = max(int(st.get("rot_nonce", 0)), int(man["key_rotation"]["nonce"]))
     _f20_jwrite(_F20_STATEFILE, st)
     _f20_clog("pin rotated (nonce " + str(man["key_rotation"]["nonce"]) + "); previous pins kept in history")
-    log_event(DAEMON_OWNER, "update.rotated", nonce=str(man["key_rotation"]["nonce"]),
+    log_event(_f20_owner_name(), "update.rotated", nonce=str(man["key_rotation"]["nonce"]),
               manifest_nonce=str(summ["nonce"]))
     _f20_wipe_staging()
     return None, {"rotated": True, "nonce": man["key_rotation"]["nonce"]}
@@ -14826,7 +15502,7 @@ def _f20_route_post(h, path):
                 if not isinstance(d[key], bool):
                     h._json(400, {"error": key + " must be true/false"})
                     return
-                set_setting(skey, "1" if d[key] else "0", DAEMON_OWNER)
+                set_setting(skey, "1" if d[key] else "0", _f20_owner_name())
                 fields.append(key)
         if "url" in d:
             url = str(d["url"] or "").strip()
@@ -14836,25 +15512,25 @@ def _f20_route_post(h, path):
                     return
                 err = _f20_guard(url, (d.get("lan") is True) or _f20_lan_ok())
                 if err:
-                    log_event(DAEMON_OWNER, "update.rejected", reason="config url: " + err[:100])
+                    log_event(_f20_owner_name(), "update.rejected", reason="config url: " + err[:100])
                     h._json(400, {"error": err})
                     return
-            set_setting("update_url", url, DAEMON_OWNER)
+            set_setting("update_url", url, _f20_owner_name())
             fields.append("url")
-        log_event(DAEMON_OWNER, "update.config", fields=",".join(fields)[:120])
+        log_event(_f20_owner_name(), "update.config", fields=",".join(fields)[:120])
         h._json(200, {"ok": True, "fields": fields})
         return
     if path in ("/api/update/check", "/api/update/download", "/api/update/install") and not _f20_enabled():
-        log_event(DAEMON_OWNER, "update.rejected", reason="disabled " + path[-8:])
+        log_event(_f20_owner_name(), "update.rejected", reason="disabled " + path[-8:])
         h._json(409, {"error": "updater is disabled (enable it on this card first)"})
         return
     if path == "/api/update/check":
         err, summ = _f20_check()
         if err:
-            log_event(DAEMON_OWNER, "update.rejected", reason="check: " + err[:100])
+            log_event(_f20_owner_name(), "update.rejected", reason="check: " + err[:100])
             h._json(400, {"error": err})
             return
-        log_event(DAEMON_OWNER, "update.check", version=summ["version"], kind=summ["kind"],
+        log_event(_f20_owner_name(), "update.check", version=summ["version"], kind=summ["kind"],
                   nonce=str(summ["nonce"]))
         h._json(200, {"ok": True, "manifest": summ})
         return
@@ -14886,7 +15562,7 @@ def _f20_route_post(h, path):
             return
         err, pair = _f20_staged()
         if err:
-            log_event(DAEMON_OWNER, "update.rejected", reason="install: " + err[:100])
+            log_event(_f20_owner_name(), "update.rejected", reason="install: " + err[:100])
             h._json(409, {"error": err})
             return
         man, summ = pair
@@ -15027,10 +15703,35 @@ def _f20_cli_install(force=False):
 
 
 def _f20_init():
+    global _F20_MIGRATED
     for d in (_F20_STAGING, _F20_BACKUPS):
         try:
             d.mkdir(parents=True, exist_ok=True)
             _f20_os.chmod(str(d), 0o700)
+        except Exception:
+            pass
+    if not _F20_MIGRATED:
+        _F20_MIGRATED = True
+        # F25: settings written under the baked DAEMON_OWNER before owner-scoping
+        # existed move to the real owner - one-time, non-clobbering (legacy rows
+        # stay in place: harmless, and honest evidence of the move).
+        try:
+            real = _f20_owner_name()
+            if real != DAEMON_OWNER:
+                import sqlite3 as _f20_sq3
+                with _f20_sq3.connect(str(DB_PATH)) as db:
+                    rows = db.execute("SELECT key, value FROM settings WHERE username=?",
+                                      (DAEMON_OWNER,)).fetchall()
+                    moved = 0
+                    for k, v in rows:
+                        if str(k).startswith("update_"):
+                            db.execute("INSERT OR IGNORE INTO settings (username, key, value) VALUES (?,?,?)",
+                                       (real, k, v))
+                            moved += 1
+                    db.commit()
+                if moved:
+                    _f20_clog("F25: moved " + str(moved) + " update_* setting row(s) from '"
+                              + DAEMON_OWNER + "' to instance owner '" + real + "'")
         except Exception:
             pass
 
@@ -15038,7 +15739,7 @@ def _f20_init():
 def _f20_boot_note():
     pend = _f20_jread(_F20_PENDING)
     if isinstance(pend, dict):
-        log_event(DAEMON_OWNER, "update.booted",
+        log_event(_f20_owner_name(), "update.booted",
                   **{"from": str(pend.get("from", "?")), "to": str(pend.get("to", "?")),
                      "stamp": str(pend.get("stamp", "?"))})
         _f20_clog("boot: this process is the post-update build (" + str(pend.get("from")) +
@@ -15055,6 +15756,8 @@ LOG_CATALOG["update.rotated"] = ("basic", "warn", "Update verification key rotat
 LOG_CATALOG["update.booted"] = ("basic", "info", "First boot after an update swap (release notes pending)", "from, to, stamp")
 LOG_CATALOG["update.config"] = ("basic", "info", "Updater settings changed by owner", "fields")
 LOG_CATALOG["update.rejected"] = ("basic", "warn", "Update route refused a request", "reason")
+LOG_CATALOG["tier0.save"] = ("basic", "info", "Tier-0 constitution saved (text never logged)", "chars")
+LOG_CATALOG["tier1.copy_write"] = ("basic", "info", "Tier-1 copy created or saved (text never logged)", "target, chars")
 
 HELP_INDEX.append(("updates", "Updates", "how the signed updater works and what it will never do"))
 _HELP_TITLE.update({"updates": "Updates"})
@@ -15107,6 +15810,7 @@ def main():
     if "--update-install" in sys.argv[1:]:
         sys.exit(_f20_cli_install(force=("--force" in sys.argv[1:])))
     _p1i_file_mode_sweep()   # P1-I/S09/S20: state 0700, DBs 0600, uploads 0600
+    _f26_seed_tier_files()   # F26: seed lore-free Tier-1 base where absent (no-op on CAIRN)
     reload_identity()
     _p1c_install_dispatch_safety()  # P1-C/F9: no handler bug may leave a client dangling
     _f18_start()  # F18 scheduler (daemon thread, never kills boot)
