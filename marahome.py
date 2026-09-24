@@ -136,9 +136,9 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # Flint is reserved for 1.0 itself.
-VERSION = "0.6o"
+VERSION = "0.6p"
 BUILD_SERIES = "Basalt"    # 0.X series
-BUILD_NAME = "Clinker"  # 0.6o release cut: F29 slices (tier split, wizard walkthrough, TLS modes, remote help) + scrubbed ship
+BUILD_NAME = "Ghostlight"  # K80 ruling (S4f2): Ghostlight is HELD for the whole Basalt run through 1.0; builds differ by version + sha only
 def _daemon_build_sha():
     try:
         with open(os.path.realpath(__file__), "rb") as _f:
