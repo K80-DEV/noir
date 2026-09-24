@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6s"
+VERSION = "0.6t"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -1145,8 +1145,16 @@ def _share_grants(sh):
             "allow_history": int(sh.get("allow_history") or 0)}
 def _sharer_tool_ceiling(owner_username):
     """What the CREATOR can do right now (live). A clone is always share.tools
-    intersected with THIS - disabling a tool on yourself shrinks every clone."""
+    intersected with THIS - disabling a tool on yourself shrinks every clone.
+    0.6t X (audit round 7, K80-approved): the clone ceiling ALSO passes the
+    SEC4 execution fence (allow_tools_for, P1-A/C1). The live tool list alone
+    let a brain-only creator (e.g. an admin on an owner-tier box) mint a clone
+    with tools they cannot personally use through any other door. If the
+    creator cannot run tools at all, the clone ceiling is EMPTY by law."""
     try:
+        u = registry_get_user(owner_username)
+        if not allow_tools_for(u):
+            return frozenset()
         return frozenset(effective_tool_names(owner_username))
     except Exception:
         return frozenset()
@@ -14823,6 +14831,16 @@ class MaraHandler(BaseHTTPRequestHandler):
                     log_event(_att, "auth.login.failure", reason="bad_password")
                 self._json(401, {"error": "invalid username or password"})
                 return
+            # 0.6t N4 (audit round 7, defense-in-depth): registry password login
+            # NEVER hands out sessions to share principals (or any guest-role
+            # row). The share nozzle is the ONLY door a clone authenticates
+            # through - a slug/role fence here keeps it that way even if a
+            # future migration changes what authenticate() may return.
+            if (u["role"] or "") == "guest" or str(u["slug"] or "").startswith("share-"):
+                if _logs_user_exists(u["username"]):
+                    log_event(u["username"], "auth.login.failure", reason="share_principal")
+                self._json(403, {"error": "share principals cannot sign in here - use the share link"})
+                return
             if u["status"] != "active":
                 log_event(u["username"], "auth.login.failure", reason=u["status"])
                 self._json(403, {"error": "account is pending admin approval" if u["status"] == "pending" else "account is " + u["status"]})
@@ -16830,6 +16848,20 @@ def _f20_snapshot(stamp):
         "  cp '" + str(d / "marahome.py") + "' '" + _F20_SRC + "' && "
         "chown mara:mara '" + _F20_SRC + "' && systemctl restart marahome\n",
         encoding="utf-8")
+    # 0.6t AA (audit round 7): snapshots carried full code + DB copies forever.
+    # Keep the 5 most recent pre-update-* dirs; older ones are pruned. Other
+    # entries under backups/ are NEVER touched. Prune failure never fails a
+    # snapshot - the write you just made is the safety net, not this.
+    try:
+        _keep = sorted([p for p in _F20_BACKUPS.glob("pre-update-*") if p.is_dir()])
+        for _old in _keep[:-5]:
+            try:
+                _f20_shutil.rmtree(str(_old))
+                _f20_clog("AA prune: removed old snapshot " + _old.name)
+            except Exception as e:
+                _f20_clog("AA prune warning: " + _old.name + " (" + type(e).__name__ + ")")
+    except Exception as e:
+        _f20_clog("AA prune warning: sweep failed (" + type(e).__name__ + ")")
     return d
 
 
@@ -17552,11 +17584,17 @@ def _tls_generate(san_extra=""):
     hn = (_r4_sock.gethostname() or "cairn").split(".")[0]
     sans = ["DNS:localhost", "DNS:" + hn, "DNS:" + hn + ".local", "IP:127.0.0.1"]
     import ipaddress as _r4_ip
+    import re as _r4_re
+    # 0.6t Y (audit round 7): SAN entries land verbatim in an openssl ext file;
+    # strip() only trims ENDS, so a CR/LF/TAB in the MIDDLE of an entry could
+    # smuggle extra openssl config lines (e.g. basicConstraints=CA:TRUE).
+    # Control chars refused outright; DNS entries must match strict hostname.
+    _Y_HOSTNAME_RE = _r4_re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
     for part in (san_extra or "").split(","):
         part = part.strip()
         if not part:
             continue
-        if "://" in part or "/" in part or " " in part:
+        if "://" in part or "/" in part or " " in part or any(c in part for c in "\r\n\t"):
             raise RuntimeError("SAN entry looks wrong: " + part + " (want bare hostnames and/or IPs, comma-separated)")
         try:
             _r4_ip.ip_address(part)
@@ -17564,6 +17602,8 @@ def _tls_generate(san_extra=""):
             continue
         except ValueError:
             pass
+        if not _Y_HOSTNAME_RE.match(part):
+            raise RuntimeError("SAN entry looks wrong: " + part + " (want bare hostnames and/or IPs, comma-separated)")
         sans.append("DNS:" + part)
     _run(["req", "-new", "-key", host_key, "-subj", "/CN=" + hn, "-out", host_csr], "host CSR")
     ext = str(TLS_DIR / "host.ext")
