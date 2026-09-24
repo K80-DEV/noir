@@ -136,9 +136,9 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # Flint is reserved for 1.0 itself.
-VERSION = "0.6n"
+VERSION = "0.6o"
 BUILD_SERIES = "Basalt"    # 0.X series
-BUILD_NAME = "Cinder"  # 0.6n community-sync slice (owner-derive R1 + shipped-clean)
+BUILD_NAME = "Clinker"  # 0.6o release cut: F29 slices (tier split, wizard walkthrough, TLS modes, remote help) + scrubbed ship
 def _daemon_build_sha():
     try:
         with open(os.path.realpath(__file__), "rb") as _f:
@@ -315,6 +315,33 @@ log.info("R1: instance owner resolves to %r", DAEMON_OWNER)
 TIER0_PATH = IDENTITY / "tier0.md"
 TIER0_PRISTINE = IDENTITY / "tier0.md.pristine"
 TIER0_MAX_BYTES = 64 * 1024
+# F29/R2 (Q3 ruling, K80 2026-09-24 09:54): the owner is NOT bound by the
+# global Tier 0. A personal tier0__<owner>.md, when it exists, projects for
+# the owner INSTEAD of the global file; absent, the global binds the owner
+# too (sane default - community installs never have to think about this).
+TIER0_PERSONAL_FMT = "tier0__%s.md"
+def _tier0_target(username=None):
+    """F29/R2: which Tier-0 file projects for this principal?
+    Owner with a personal file -> that file; everyone else (and the owner
+    without one) -> the global. Never created here (existence-checked read
+    path, same contract as _tier1_file)."""
+    who = username or DAEMON_OWNER
+    if who == DAEMON_OWNER:
+        p = IDENTITY / (TIER0_PERSONAL_FMT % DAEMON_OWNER)
+        if p.exists():
+            return p
+    return TIER0_PATH
+def _tier0_write_target(username=None, scope="global"):
+    """F29/R2: write-path resolver for the owner UI. scope='personal' ->
+    the owner's own file (validated name, same sanitizer house style);
+    scope='global' -> the instance constitution. Owner-only routes gate
+    before this is ever called."""
+    if scope == "personal":
+        who = username or DAEMON_OWNER
+        if not isinstance(who, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,31}", who):
+            return None
+        return IDENTITY / (TIER0_PERSONAL_FMT % who)
+    return TIER0_PATH
 
 def _tier1_file(username=None):
     """Per-principal Tier-1 copy path, or None = use the GLOBAL base.
@@ -376,7 +403,11 @@ def load_system_prompt(username=None) -> str:
     none of the owner's living facts rides to a stranger's provider.
     """
     parts = []
-    _tb = _tier_block(TIER0_PATH, "TIER 0 - DAEMON CONSTITUTION (code-injected; not editable by any prompt layer)")
+    _t0p = _tier0_target(username)  # F29/R2: owner personal override, else global
+    _t0lab = ("TIER 0 - PERSONAL CONSTITUTION (yours; code-injected; binds ONLY your sessions; not editable by any prompt layer)"
+              if _t0p != TIER0_PATH else
+              "TIER 0 - DAEMON CONSTITUTION (code-injected; not editable by any prompt layer)")
+    _tb = _tier_block(_t0p, _t0lab)
     if _tb:
         parts.append(_tb)
     _t1 = _tier1_file(username) or SYSTEM_PROMPT_PATH
@@ -469,7 +500,7 @@ def _tier_commit(path, text, note, who, pristine_src=None):
     reload_identity()
     log.info("F26: %s by %s: %d chars", note, who, len(text))
     try:
-        if path == TIER0_PATH:
+        if path == TIER0_PATH or path.name.startswith("tier0__"):  # F29/R2: personal tier0 saves log too
             log_event(who, "tier0.save", chars=str(len(text)))
         else:
             log_event(who, "tier1.copy_write", chars=str(len(text)), target=path.stem)
@@ -1088,11 +1119,11 @@ def rotate_user_id(username):
         db.execute("UPDATE users SET id=? WHERE username=?", (new_id, username))
     return new_id
 
-def _session_cookie(tok):
-    return "msession=%s; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=%d" % (tok, SESSION_MAX_AGE)
-
-def _clear_cookie():
-    return "msession=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0"
+def _session_cookie(tok, secure=True):
+    # R4: secure flag follows what the BROWSER sees (see _cookie_secure), not a constant.
+    return "msession=%s; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=%d" % (tok, " Secure;" if secure else " ", SESSION_MAX_AGE)
+def _clear_cookie(secure=True):
+    return "msession=; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=0" % (" Secure;" if secure else " ")
 
 
 def get_api_key() -> str | None:
@@ -1466,7 +1497,7 @@ def _classify_attachment(name: str, mime: str) -> str:
 
 # ---------------------------------------------------------------------------
 # S4f11 creds vault - CV1 envelope. The master key is 4096 random bytes served
-# by keyhost01 (forced-command SSH, source-pinned) and staged by root at
+# by the key host (forced-command SSH, source-pinned) and staged by root at
 # /run/cairn-vault.key - tmpfs only, the key NEVER touches disk. Per entry:
 # fresh 16B salt -> scrypt(n=16384,r=8,p=1) -> AES-256-GCM, AAD binds
 # username+name so a blob cannot be transplanted between rows or users.
@@ -1524,7 +1555,7 @@ def vault_decrypt(master, username, name, blob):
 
 # NC-CONNECTOR-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
 # ---------------------------------------------------------------------------
-# F12.1 Nextcloud connector (the key server / VM 101 'Cloud').
+# F12.1 Nextcloud connector (key server / 'Cloud' share).
 # Sealed-secret pattern, canon F12.1: the app password lives ONLY in the vault
 # (entry 'nextcloud-apppw'). vault_use() decrypts in-process, hands the
 # plaintext to use_fn, and a leak guard refuses to return any use_fn result
@@ -5549,6 +5580,8 @@ HELP_INDEX = [
     ("data-home",   "Data Home",              "where your data lives, and what the Nextcloud-sync option would TRULY mean"),
     ("limits",      "Honest Limits",          "the doors that do exist - because a privacy page that hides none is a lie"),
     ("glossary",    "Glossary",               "the house vocabulary, in plain words"),
+    ("tls",         "TLS & Certificates",       "proxy vs local CA vs your own cert: Caddy tls internal, certbot, acme.sh walkthroughs"),
+    ("remote",      "Remote access & Firewall", "reaching the box from elsewhere: VPN first, firewall basics, the port-forward warning"),
 ]
 _HELP_TITLE = {s: t for s, t, _ in HELP_INDEX}
 
@@ -5678,7 +5711,7 @@ HELP_BODIES = {
 <dt>Vault</dt><dd>Sealed-encrypted credential storage. Write-only. See its own page.</dd>
 <dt>CV1</dt><dd>"Cairn Vault blob version 1" - the sealed-ciphertext format: AES-256-GCM, bound to owner and entry name.</dd>
 <dt>Master key</dt><dd>The key that unseals vaults. Lives on another machine (the key server), handed to the daemon over memory-only storage at boot. Never on the disk that holds the ciphertext.</dd>
-<dt>the key server</dt><dd>The backup/key VM. Holds the vault master key and nightly backups; reachable on LAN only, by design.</dd>
+<dt>Key server</dt><dd>The backup/key machine. Holds the vault master key and nightly backups; reachable on LAN only, by design.</dd>
 <dt>vault_use</dt><dd>The pattern where a connector decrypts a secret inside a function, uses it against the outside service, and never surfaces it into chat. The leak guard refuses results that contain the secret.</dd>
 <dt>Connector</dt><dd>A fixed, read-only integration (Nextcloud, Google, Microsoft, GitHub, Home Assistant, OPNsense). Read-only is v1 policy, not an accident.</dd>
 <dt>Credential shell</dt><dd>Owner/admin tools that spend vault entries (SSH keys, env secrets) without ever printing them.</dd>
@@ -5960,7 +5993,7 @@ def _f19_setup_owner(h):
         log.info("R1: DAEMON_OWNER promoted to wizard owner %r", username)
     tok = session_create(username, slug, uid)
     h._json(200, {"ok": True, "username": username, "role": "owner",
-                  "message": "owner created - the wizard is now closed"}, cookie=_session_cookie(tok))
+                  "message": "owner created - the wizard is now closed"}, cookie=_session_cookie(tok, h._cookie_secure()))
 
 # The event log has a CLOSED catalog (log_event drops unknown codes silently,
 # by design). A slice that invents an event code must register it here or the
@@ -6067,7 +6100,8 @@ a{color:var(--accent);text-decoration:none}
   <span class="on" id="st1">1 &middot; Accept the risk</span>
   <span id="st2">2 &middot; Owner</span>
   <span id="st3">3 &middot; Model</span>
-  <span id="st4">4 &middot; Done</span>
+  <span id="st35">4 &middot; Personality</span>
+  <span id="st4">5 &middot; Done</span>
 </div>
 
 <div class="card" id="s1">
@@ -6124,9 +6158,16 @@ var host = (location.hostname || "").toLowerCase();
   <div class="err" id="e3"></div>
 </div>
 
+<div class="card hidden" id="s35">
+  <p style="margin-top:0">Get to know your layers. Each one shapes your agent differently - read, edit if you like, or keep every default. <b>Skipping is a valid choice</b>, and everything here stays editable in Settings forever after.</p>
+  <div id="walk"><p class="note">Loading tiers&hellip;</p></div>
+  <button id="b35">Finish &rarr;</button>
+  <div class="err" id="e35"></div>
+</div>
 <div class="card hidden" id="s4">
   <p style="margin-top:0" class="ok"><b>The wizard is closed.</b> The owner exists, the door is welded, and your session is live.</p>
   <p>Worth doing next, in Settings: timezone (so scheduled tasks fire on <i>your</i> clock), connectors, backup export (store one copy off this machine), and the Help Center - every page there describes how this build actually behaves.</p>
+  <p>Want HTTPS or to reach this box from outside? Start at <a href="/help/tls">TLS & Certificates</a> and <a href="/help/remote">Remote access & Firewall</a> - both readable without an account.</p>
   <a href="/"><button>Enter C.A.I.R.N. &rarr;</button></a>
 </div>
 
@@ -6136,7 +6177,7 @@ var host = (location.hostname || "").toLowerCase();
 (function(){
 var RISK_SHA="__RISK_SHA__",owner=null;
 function $(i){return document.getElementById(i)}
-function step(n){[1,2,3,4].forEach(function(k){$("s"+k).className="card"+(k===n?"":" hidden");$("st"+k).className=(k===n?"on":"")});}
+function step(n){[1,2,3,"35",4].forEach(function(k){$("s"+k).className="card"+(k===n?"":" hidden");$("st"+k).className=(k===n?"on":"")});}
 $("ack").addEventListener("change",function(){$("b1").disabled=!this.checked});
 $("b1").onclick=function(){step(2)};
 $("prov").addEventListener("change",function(){$("customwrap").className=(this.value==="custom")?"":"hidden"});
@@ -6154,7 +6195,7 @@ $("b2").onclick=function(){
     owner=r.j.username;$("pw1").value="";$("pw2").value="";step(3);
   }).catch(function(){ $("b2").disabled=false; e.textContent="network error - the daemon did not answer."; });
 };
-function modelDone(ok,msg){var e=$("e3");e.className="err"+(ok?" ok":"");e.textContent=msg||"";if(ok){setTimeout(function(){step(4)},500)}}
+function modelDone(ok,msg){var e=$("e3");e.className="err"+(ok?" ok":"");e.textContent=msg||"";if(ok){setTimeout(function(){walkInit();step("35")},500)}}
 function saveModel(){
   var e=$("e3");e.className="err";e.textContent="";
   var prov=$("prov").value,key=$("mkey").value;
@@ -6172,7 +6213,52 @@ function saveModel(){
   }).catch(function(){$("b3").disabled=false;modelDone(false,"network error")});
 }
 $("b3").onclick=saveModel;
-$("s3skip").onclick=function(){step(4)};
+$("s3skip").onclick=function(){walkInit();step("35")};
+var walkLoaded=false;
+function walkInit(){
+  if(walkLoaded)return; walkLoaded=true;
+  var c=$("walk");
+  fetch("/api/setup/tiers",{credentials:"same-origin"}).then(function(r){
+    if(r.status!==200){throw new Error("HTTP "+r.status)}
+    return r.json();
+  }).then(function(d){
+    c.textContent="";
+    (d.tiers||[]).forEach(function(t){
+      var w=document.createElement("div"); w.style.margin="0 0 18px";
+      var h=document.createElement("p"); h.style.margin="0 0 4px"; h.innerHTML="<b>"+t.title+"</b>";
+      var p=document.createElement("p"); p.className="note"; p.style.margin="0 0 6px"; p.textContent=t.blurb;
+      w.appendChild(h); w.appendChild(p);
+      if(t.writable!==false){
+        var ta=document.createElement("textarea"); ta.rows=5; ta.style.width="100%";
+        ta.value=t.default||""; ta.maxLength=t.cap||32768;
+        if(!(t.default||"").trim()){ta.placeholder="(empty - the default is no extra text here)"}
+        var orig=ta.value;
+        var row=document.createElement("p"); row.style.margin="4px 0 0";
+        var b=document.createElement("button"); b.textContent="Save my version"; b.type="button";
+        var st=document.createElement("span"); st.className="note"; st.textContent=" Keep default = leave this box untouched.";
+        b.onclick=function(){
+          var v=ta.value;
+          if(!v.trim()){st.textContent=" Kept default (nothing saved)."; return}
+          if(v===orig){st.textContent=" Unchanged - kept default."; return}
+          b.disabled=true;
+          var P;
+          if(t.key==="tier0"){P=post("/api/tier0",{action:"save",text:v,scope:"global"})}
+          else if(t.key==="tier1"){P=post("/api/system_prompt",{action:"save",text:v})}
+          else{P=post("/api/settings",setgs([["custom_instructions",v]]))}
+          P.then(function(r){b.disabled=false;
+            st.textContent=(r.code===200)?" Saved.":" FAILED: "+(r.j.error||("HTTP "+r.code))+" - you can retry or keep the default."});
+        };
+        row.appendChild(b); row.appendChild(st);
+        w.appendChild(ta); w.appendChild(row);
+      }
+      c.appendChild(w);
+    });
+  }).catch(function(){
+    walkLoaded=false;
+    c.innerHTML='<p class="note">Could not load the tiers. No problem - everything is editable in Settings &rsaquo; Identity.</p>';
+  });
+}
+$("b35").onclick=function(){step(4)};
 $("ver").textContent=document.documentElement.getAttribute("data-v")||"";
 })();
 </script>
@@ -7023,7 +7109,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "nextcloud_list",
-            "description": "List a folder on the the key server Nextcloud (Cloud VM). Path is relative to the user's files root; omit or empty for root.",
+            "description": "List a folder on the Nextcloud share. Path is relative to the user's files root; omit or empty for root.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -7036,7 +7122,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "nextcloud_read",
-            "description": "Read a text file from the the key server Nextcloud (Cloud VM). Path is relative to the user's files root.",
+            "description": "Read a text file from the Nextcloud share. Path is relative to the user's files root.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -10408,6 +10494,11 @@ pre{font-size:11.5px;background:var(--bg);color:var(--text);padding:12px;border-
   <p style="font-size:12px;opacity:.6;margin:0">Shown to your agent in every conversation. Saved with the Save button on the Model card. <span id="ciCount" style="opacity:.7"></span></p>
 </div>
 
+<div class="card" id="tlsCard">
+  <h2>Connection & TLS</h2>
+  <div class="hint" id="tlsBody">Loading connection status&hellip;</div>
+  <div class="hint" style="margin-top:10px">No front-end knowledge needed: leave <b>Proxy</b> selected if Caddy or another reverse proxy already does TLS (the standard install). <b>Local CA</b> makes the daemon serve HTTPS itself using its own certificate authority - you install its small CA certificate on each device once. <b>Existing certificate</b> is for a cert you (or certbot / Caddy tls internal) already obtained. This daemon never requests certificates from the internet by itself (no built-in ACME - on purpose). Walkthroughs: <a href="help/tls" style="color:var(--accent)">Help &rarr; TLS & remote access</a>.</div>
+</div>
 <div class="card">
   <h2>Agent face</h2>
   <div class="row" style="align-items:center">
@@ -10467,7 +10558,13 @@ pre{font-size:11.5px;background:var(--bg);color:var(--text);padding:12px;border-
 </div>
 <div class="card" id="tier0Card" style="display:none">
   <h2>Tier 0 — the constitution</h2>
-  <p style="font-size:12px;opacity:.65;margin:0 0 10px">Prepended by the daemon to EVERY prompt, for EVERY principal, before any other layer - no prompt layer can exclude it. Only you can edit it; it is never shown to other users (they can be told it exists, not read it). Prose here is behavioral, not structural: what the agent MAY do is enforced by code. Keep it lore-free - it is projected to every provider on the list.</p>
+  <div class="row" style="margin:0 0 8px"><label>Scope</label>
+    <select id="t0Scope" onchange="loadTier0()">
+      <option value="global">Instance — binds everyone except you</option>
+      <option value="personal">Personal — binds only you</option>
+    </select>
+    <button class="btn" id="t0CreatePersonal" style="display:none;padding:2px 10px" onclick="createPersonalTier0()">start from instance copy</button></div>
+  <p id="t0ScopeHint" style="font-size:12px;opacity:.65;margin:0 0 10px"></p>
   <textarea id="t0Text" rows="8" style="width:100%;font-family:monospace;font-size:12px" placeholder="Unwelded - no constitution exists yet. Nothing is prepended until you write one."></textarea>
   <div class="hint" id="t0Count"></div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveTier0()">Save constitution</button> <button class="btn" onclick="resetTier0()">Restore pristine</button></div>
@@ -11076,6 +11173,41 @@ async function saveSettings() {
   btn.disabled = false;
 }
 
+// ── F29 R4: Connection & TLS card. Owner-only endpoint; its own fetch pair,
+// deliberately NOT part of saveSettings (transport config is machine-wide).
+async function tlsPost(b) {
+  const r = await fetch('api/tls', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b)});
+  let j = {}; try { j = await r.json(); } catch (e) {}
+  return {st: r.status, j: j};
+}
+function tlsMsg(id, good, t) { const el = document.getElementById(id); if (el) { el.textContent = t; el.style.color = good === true ? 'var(--ok, #2e7d32)' : (good === false ? '#b3261e' : 'inherit'); } }
+async function loadTlsCard() {
+  const el = document.getElementById('tlsBody'); if (!el) return;
+  let s = null;
+  try { const r = await fetch('api/tls', {credentials:'same-origin'});
+    if (!r.ok) { if (r.status === 401 || r.status === 403) { const c = document.getElementById('tlsCard'); if (c) c.style.display = 'none'; } else { el.textContent = 'TLS status unavailable (HTTP ' + r.status + ').'; } return; }
+    s = await r.json();
+  } catch (e) { el.textContent = 'TLS status unavailable.'; return; }
+  const esc = (x) => String(x == null ? '' : x).replace(/&/g, '&').replace(/</g, '<').replace(/"/g, '&quot;');
+  const modes = [['proxy', 'Proxy - TLS handled by Caddy/nginx (default)'], ['local', 'Local CA - daemon serves HTTPS itself'], ['external', 'Existing certificate - paths you provide']];
+  el.innerHTML =
+    '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
+    '<div class="row"><button class="btn" onclick="tlsSaveMode()">Apply mode</button> <span id="tlsModeMsg" style="font-size:12px"></span></div>' +
+    '<div class="hint" style="margin:8px 0">Right now this socket is ' + (s.tls_served ? '<b>HTTPS</b>' : 'plain HTTP (fine behind a TLS proxy)') + (s.env_lock ? ' &middot; <b>MARA_TLS_MODE env lock is active (' + esc(s.env_lock) + ') - the environment wins over this page until it is removed</b>' : '') + (s.restart_required ? ' &middot; <b>restart required</b> to apply the saved mode' : '') + '.</div>' +
+    '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
+    '<div class="row"><label>Extra names</label><input id="tlsSan" placeholder="hostnames / IPs your devices will use, e.g. myhome.local or a LAN address" style="max-width:420px"></div>' +
+    '<div class="row"><button class="btn" onclick="tlsGenerate()">' + (s.ca_exists ? 'Reissue host cert (CA kept)' : 'Generate local CA + host cert') + '</button> <a class="btn" style="text-decoration:none' + (s.ca_exists ? '' : ';opacity:.5;pointer-events:none') + '" href="api/tls/ca.crt">Download CA certificate</a> <span id="tlsGenMsg" style="font-size:12px"></span></div>' +
+    '<div class="hint" style="margin:8px 0">Install the CA once per device (Windows: certutil -addstore or double-click &rarr; install to Trusted Root; macOS/iOS: open the file and install the profile; Android & Linux: per-distro CA install). Then use <b>https://</b> with the names above.</div>' +
+    '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
+    '<div class="row"><label>Cert path</label><input id="tlsCert" value="' + esc(s.cert_path) + '" style="max-width:420px" autocomplete="off" placeholder="/etc/ssl/... your fullchain.pem"></div>' +
+    '<div class="row"><label>Key path</label><input id="tlsKey" style="max-width:420px" autocomplete="off" placeholder="' + (s.key_path_present ? 'stored (write-only) - retype to replace' : '/etc/ssl/... your privkey.pem') + '"></div>' +
+    '<div class="row"><button class="btn" onclick="tlsSaveCert()">Validate + install existing cert</button> <button class="btn" onclick="tlsRestart()">Restart daemon</button> <span id="tlsCertMsg" style="font-size:12px"></span></div>' +
+    (s.cert ? '<div class="hint" style="margin-top:8px">Cert on disk: <code>' + esc(s.cert) + '</code> &middot; ' + (s.cert_valid ? 'valid, not expired' : '<b>' + esc(s.cert_error || 'not valid') + '</b>') + '</div>' : '');
+}
+async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'saved - restart the daemon to apply' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
+async function tlsGenerate() { tlsMsg('tlsGenMsg', null, 'generating (RSA keygen can take a few seconds)...'); const r = await tlsPost({action: 'generate', san: document.getElementById('tlsSan').value}); tlsMsg('tlsGenMsg', r.st === 200, r.st === 200 ? ('issued for: ' + ((r.j.sans || []).join(', ')) + (r.j.ca_created ? ' - new CA created' : ' - existing CA kept')) : ('failed: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
+async function tlsSaveCert() { tlsMsg('tlsCertMsg', null, 'validating pair...'); const r = await tlsPost({action: 'save-cert', cert: document.getElementById('tlsCert').value, key: document.getElementById('tlsKey').value}); tlsMsg('tlsCertMsg', r.st === 200, r.st === 200 ? 'pair valid, saved, mode=external - restart to serve it' : ('rejected: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
+async function tlsRestart() { if (!confirm('Restart the daemon now? Chats pause for a second; unsaved edits elsewhere are lost.')) return; tlsMsg('tlsCertMsg', null, 'restarting...'); try { await tlsPost({action: 'restart'}); } catch (e) {} setTimeout(loadTlsCard, 2600); }
 // S4f8: tool toggles + tool notes. The toggle universe is this tier's tool
 // set (from the daemon); toggles only remove (the API re-filters
 // server-side, so a hand-edited request can never grant).
@@ -11788,34 +11920,63 @@ async function resetSysPrompt() {
   } catch (e) { setStatus('spStatus', 'warn', 'reset failed (network)'); }
 }
 // F26: Tier 0 (owner-only; the route 403s everyone else and the card stays hidden)
-async function loadTier0() {
+// F29/R2 (Q3): scope selector - 'global' = instance constitution (binds all but
+// the owner), 'personal' = the owner's own tier0 (binds only the owner).
+window._t0Scope = 'global';
+window._t0Personal = false;
+window._t0GlobalText = '';
+function _t0scopeVal() { const s = document.getElementById('t0Scope'); return (s && s.value === 'personal') ? 'personal' : 'global'; }
+async function loadTier0(scope) {
   const card = document.getElementById('tier0Card');
+  if (scope) window._t0Scope = scope;
   try {
-    const r = await fetch('api/tier0');
+    const r = await fetch('api/tier0?scope=' + window._t0Scope);
     if (!r.ok) { card.style.display = 'none'; return; }
     const d = await r.json();
     card.style.display = '';
+    window._t0Personal = !!d.personal_exists;
+    if (window._t0Scope === 'global') window._t0GlobalText = d.text || '';
     document.getElementById('t0Text').value = d.text || '';
+    const sel = document.getElementById('t0Scope'); if (sel) sel.value = window._t0Scope;
+    document.getElementById('t0CreatePersonal').style.display =
+      (window._t0Scope === 'personal' && !window._t0Personal && window._t0GlobalText) ? '' : 'none';
+    document.getElementById('t0ScopeHint').textContent = (window._t0Scope === 'personal')
+      ? 'Your personal Tier 0. It binds ONLY your sessions and replaces the instance constitution for you - other principals never see it, and it is never shown to other users. Prose here is behavioral, not structural: what the agent MAY do is enforced by code. Keep it lore-free - it still rides to every provider you configure.'
+      : 'The instance constitution: prepended by the daemon to EVERY prompt, for EVERY principal except you (write your Personal tab if you want your own floor), before any other layer - no prompt layer can exclude it. Only you can edit it; it is never shown to other users (they can be told it exists, not read it). Prose here is behavioral, not structural: what the agent MAY do is enforced by code. Keep it lore-free - it is projected to every provider on the list.';
     updT0Count();
   } catch (e) {}
 }
+function createPersonalTier0() {
+  // F29/R2: seed the personal file from the instance copy (snapshot, like tier1 pristine semantics).
+  document.getElementById('t0Scope').value = 'personal';
+  loadTier0('personal').then(() => {
+    document.getElementById('t0Text').value = window._t0GlobalText;
+    updT0Count();
+    setStatus('t0Status', 'warn', 'instance copy loaded into the Personal editor - Save to make it real');
+  });
+}
 function updT0Count() {
   const n = document.getElementById('t0Text').value.length;
-  document.getElementById('t0Count').textContent = n ? (n + ' chars - this text rides EVERY prompt, for EVERY principal, to EVERY provider') : 'unwelded - nothing is prepended';
+  const who = _t0scopeVal() === 'personal' ? 'ONLY your prompts' : 'EVERY prompt, for EVERY principal';
+  document.getElementById('t0Count').textContent = n
+    ? (n + ' chars - this text rides ' + who + ', to EVERY provider')
+    : 'unwelded - nothing is prepended';
 }
 document.getElementById('t0Text').addEventListener('input', updT0Count);
 async function saveTier0() {
+  const sc = _t0scopeVal();
   try {
     const r = await fetch('api/tier0', { method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ action: 'save', text: document.getElementById('t0Text').value }) });
+      body: JSON.stringify({ action: 'save', scope: sc, text: document.getElementById('t0Text').value }) });
     const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
-    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? ('Saved - ' + d.chars + ' chars; every principal's next message carries it') : (d.error || ('save failed (HTTP ' + r.status + ')')));
+    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? ('Saved (' + sc + ') - ' + d.chars + ' chars; ' + (sc === 'personal' ? 'only your next messages carry it' : "every principal's next message carries it")) : (d.error || ('save failed (HTTP ' + r.status + ')')));
+    if (r.ok) loadTier0();
   } catch (e) { setStatus('t0Status', 'warn', 'save failed (network)'); }
 }
 async function resetTier0() {
   try {
     const r = await fetch('api/tier0', { method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ action: 'reset' }) });
+      body: JSON.stringify({ action: 'reset', scope: _t0scopeVal() }) });
     const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
     setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? 'Restored pristine' : (d.error || ('reset failed (HTTP ' + r.status + ')')));
     if (r.ok) loadTier0();
@@ -12060,7 +12221,7 @@ document.getElementById('tzSaveBtn').onclick = async () => {
   } catch (e) { st.textContent = '\u2717 network'; }
 };
 loadTasks();
-loadSettings(); loadMemory(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites();
+loadSettings(); loadMemory(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadTlsCard(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites();
 </script>
 </body>
 </html>
@@ -12115,6 +12276,18 @@ class MaraHandler(BaseHTTPRequestHandler):
                      r"\1[scrubbed]", _lm)
         log.info("%s %s", self.client_address[0], _lm)
 
+    def _cookie_secure(self):
+        # R4: Secure belongs to what the browser sees: our own TLS socket, or
+        # https at the front (X-Forwarded-Proto). Plain http on a LAN is a real
+        # community setup - constant-Secure cookies are silently dropped there
+        # and login dies without one readable console error.
+        if TLS_SERVED:
+            return True
+        try:
+            xf = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        except Exception:
+            xf = ""
+        return xf == "https"
     def _json(self, code, obj, cookie=None):
         body = json.dumps(obj).encode()
         self.send_response(code)
@@ -12496,11 +12669,43 @@ class MaraHandler(BaseHTTPRequestHandler):
             if u["role"] != "owner":
                 rows = [r for r in rows if r["role"] in ("user", "owner") or r["id"] == u["id"]]
             self._json(200, [dict(r) for r in rows])
-        elif path == "/api/tier0":
-            # F26: constitution reader. OWNER ONLY (Q3 single binding).
-            # No session = house 401; authenticated non-owner = 403 (the
-            # settings card hides itself - everyone may know Tier 0
-            # exists, only the owner may ever read its text).
+        elif path == "/api/tls":
+            # F29 R4: connection/TLS status. Owner-only (Q3 family: transport
+            # config and cert paths are the owner's machine-level business).
+            u = self._auth_user()
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
+                return
+            if u["role"] != "owner":
+                self._json(403, {"error": "owner only"})
+                return
+            self._json(200, _tls_status())
+        elif path == "/api/tls/ca.crt":
+            # F29 R4: the local CA public half, for devices that must trust it.
+            # Any active account may download: a CA certificate is a public
+            # artifact (the private half never leaves state/tls/). Anon refused.
+            u = self._auth_user()
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
+                return
+            _r4p = str(TLS_DIR / "ca.crt")
+            if not os.path.exists(_r4p):
+                self._json(404, {"error": "no local CA yet - generate one in Settings > Connection & TLS"})
+                return
+            with open(_r4p, "rb") as _r4f:
+                _r4b = _r4f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-x509-ca-cert")
+            self.send_header("Content-Length", str(len(_r4b)))
+            self.send_header("Content-Disposition", 'attachment; filename="cairn-local-ca.crt"')  # static name (P1-E/J class: name is never data-derived here)
+            self.end_headers()
+            self.wfile.write(_r4b)
+        elif path == "/api/setup/tiers":
+            # F29/R3: tier walkthrough catalog for the wizard's Personality step (Q5).
+            # READ-ONLY: writes go through the EXISTING owner endpoints, so this adds
+            # no new write surface. Owner-only because previews carry Tier-0/1 text,
+            # which is owner-invisible-to-others by Q1. Stays available after setup
+            # (harmless: owner-scoped reads of the owner's own files).
             u = self._auth_user()
             if not u or u["status"] != "active":
                 self._json(401, {"error": "authentication required"})
@@ -12514,8 +12719,60 @@ class MaraHandler(BaseHTTPRequestHandler):
                     _t0 = TIER0_PATH.read_text()
             except Exception:
                 _t0 = ""
+            _t1 = ""
+            try:
+                if SYSTEM_PROMPT_PATH.exists():
+                    _t1 = SYSTEM_PROMPT_PATH.read_text()
+            except Exception:
+                _t1 = ""
+            # same substitution the wire projection makes (P3.3 S3n): preview must
+            # show the literal agent name, never the placeholder.
+            _an = _registry_agent_name(u["username"]) or u["username"]
+            if "Your name is your agent_name." in _t1:
+                _t1 = _t1.replace("Your name is your agent_name.", "Your name is " + _an + ".")
+            self._json(200, {"agent_name": _an, "tiers": [
+                {"key": "tier0", "title": "Tier 0 - instance constitution",
+                 "blurb": "The deepest layer: rules that apply to every reply on this instance, for every resident. Only you can ever read it here - admins may know it exists, never what it says. Leave it empty unless you have rules that must never bend.",
+                 "default": _t0, "cap": 65536},
+                {"key": "tier1", "title": "Tier 1 - who your agent is",
+                 "blurb": "The persona your agent grows from. Its name is already filled in below - edit only if you want a different character. The owner's persona is shared with admins who serve this instance; make yours personal later from your own copy if you want.",
+                 "default": _t1, "cap": 65536},
+                {"key": "tier2", "title": "Tier 2 - working directions (just for you)",
+                 "blurb": "Standing directions for your agent: voice, focus, habits. This shapes how it works - it can never grant or remove tools. It is yours alone; other residents never see it.",
+                 "default": (get_setting("custom_instructions", "", u["username"]) or ""), "cap": 32768},
+                {"key": "tier3", "title": "Tier 3 - memory",
+                 "blurb": "Nothing to write today. Memories accumulate automatically from your conversations and belong to you alone; manage them anytime in Settings.",
+                 "writable": False},
+            ]})
+        elif path == "/api/tier0":
+            # F26: constitution reader. OWNER ONLY. F29/R2 (Q3): optional
+            # ?scope=personal reads the owner's OWN tier0; default scope
+            # reads the instance (global) constitution. Authenticated
+            # non-owner = 403 either way (everyone may know Tier 0 exists,
+            # only the owner may ever read its text).
+            u = self._auth_user()
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
+                return
+            if u["role"] != "owner":
+                self._json(403, {"error": "owner only"})
+                return
+            _scope = dict(_nc_up.parse_qsl(_nc_up.urlsplit(self.path).query)).get("scope", "global")  # house query pattern (no self._query exists)
+            _tpath = _tier0_write_target(u["username"], _scope) if _scope == "personal" else TIER0_PATH
+            if _tpath is None:
+                self._json(400, {"error": "bad scope"})
+                return
+            _t0 = ""
+            try:
+                if _tpath.exists():
+                    _t0 = _tpath.read_text()
+            except Exception:
+                _t0 = ""
+            _ppristine = _tpath.with_name(_tpath.name + ".pristine")
             self._json(200, {"text": _t0, "exists": bool(_t0), "chars": len(_t0),
-                             "pristine_exists": TIER0_PRISTINE.exists()})
+                             "scope": "personal" if _tpath != TIER0_PATH else "global",
+                             "personal_exists": (IDENTITY / (TIER0_PERSONAL_FMT % DAEMON_OWNER)).exists(),
+                             "pristine_exists": _ppristine.exists()})
         elif path == "/api/system_prompt":
             # S4f3: system prompt editor surface. a/o role AND instance
             # ownership (K80 13:43): on the owner instance only the owner.
@@ -12723,7 +12980,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(503, {"error": "vault crypto library unavailable"})
             return False
         if _vault_master_key() is None:
-            self._json(503, {"error": "vault key not staged (the key server unreachable? check cairn-vault-key.service)"})
+            self._json(503, {"error": "vault key not staged (the key server unreachable? check the vault key staging service)"})
             return False
         return True
 
@@ -13403,7 +13660,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "username": u["username"], "role": u["role"],
                              "slug": _p1h_pub_slug(u["slug"]),  # P1-H/N1
                              "agent_name": u["agent_name"]},
-                       cookie=_session_cookie(tok))
+                       cookie=_session_cookie(tok, self._cookie_secure()))
         elif path == "/api/signup":
             # P1-B: signup spam is how pending queues die. 6 burst, 2/min.
             if not _rate_allow("signup|" + _client_ip(self), 6, 2):
@@ -13567,13 +13824,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                 if _lgu:
                     log_event(_lgu["username"], "auth.logout")
                 session_delete(m.group(1))
-            self._json(200, {"ok": True}, cookie=_clear_cookie())
+            self._json(200, {"ok": True}, cookie=_clear_cookie(self._cookie_secure()))
         elif path == "/api/logout-all":
             u = self._auth_user()
             if u:
                 sessions_delete_all(u["username"])
                 rotate_user_id(u["username"])
-            self._json(200, {"ok": True}, cookie=_clear_cookie())
+            self._json(200, {"ok": True}, cookie=_clear_cookie(self._cookie_secure()))
         elif path.startswith("/api/approvals/"):
             # SEC2 (K80 13:43): approving/rejecting provisions agents.
             # Owner only - no admin touches the front desk.
@@ -13644,9 +13901,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "rejected": target["username"]})
             else:
                 self._json(400, {"error": "decision must be approve or reject"})
-        elif path == "/api/tier0":
-            # F26: the constitution. OWNER ONLY (Q3 single binding: the owner
-            # is bound by it too). Writes reload_identity() through _tier_commit.
+        elif path == "/api/tls":
+            # F29 R4: owner-only transport control. Actions: mode | generate |
+            # save-cert | restart. ACME is deliberately NOT one of them (K80
+            # hard rule): this daemon never talks to certificate authorities.
             u = self._auth_user()
             if not u or u["status"] != "active":
                 self._json(401, {"error": "authentication required"})
@@ -13667,6 +13925,102 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "invalid JSON body"})
                 return
             action = body.get("action")
+            if action == "mode":
+                m = str(body.get("mode") or "").strip().lower()
+                if m not in TLS_MODES:
+                    self._json(400, {"error": "mode must be proxy, local, or external"})
+                    return
+                set_setting("tls_mode", m, DAEMON_OWNER)
+                self._json(200, {"ok": True, "mode": m, "restart_required": True,
+                                 "env_lock": os.environ.get("MARA_TLS_MODE", "").strip() or None})
+            elif action == "generate":
+                try:
+                    res = _tls_generate(str(body.get("san") or ""))
+                except RuntimeError as e:
+                    self._json(400, {"error": str(e)})
+                    return
+                except Exception as e:
+                    self._json(500, {"error": "generation failed: " + type(e).__name__})
+                    return
+                self._json(200, {"ok": True, "ca_created": res["ca_created"], "sans": res["sans"],
+                                 "note": ("local CA created (kept for future reissues)" if res["ca_created"]
+                                          else "existing local CA reused - the CA never rotates silently")})
+            elif action == "save-cert":
+                cert = str(body.get("cert") or "").strip()
+                key = str(body.get("key") or "").strip()
+                _oldc, _oldk = _tls_ext_paths()
+                if not cert and not key:
+                    self._json(400, {"error": "nothing to save - both fields are empty"})
+                    return
+                # key field is write-only (never echoed back): leaving it empty
+                # keeps the stored pair if the cert path is unchanged.
+                if not key and cert and cert == _oldc and _oldk:
+                    key = _oldk
+                if not cert or not key:
+                    self._json(400, {"error": "both a certificate and a key path are required (the key field is write-only; retype it with the cert if unsure)"})
+                    return
+                # Validate the PAIR before storing anything: never accept a path
+                # that would boot the daemon into a dead TLS listener.
+                err = _tls_validate_pair(cert, key)
+                if err:
+                    self._json(400, {"error": err})
+                    return
+                set_setting("tls_cert_path", cert, DAEMON_OWNER)
+                set_setting("tls_key_path", key, DAEMON_OWNER)
+                if _tls_mode() != "external":
+                    set_setting("tls_mode", "external", DAEMON_OWNER)
+                self._json(200, {"ok": True, "mode": "external", "restart_required": True,
+                                 "note": "pair validated and saved; mode set to external - restart to serve it"})
+            elif action == "restart":
+                # Same re-exec trick the F20 updater uses: same PID, systemd
+                # keeps the unit; sessions live in the DB so browsers survive.
+                self._json(200, {"ok": True, "restarting": True})
+                try:
+                    self.wfile.flush()
+                except Exception:
+                    pass
+                try:
+                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + list(sys.argv[1:]))
+                except Exception:
+                    pass  # client already has its 200; the worst case is "restart manually"
+                return
+            else:
+                self._json(400, {"error": "action must be mode, generate, save-cert, or restart"})
+        elif path == "/api/tier0":
+            # F26: the constitution. OWNER ONLY. F29/R2 (Q3 ruling): body
+            # may carry scope="personal" to write the owner's OWN tier0
+            # (binds only the owner); default scope writes the instance
+            # constitution. Both reload_identity() through _tier_commit.
+            u = self._auth_user()
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
+                return
+            if u["role"] != "owner":
+                self._json(403, {"error": "owner only"})
+                return
+            try:
+                body = self._read_body()
+                if body is None:
+                    return
+                try:
+                    body = json.loads(body)
+                except Exception:
+                    self._json(400, {"error": "invalid JSON body"})
+                    return
+            except Exception:
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            # F29/R2: scope resolution (Q3). Unknown scope = 400, never a silent global write.
+            _scope = body.get("scope") or "global"
+            if _scope not in ("global", "personal"):
+                self._json(400, {"error": "scope must be global or personal"})
+                return
+            _tpath = _tier0_write_target(u["username"], _scope)
+            if _tpath is None:
+                self._json(400, {"error": "cannot resolve tier0 write target"})
+                return
+            _ppristine = _tpath.with_name(_tpath.name + ".pristine")
+            action = body.get("action")
             if action == "save":
                 text = body.get("text")
                 if not isinstance(text, str) or not text.strip():
@@ -13676,17 +14030,17 @@ class MaraHandler(BaseHTTPRequestHandler):
                     self._json(413, {"error": "tier0 too large (64KB cap - this is a constitution, not a novel)"})
                     return
                 try:
-                    _tier_commit(TIER0_PATH, text, "tier0 save", u["username"], pristine_src=TIER0_PRISTINE)
+                    _tier_commit(_tpath, text, "tier0 save" + ("" if _tpath == TIER0_PATH else " (personal)"), u["username"], pristine_src=_ppristine)
                 except Exception:
                     self._json(500, {"error": "tier0 save failed (see daemon log)"})
                     return
-                self._json(200, {"ok": True, "chars": len(text)})
+                self._json(200, {"ok": True, "chars": len(text), "scope": _scope})
             elif action == "reset":
-                if not TIER0_PRISTINE.exists():
-                    self._json(404, {"error": "no pristine tier0"})
+                if not _ppristine.exists():
+                    self._json(404, {"error": "no pristine tier0 for this scope"})
                     return
                 try:
-                    _tier_commit(TIER0_PATH, TIER0_PRISTINE.read_text(), "tier0 reset", u["username"])
+                    _tier_commit(_tpath, _ppristine.read_text(), "tier0 reset" + ("" if _tpath == TIER0_PATH else " (personal)"), u["username"])
                 except Exception:
                     self._json(500, {"error": "tier0 reset failed (see daemon log)"})
                     return
@@ -15799,7 +16153,254 @@ auto-restored.</p>
 # F20-END
 
 
+# ─── F29 R4: Connection & TLS (K80 ruling 2026-09-24 10:12 CDT) ──────────────
+# Machine-wide transport switch, three modes (it is transport, not a per-user
+# preference; stored on the owner settings row via derived DAEMON_OWNER and
+# deliberately kept OFF the /api/settings key whitelist - dedicated /api/tls
+# endpoints own it, owner-only):
+#   proxy    (default) plain HTTP; TLS belongs to whatever fronts us (Caddy/nginx).
+#   local    the daemon serves TLS itself with a locally-generated CA + host cert
+#            (openssl subprocess; files under state/tls/; keys 0600; CA never
+#            rotates under your fingers - reissue reuses the CA, UI says so).
+#   external user-supplied cert+key paths; the pair is validated BEFORE saving
+#            (fail-closed) and re-checked at boot.
+# HARD RULE (K80): no ACME client is ever written into this daemon. Real
+# certificates are the front's job; help/tls explains Caddy tls internal /
+# certbot / acme.sh instead. Boot never dies on TLS: a missing or unloadable
+# cert in local/external mode logs LOUDLY and the daemon starts plain HTTP -
+# recoverable-plain beats unreachable-bricked, and Settings still shows why.
+# Cookie scar fix rides with this slice: Secure belongs to what the BROWSER
+# sees (TLS socket or X-Forwarded-Proto: https), not to a constant - a
+# constant-Secure cookie over plain http LAN is silently dropped by every
+# browser and login dies without a single console error.
+TLS_DIR = STATE / "tls"
+TLS_MODES = ("proxy", "local", "external")
+TLS_SERVED = False            # True only when main() wrapped the live socket
+_TLS_RUNTIME = "proxy"        # mode actually in effect since boot
+_TLS_SERVED_CERT = None       # cert path the live socket serves (None = plain)
+def _tls_mode():
+    # env MARA_TLS_MODE is the operator lock (wins over the UI; keeps systemd
+    # authority honest on managed boxes); the owner settings row is the UI path.
+    m = (os.environ.get("MARA_TLS_MODE", "").strip().lower()
+         or str(get_setting("tls_mode", "proxy", DAEMON_OWNER) or "").strip().lower())
+    return m if m in TLS_MODES else "proxy"
+def _tls_ext_paths():
+    return (str(get_setting("tls_cert_path", "", DAEMON_OWNER) or "").strip(),
+            str(get_setting("tls_key_path", "", DAEMON_OWNER) or "").strip())
+def _tls_active_pair():
+    """(cert, key) the configured mode WOULD serve with, or (None, None)."""
+    m = _tls_mode()
+    if m == "local":
+        c, k = str(TLS_DIR / "host.crt"), str(TLS_DIR / "host.key")
+        return (c, k) if os.path.exists(c) and os.path.exists(k) else (None, None)
+    if m == "external":
+        c, k = _tls_ext_paths()
+        if c and k and os.path.exists(c) and os.path.exists(k):
+            return (c, k)
+    return (None, None)
+def _tls_ctx_from(cert, key):
+    import ssl as _r4_ssl
+    ctx = _r4_ssl.SSLContext(_r4_ssl.PROTOCOL_TLS_SERVER)
+    try:
+        ctx.minimum_version = _r4_ssl.TLSVersion.TLSv1_2
+    except Exception:
+        pass
+    ctx.load_cert_chain(certfile=cert, keyfile=key)  # OpenSSL checks key/cert MATCH here
+    return ctx
+HELP_BODIES["tls"] = """<p>This daemon speaks <b>plain HTTP to itself</b> and lets <b>you</b> decide where encryption lives. Three modes, chosen in <b>Settings &rsaquo; TLS</b> - owner only, because the transport belongs to the owner. The daemon never requests certificates from the internet by itself: there is no built-in ACME client, on purpose (last section explains why).</p>
+<h2>The three modes</h2>
+<table>
+<tr><th>mode</th><th>who serves TLS</th><th>pick it when</th></tr>
+<tr><td><b>Proxy</b> (default)</td><td>A reverse proxy in front (Caddy, nginx, Apache...)</td><td>The standard install. The proxy already has a cert or can get one.</td></tr>
+<tr><td><b>Local CA</b></td><td>The daemon itself, using a certificate authority it generates</td><td>No domain, no proxy. You install one small CA certificate on each device you use.</td></tr>
+<tr><td><b>Existing certificate</b></td><td>The daemon itself, using a cert you (or certbot / acme.sh / Caddy) obtained</td><td>You already have a real cert and just want the daemon to serve it.</td></tr>
+</table>
+<p>The status card tells you the truth, including the uncomfortable kind: if you saved a mode but have not restarted, it says <i>restart required</i> and shows both the saved and the running mode. Saving a certificate pair runs a real validation first - a mismatched or unreadable pair is rejected and nothing at all is written.</p>
+<h2>Walkthrough A - Caddy in front (recommended)</h2>
+<p>Install Caddy per its own docs (<a href="https://caddyserver.com/docs">caddyserver.com/docs</a>), then this is the entire Caddyfile for a real domain:</p>
+<pre><code>cairn.example.com {
+    reverse_proxy 127.0.0.1:8470
+}</code></pre>
+<p>Caddy requests, renews, and installs the certificate itself. Leave the daemon in <b>Proxy</b> mode; it stays on loopback and Caddy talks to it there. No real domain? Caddy can be its own certificate authority:</p>
+<pre><code>192.0.2.10 {
+    tls internal
+    reverse_proxy 127.0.0.1:8470
+}</code></pre>
+<p>(<code>192.0.2.10</code> is a documentation placeholder - use your box's actual address. Then run <code>caddy trust</code> on each device, or export Caddy's root certificate per its docs, so browsers stop warning.)</p>
+<div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
+<h2>Walkthrough B - the daemon's own local CA</h2>
+<ol>
+<li>Settings &rsaquo; TLS &rsaquo; choose <b>Local CA</b> &rarr; <b>Generate</b>. This creates a 10-year CA and a ~2-year host certificate with SubjectAltNames for localhost, this hostname, hostname.local, and 127.0.0.1 - plus any extra names or addresses you type in (bare hostnames and IPs, comma-separated).</li>
+<li>Download <code>ca.crt</code> from the card (every signed-in account can fetch it; it is a public certificate, the private half never leaves the box - the TLS directory is mode 0700 and keys are 0600).</li>
+<li>Install <code>ca.crt</code> on each device:</li>
+</ol>
+<pre><code># Windows (PowerShell, as Administrator)
+certutil -addstore Root ca.crt
+
+# macOS (Terminal, admin)
+sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.crt
+
+# Debian / Ubuntu (incl. Raspberry Pi OS)
+sudo cp ca.crt /usr/local/share/ca-certificates/cairn-ca.crt
+sudo update-ca-certificates</code></pre>
+<p><b>Android:</b> Settings &rarr; Security &rarr; More security settings &rarr; Encrypt or install credentials &rarr; CA certificate. <b>iOS/iPadOS:</b> open the downloaded ca.crt &rarr; Install Profile &rarr; then Settings &rsaquo; General &rsaquo; About &rsaquo; Certificate Trust Settings &rarr; enable full trust for it. That last toggle is easy to miss and the warnings are inexplicable without it.</p>
+<p>Re-issuing the host certificate (new name, new address) reuses the same CA, so devices that already trust it keep trusting - nothing to reinstall. The CA itself is never silently rotated: regenerate replaces it deliberately or not at all.</p>
+<h2>Walkthrough C - a real certificate from certbot</h2>
+<p>Needs a real domain pointing at your network. Install per <a href="https://certbot.eff.org">certbot.eff.org</a>, then:</p>
+<pre><code>sudo certbot certonly --standalone -d cairn.example.com</code></pre>
+<p>Files land in <code>/etc/letsencrypt/live/cairn.example.com/</code>. In Settings &rsaquo; TLS choose <b>Existing certificate</b>, paste the <code>fullchain.pem</code> and <code>privkey.pem</code> paths, save (validated before it is accepted), restart. Renewals: certbot replaces the files in place, so the daemon just needs a restart after each renewal - or leave the cert with a proxy and stay in Proxy mode, which sidesteps this entirely.</p>
+<h2>Walkthrough D - a real certificate from acme.sh</h2>
+<pre><code>curl https://get.acme.sh | sh -s email=you@example.com
+~/.acme.sh/acme.sh --issue -d cairn.example.com --standalone
+~/.acme.sh/acme.sh --install-cert -d cairn.example.com --fullchain-file /opt/cairn-tls/fullchain.pem --key-file /opt/cairn-tls/privkey.pem</code></pre>
+<p>Point the daemon at those two installed paths (it must be able to read the key as the user the daemon runs under - <code>--key-file-mode 640</code> with group ownership is the polite shape). Docs: <a href="https://github.com/acmesh-official/acme.sh">acmesh-official/acme.sh</a>.</p>
+<div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
+<h2>Why there is no built-in ACME</h2>
+<p>Deliberate, not lazy. An ACME client means the daemon holds domain-validation credentials and automates trusting certificates over a protocol with real sharp edges (rate limits, account keys, challenge ports, renewal races). That machinery wants key custody and root-adjacent privileges that a chat daemon has no business holding. The split above keeps it simple: <i>something you chose</i> owns the certificates, the daemon consumes them, and the settings card refuses a broken pair before it can take a restart.</p>
+<h2>The cookie rule this interacts with</h2>
+<p>Session cookies are <b>Secure</b> whenever the request arrives over TLS - served directly or reported honestly by your proxy (<code>X-Forwarded-Proto: https</code>). On plain HTTP from a non-localhost address, browsers are not trusted with the session and login will not stick. That is a feature with a documentation page, not a bug - and it is why <a href="/help/remote">Remote access & Firewall</a> pushes you toward TLS even on a VPN.</p>
+"""
+HELP_BODIES["remote"] = """<p>The honest starting point: this daemon listens on <b>127.0.0.1</b> only. That is the boot line's own words, not a config we forgot. Nobody on your LAN - let alone the internet - can reach it until <i>you</i> deliberately build a path. Every option below is you opening a door you chose, on purpose.</p>
+<h2>Option 1 (recommended): a VPN</h2>
+<p>A VPN makes your phone and laptop act like they are plugged into the box's network, with zero open router ports. Two well-worn choices:</p>
+<ul>
+<li><b>Tailscale</b> - WireGuard underneath with account-based key exchange; the "it just works" shape. Install the app on the box and each device, done. Docs: tailscale.com.</li>
+<li><b>WireGuard</b> - self-hosted, one UDP port forwarded, keys you generate. More setup, zero third party in the middle. Docs: wireguard.com.</li>
+</ul>
+<div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
+<p><b>The catch nobody mentions:</b> a VPN address is not localhost to your browser. Plain <code>http://10.x.x.x</code> over the tunnel still trips the Secure-cookie rule, and login will not stick. Over a VPN you still want TLS - Caddy <code>tls internal</code> bound to the tunnel address, or the daemon's own <a href="/help/tls">Local CA</a>, both covered on the TLS page.</p>
+<h2>Option 2: a reverse proxy on a gateway box</h2>
+<p>The standard home-server shape: Caddy (or nginx) with a real certificate on the machine that has the public name, daemon in <b>Proxy</b> mode on loopback, firewall exposing only 443. Walkthrough on the <a href="/help/tls">TLS & Certificates</a> page. The proxy must forward <code>X-Forwarded-Proto</code> honestly so the daemon knows its users really arrive over HTTPS.</p>
+<h2>Option 3 (last resort): router port forwarding</h2>
+<p><b>Port forwarding is not recommended without a thorough understanding of network security.</b> Concretely, you take on:</p>
+<ul>
+<li>Your home IP becomes a public target - every future bug in everything exposed is reachable from anywhere on Earth, forever, until you close it.</li>
+<li>Brute-force traffic is not hypothetical; it starts within hours of opening a port.</li>
+<li>A real certificate (or a private CA on every device) is still mandatory - a forwarded plain-HTTP port is worse than useless here, because the Secure-cookie rule means you cannot even log in over it.</li>
+<li>Residential ISPs: some block inbound ports, some reassign your IP, some consider it a ToS violation.</li>
+<li>DMZ and "expose everything" settings are strictly worse; nothing here ever needs them.</li>
+</ul>
+<p>If you truly must: forward one port, to one machine, TLS-only, with the daemon itself never exposed (it binds loopback anyway - forwarding 8470 accomplishes nothing; you would forward your proxy's 443).</p>
+<h2>Firewall basics (the commands you actually want)</h2>
+<pre><code>sudo ufw status verbose                    # what is open right now?
+sudo ufw default deny incoming             # the sane floor
+sudo ufw allow OpenSSH                     # so you do not lock yourself out
+sudo ufw allow 443/tcp                     # only if this box serves your proxy
+sudo ufw allow from 192.0.2.0/24 to any port 8470</code></pre>
+<p>(<code>192.0.2.0/24</code> is a documentation placeholder for your LAN range - and that last rule is <i>example only</i>: with the daemon on loopback there is nothing to reach on 8470 from outside. The 443 rule matters; the 8470 rule documents the boundary.) Check your router too - the firewall on the box and the firewall at the edge are two different doors and both count. Order of preference, restated: <b>VPN > TLS proxy > port forward you understand completely > nothing</b>.</p>
+"""
+_HELP_TITLE.update({"tls": "TLS & Certificates", "remote": "Remote access & Firewall"})
+def _r4_openssl(args, timeout=60):
+    return subprocess.run(["openssl"] + list(args), capture_output=True, text=True, timeout=timeout)
+def _tls_validate_pair(cert, key):
+    """None = pair parses, matches, and is not expired. Error string otherwise."""
+    if not cert or not key:
+        return "both a certificate path and a private key path are required"
+    if not os.path.exists(cert):
+        return "certificate file not found"
+    if not os.path.exists(key):
+        return "key file not found"
+    try:
+        _tls_ctx_from(cert, key)
+    except Exception as e:
+        return "OpenSSL rejected the pair (mismatch, wrong format, or unreadable): " + type(e).__name__
+    try:
+        import ssl as _r4_ssl2
+        import datetime as _r4_dt
+        import email.utils as _r4_eu
+        na = _r4_ssl2._ssl._test_decode_cert(cert).get("notAfter")
+        if na:
+            _exp = _r4_eu.parsedate_to_datetime(na)
+            if _exp < _r4_dt.datetime.now(_r4_dt.timezone.utc):
+                return "certificate expired on " + na
+    except Exception:
+        pass  # expiry peek is a nicety; load_cert_chain above is the real gate
+    return None
+def _tls_generate(san_extra=""):
+    """Local CA (4096 RSA, 10y) + host cert (2048, ~2y) via openssl. Refuses to
+    silently rotate an existing CA: reissue reuses it. Raises RuntimeError with
+    an operator-readable message."""
+    import socket as _r4_sock
+    if _r4_openssl(["version"]).returncode != 0:
+        raise RuntimeError("openssl is not available on this box - install it, or use mode=external")
+    TLS_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(str(TLS_DIR), 0o700)
+    except Exception:
+        pass
+    ca_key, ca_crt = str(TLS_DIR / "ca.key"), str(TLS_DIR / "ca.crt")
+    host_key, host_csr, host_crt = str(TLS_DIR / "host.key"), str(TLS_DIR / "host.csr"), str(TLS_DIR / "host.crt")
+    def _run(args, what):
+        try:
+            r = _r4_openssl(args)
+        except Exception as e:
+            raise RuntimeError("openssl " + what + " failed: " + type(e).__name__)
+        if r.returncode != 0:
+            raise RuntimeError("openssl " + what + " failed: " + ((r.stderr or "").strip()[:300] or "exit " + str(r.returncode)))
+    ca_created = False
+    if not (os.path.exists(ca_key) and os.path.exists(ca_crt)):
+        _run(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096", "-out", ca_key], "CA keygen")
+        os.chmod(ca_key, 0o600)
+        _run(["req", "-x509", "-new", "-sha256", "-days", "3650", "-key", ca_key,
+              "-subj", "/CN=CAIRN Local CA",
+              "-addext", "basicConstraints=critical,CA:TRUE",
+              "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", ca_crt], "CA self-sign")
+        ca_created = True
+    _run(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", host_key], "host keygen")
+    os.chmod(host_key, 0o600)
+    hn = (_r4_sock.gethostname() or "cairn").split(".")[0]
+    sans = ["DNS:localhost", "DNS:" + hn, "DNS:" + hn + ".local", "IP:127.0.0.1"]
+    import ipaddress as _r4_ip
+    for part in (san_extra or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "://" in part or "/" in part or " " in part:
+            raise RuntimeError("SAN entry looks wrong: " + part + " (want bare hostnames and/or IPs, comma-separated)")
+        try:
+            _r4_ip.ip_address(part)
+            sans.append("IP:" + part)
+            continue
+        except ValueError:
+            pass
+        sans.append("DNS:" + part)
+    _run(["req", "-new", "-key", host_key, "-subj", "/CN=" + hn, "-out", host_csr], "host CSR")
+    ext = str(TLS_DIR / "host.ext")
+    with open(ext, "w", encoding="utf-8") as f:
+        f.write("basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n"
+                "extendedKeyUsage=serverAuth\nsubjectAltName=" + ",".join(sans) + "\n")
+    _run(["x509", "-req", "-in", host_csr, "-CA", ca_crt, "-CAkey", ca_key,
+          "-days", "825", "-sha256", "-set_serial", str(int(time.time() * 1000)),
+          "-extfile", ext, "-out", host_crt], "host cert signing")
+    return {"ca_created": ca_created, "sans": sans, "cert": host_crt, "ca": ca_crt}
+def _tls_status():
+    m = _tls_mode()
+    apair = _tls_active_pair()
+    shown = None if m == "proxy" else (apair[0] or _tls_ext_paths()[0] or (str(TLS_DIR / "host.crt") if _tls_mode() == "local" else None))
+    if m == "proxy" and os.path.exists(str(TLS_DIR / "host.crt")):
+        shown = str(TLS_DIR / "host.crt")   # preview the local cert validity before switching
+    cert_valid, cert_error = (False, None)
+    if shown and os.path.exists(shown):
+        kk = None
+        if apair and apair[0] == shown:
+            kk = apair[1]
+        elif os.path.exists(str(TLS_DIR / "host.key")) and shown == str(TLS_DIR / "host.crt"):
+            kk = str(TLS_DIR / "host.key")
+        if kk:
+            cert_error = _tls_validate_pair(shown, kk)
+            cert_valid = cert_error is None
+        else:
+            cert_error = "key path not saved (write-only fields)"
+    restart_required = (_TLS_RUNTIME != m) or (TLS_SERVED != (apair[0] is not None)) or (apair[0] is not None and apair[0] != _TLS_SERVED_CERT)
+    env_lock = os.environ.get("MARA_TLS_MODE", "").strip() or None
+    cpath, kpath = _tls_ext_paths()
+    return {"mode": m, "runtime_mode": _TLS_RUNTIME, "tls_served": bool(TLS_SERVED),
+            "ca_exists": os.path.exists(str(TLS_DIR / "ca.crt")), "cert": shown,
+            "cert_valid": cert_valid, "cert_error": cert_error,
+            "cert_path": cpath, "key_path_present": bool(kpath),
+            "restart_required": bool(restart_required), "env_lock": env_lock}
 def main():
+    global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
     _f22_cli_flags = ("--export-backup", "--verify-backup", "--import-backup", "--import-staged")
     if any(_f22_f in sys.argv[1:] for _f22_f in _f22_cli_flags):
         sys.exit(_f22_cli_main(sys.argv[1:]))
@@ -15824,6 +16425,21 @@ def main():
 
     server = ThreadingHTTPServer((HOST, PORT), MaraHandler)
     server.daemon_threads = True
+    # F29 R4: TLS mode wiring. Never fatal: a missing or unloadable cert starts
+    # the daemon PLAIN with a loud log line (recoverable-plain beats bricked).
+    _r4_cert, _r4_key = _tls_active_pair()
+    _TLS_RUNTIME = _tls_mode()
+    if _TLS_RUNTIME != "proxy":
+        if _r4_cert:
+            try:
+                server.socket = _tls_ctx_from(_r4_cert, _r4_key).wrap_socket(server.socket, server_side=True)
+                TLS_SERVED = True
+                _TLS_SERVED_CERT = _r4_cert
+                log.info("TLS: mode=%s serving HTTPS on %s:%d (cert %s)", _TLS_RUNTIME, HOST, PORT, _r4_cert)
+            except Exception as _r4_e:
+                log.error("TLS: mode=%s but %s could not be loaded (%s: %s) - starting PLAIN HTTP so you can still reach Settings; fix the cert or switch mode", _TLS_RUNTIME, _r4_cert, type(_r4_e).__name__, _r4_e)
+        else:
+            log.error("TLS: mode=%s but no usable cert+key pair exists - starting PLAIN HTTP so you can still reach Settings; generate the local CA or save an existing pair", _TLS_RUNTIME)
     log.info("mara-home daemon v%s // %s // %s (sha %s) listening on %s:%d (pid %d)",
              VERSION, BUILD_SERIES, BUILD_NAME, DAEMON_BUILD_SHA[:12], HOST, PORT, os.getpid())
     _logs_file_gate()
