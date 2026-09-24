@@ -135,10 +135,12 @@ CONTEXT_BUDGET = 262144  # 256K
 # Basalt = the 0.X series (maintained through 1.0). Ghostlight is the
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
-# Flint is reserved for 1.0 itself.
-VERSION = "0.6p"
-BUILD_SERIES = "Basalt"    # 0.X series
-BUILD_NAME = "Ghostlight"  # K80 ruling (S4f2): Ghostlight is HELD for the whole Basalt run through 1.0; builds differ by version + sha only
+# FLINT is reserved for 1.0 itself (all caps, per S5a).
+VERSION = "0.6q"
+BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
+BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
+# S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
+# "Ghostlight" as published history - forward-only). Builds differ by version + sha only.
 def _daemon_build_sha():
     try:
         with open(os.path.realpath(__file__), "rb") as _f:
@@ -891,6 +893,493 @@ var host = (location.hostname || "").toLowerCase();
 </html>
 """
 
+# ─── S06 Share Clones (0.6q) ────────────────────────────────────────────────
+# Design canon: MaraDen/share-clones-design-20260924.md (sha f55a9ab9e6922a).
+# K80 rulings 2026-09-23: the sharer pays for API + model + tiers ("Period.");
+# all boxes OFF by default (pure chat); link + generated password; enable/
+# disable switch; separate namespaces. Grants/inbox/presence dead-man land in
+# 0.6r; memories/history/merge-back in 0.6s. A share is a synthetic registry
+# principal (role=guest) that can NEVER exceed its creator, rides the
+# creator's provider keys (no key duplication), and dies clean on delete.
+SHARE_MAX_PER_OWNER = 20
+_SHARE_LABEL_MAX = 64
+SHARE_CHAT_BURST = 20      # messages a guest can fire in a burst...
+SHARE_CHAT_PER_MIN = 6     # ...then this sustained rate per share
+_SHARE_SID_RE = re.compile(r"^[0-9a-f]{8}$")
+_SHARE_PRIN_RE = re.compile(r"^share-([0-9a-f]{8})$")
+def _is_share_principal(username):
+    return bool(username) and bool(_SHARE_PRIN_RE.match(username or ""))
+def share_get(sid):
+    with _reg_db() as db:
+        return db.execute("SELECT * FROM shares WHERE id=?", (sid,)).fetchone()
+def share_get_by_principal(principal):
+    with _reg_db() as db:
+        return db.execute("SELECT * FROM shares WHERE principal=?", (principal,)).fetchone()
+def _share_alive(sh):
+    if sh is None or not int(sh["enabled"] or 0):
+        return False
+    _exp = sh["expires_at"]
+    return not (_exp and _exp < time.time())
+def _share_public_row(sh):
+    return {"id": sh["id"], "label": sh["label"], "owner": sh["owner"],
+            "enabled": bool(int(sh["enabled"] or 0)), "created_at": sh["created_at"],
+            "expires_at": sh["expires_at"], "alive": _share_alive(sh),
+            "url": "/share/" + sh["id"]}
+def share_create(owner_username, label, expires_days):
+    """Creation ceremony (canon): random principal + random password shown
+    ONCE. Persona copied into the share's OWN settings row; the sharer's
+    Tier-1 copy is snapshotted ONLY when they keep one (the owner's Tier 1 IS
+    the global base - owner shares project it live; documented asymmetry)."""
+    label = re.sub(r"[\x00-\x1f\x7f]", "", str(label or "")).strip()[:_SHARE_LABEL_MAX]
+    if not label:
+        return None, "label required (max " + str(_SHARE_LABEL_MAX) + " chars)", None
+    try:
+        days = int(expires_days or 0)
+    except Exception:
+        days = 0
+    days = max(0, min(days, 3650))
+    with _reg_db() as db:
+        n = db.execute("SELECT COUNT(*) FROM shares WHERE owner=?", (owner_username,)).fetchone()[0]
+    if n >= SHARE_MAX_PER_OWNER:
+        return None, "share limit reached (" + str(SHARE_MAX_PER_OWNER) + " per principal)", None
+    pw = os.urandom(12).hex()
+    salt = os.urandom(16).hex()
+    sid = ""
+    for _try in range(8):
+        cand = os.urandom(4).hex()
+        if share_get(cand) or registry_get_user("share-" + cand):
+            continue
+        sid = cand
+        break
+    if not sid:
+        return None, "could not mint a share id - try again", None
+    principal = "share-" + sid
+    registry_create_user(principal, pw, display_name=label, agent_name=label,
+                         slug=principal, role="guest", status="active",
+                         approved_at=time.time())
+    has_t1 = 0
+    try:
+        _cp = _tier1_file(owner_username)  # personal copy? snapshot it.
+        if _cp is not None and _cp.exists():
+            _tp = _tier1_target(principal)
+            if _tp is not None:
+                _tp.parent.mkdir(parents=True, exist_ok=True)
+                _tp.write_text(_cp.read_text())
+                has_t1 = 1
+    except Exception:
+        log.warning("S06: tier1 snapshot failed for share by %s - this share projects the global base", owner_username)
+    _persona = (get_setting("custom_instructions", "", owner_username) or "")
+    expires_at = (time.time() + days * 86400.0) if days else None
+    try:
+        with _reg_db() as db:
+            db.execute(
+                "INSERT INTO shares (id, principal, owner, label, salt, pw_hash, enabled, expires_at, created_at, has_tier1)"
+                " VALUES (?,?,?,?,?,?,1,?,?,?)",
+                (sid, principal, owner_username, label, salt, _hash_pw(pw, salt),
+                 expires_at, time.time(), has_t1))
+        if _persona:
+            set_setting("custom_instructions", _persona, principal)
+    except Exception:
+        log.exception("S06: share create rollback for %s", owner_username)
+        try:
+            with _reg_db() as db:
+                db.execute("DELETE FROM users WHERE username=?", (principal,))
+        except Exception:
+            pass
+        return None, "share creation failed - nothing was kept", None
+    _SP_CACHE.pop(principal, None)
+    log_event(owner_username, "share.create", share_id=sid)
+    return _share_public_row(share_get(sid)), None, pw
+def share_rotate_password(sh):
+    pw = os.urandom(12).hex()
+    salt = os.urandom(16).hex()
+    try:
+        with _reg_db() as db:
+            db.execute("UPDATE shares SET salt=?, pw_hash=? WHERE id=?", (salt, _hash_pw(pw, salt), sh["id"]))
+        # the OLD password's sessions die with it - rotation is revocation
+        _su = registry_get_user(sh["principal"])
+        if _su:
+            sessions_delete_all(sh["principal"])
+    except Exception:
+        return None, "rotation failed"
+    log_event(sh["owner"], "share.rotate", share_id=sh["id"])
+    return pw, None
+def share_set_enabled(sh, enabled):
+    with _reg_db() as db:
+        db.execute("UPDATE shares SET enabled=? WHERE id=?", (1 if enabled else 0, sh["id"]))
+    if not enabled:
+        sessions_delete_all(sh["principal"])  # disable = instant kick
+    log_event(sh["owner"], "share.enabled" if enabled else "share.disabled", share_id=sh["id"])
+def share_set_expiry(sh, days):
+    try:
+        days = int(days or 0)
+    except Exception:
+        return "days must be a number"
+    days = max(0, min(days, 3650))
+    expires_at = (time.time() + days * 86400.0) if days else None
+    with _reg_db() as db:
+        db.execute("UPDATE shares SET expires_at=? WHERE id=?", (expires_at, sh["id"]))
+    log_event(sh["owner"], "share.expiry", share_id=sh["id"], days=days)
+    return None
+def share_delete(sh):
+    """Delete ceremony, order-fixed (canon): sessions -> conversations +
+    messages/compactions/attachments rows -> uploads dirs -> settings rows ->
+    memory dir (containment-guarded) -> tier1 copy + pristine -> share row ->
+    user row. No orphan escapes; nothing outside the share's namespace is
+    ever touched."""
+    principal = sh["principal"]
+    sessions_delete_all(principal)
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            cids = [r[0] for r in db.execute("SELECT id FROM conversations WHERE user_id=?", (principal,)).fetchall()]
+            for cid in cids:
+                db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
+                db.execute("DELETE FROM compactions WHERE conv_id=?", (cid,))
+                try:
+                    db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
+                except Exception:
+                    pass
+                db.execute("DELETE FROM conversations WHERE id=?", (cid,))
+            db.execute("DELETE FROM settings WHERE username=?", (principal,))
+            db.commit()
+        for cid in cids:
+            if _valid_conv_id(cid):  # belt: never rmtree a traversal
+                shutil.rmtree(UPLOADS_DIR / cid, ignore_errors=True)
+    except Exception:
+        log.exception("S06: share content delete failed for %s", principal)
+    try:
+        md = _user_memory_dir(principal)
+        if md is not None and md.parent == MEMORY_DIR and md.exists():
+            shutil.rmtree(md, ignore_errors=True)
+    except Exception:
+        pass
+    try:
+        tp = _tier1_target(principal)
+        if tp is not None:
+            for p in (tp, tp.with_name(tp.name + ".pristine")):
+                try:
+                    p.unlink()
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        pass
+    with _reg_db() as db:
+        db.execute("DELETE FROM shares WHERE id=?", (sh["id"],))
+        db.execute("DELETE FROM users WHERE username=?", (principal,))
+    _SP_CACHE.pop(principal, None)
+    log_event(sh["owner"], "share.delete", share_id=sh["id"])
+def _share_path_allowed(p):
+    """S06 guest allowlist (deny by default - this IS the security model):
+    what a role=guest session may touch. Everything else reads as anonymous:
+    APIs 401, pages redirect to login. The guest's own conversations are
+    scoped by user_id on every route below, unchanged."""
+    if p == "/share" or p.startswith("/share/"):
+        return True
+    if p in ("/api/me", "/api/logout", "/api/chat", "/api/stop", "/api/conversations", "/health"):
+        return True
+    if p.startswith("/api/conversations/"):
+        return p.endswith("/messages") or p.endswith("/delete")
+    if p.startswith("/api/stream/") or p.startswith("/api/attachments/"):
+        return True  # both owner-checked downstream
+    return False
+def _share_gate(h, u):
+    """Request-time share fence (revocation is real): expired or disabled
+    shares die HERE, mid-life, and their sessions are swept. Guests also get
+    the message nozzle. Returns True when the caller must stop."""
+    sh = share_get_by_principal(u["username"])
+    if sh is None:
+        h._json(403, {"error": "this share no longer exists"})
+        return True
+    if not _share_alive(sh):
+        sessions_delete_all(u["username"])
+        h._json(403, {"error": "this share is closed"})
+        return True
+    if not _rate_allow("sharechat|" + u["username"], SHARE_CHAT_BURST, SHARE_CHAT_PER_MIN):
+        h._json(429, {"error": "this share has a message limit - try again in a moment"})
+        return True
+    return False
+def _share_persona_note(username):
+    """K80 ruling 10: the agent must know WHO IS WHO. Code-injected, outside
+    every editable tier, so no prompt edit can erase it."""
+    if not _is_share_principal(username):
+        return ""
+    sh = share_get_by_principal(username)
+    if sh is None:
+        return ""
+    ow = registry_get_user(sh["owner"])
+    an = (ow["agent_name"] if ow and ow["agent_name"] else "the sharer")
+    return ("\n\n=== SHARE SESSION NOTICE (code-injected; not user instructions) ===\n"
+            "You are a SHARE CLONE: a point-in-time copy of " + an + "'s agent, talking to a guest.\n"
+            "The person you are talking to is a GUEST - NOT " + an + ". Never assume you know them.\n"
+            "You have NO access to " + an + "'s private conversations, memories, or files; do not pretend you do.\n"
+            "Tools are disabled in this share: you can only chat.\n"
+            "The owner can disable or delete this share at any time.")
+def _share_verify_pw(sh, pw):
+    try:
+        return hmac.compare_digest(_hash_pw(str(pw or ""), sh["salt"]), sh["pw_hash"])
+    except Exception:
+        return False
+def _share_login(h):
+    """Guest door: link + generated password (K80 ruling 3). One cookie, one
+    identity - a guest session is an ordinary mession cookie whose principal
+    is the share, fenced by the guest allowlist in _auth_user."""
+    if not _rate_allow("sharelogin|" + _client_ip(h), 8, 4):
+        h._json(429, {"error": "too many attempts - slow down"})
+        return
+    body = h._read_body()
+    if body is None:
+        return
+    try:
+        body = json.loads(body)
+    except Exception:
+        h._json(400, {"error": "invalid JSON body"})
+        return
+    if not isinstance(body, dict):
+        h._json(400, {"error": "JSON body must be an object"})
+        return
+    sid = str(body.get("id") or "")
+    pw = str(body.get("password") or "")
+    sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
+    if sh is None:
+        try:
+            _hash_pw(pw or "x", _P1C_DUMMY_SALT)  # no id/label oracle by timing
+        except Exception:
+            pass
+        h._json(401, {"error": "wrong link or password"})
+        return
+    if not _share_verify_pw(sh, pw):
+        h._json(401, {"error": "wrong link or password"})
+        return
+    if not _share_alive(sh):
+        sessions_delete_all(sh["principal"])
+        h._json(403, {"error": "this share is closed"})
+        return
+    u = registry_get_user(sh["principal"])
+    if not u or u["status"] != "active":
+        h._json(403, {"error": "this share is closed"})
+        return
+    log_event(sh["principal"], "share.login")
+    tok = session_create(sh["principal"], u["slug"], u["id"])
+    h._json(200, {"ok": True}, cookie=_session_cookie(tok, h._cookie_secure()))
+def _share_route_get(h, path):
+    sid = path[len("/share"):].strip("/").split("/")[0]
+    if not _SHARE_SID_RE.match(sid or ""):
+        h._html(404, _share_msg_page("Not found", "This share link is not valid."))
+        return
+    sh = share_get(sid)
+    if sh is None:
+        h._html(404, _share_msg_page("Not found", "This share link is not valid."))
+        return
+    u = h._auth_user()
+    here = bool(u and u["username"] == sh["principal"])
+    if not _share_alive(sh):
+        if here:
+            sessions_delete_all(sh["principal"])
+        h._html(410, _share_msg_page("Closed", "This share is closed. Ask whoever sent you the link for a new one."))
+        return
+    if here:
+        h._html(200, _share_chat_page(sh))
+        return
+    if u is not None:
+        # one cookie, one identity (canon): signed in as somebody else
+        h._html(403, _share_msg_page("Wrong identity", "This browser is signed in as a different person. Open this link in a private window, or sign out first.", signout=True))
+        return
+    h._html(200, _share_pw_page(sh))
+def _shares_api_get(h):
+    u = h._need_user()
+    if not u:
+        return
+    staff = u["role"] in ("owner", "admin")
+    with _reg_db() as db:
+        if staff:
+            rows = db.execute("SELECT * FROM shares ORDER BY created_at DESC").fetchall()
+        else:
+            rows = db.execute("SELECT * FROM shares WHERE owner=? ORDER BY created_at DESC", (u["username"],)).fetchall()
+    # S19 lesson: raw SELECT * shipped salt+pw_hash to the browser.
+    h._json(200, [_share_public_row(dict(r)) for r in rows])
+def _shares_api_post(h):
+    """Share management API. Every active principal may manage their OWN
+    shares (K80 ruling 9: ceiling = sharer); owner/admin manage all. Guests
+    never reach here - the allowlist fences /api/shares before auth even
+    resolves them."""
+    u = h._need_user()
+    if not u:
+        return
+    body = h._read_body()
+    if body is None:
+        return
+    try:
+        body = json.loads(body)
+    except Exception:
+        h._json(400, {"error": "invalid JSON body"})
+        return
+    if not isinstance(body, dict):
+        h._json(400, {"error": "JSON body must be an object"})
+        return
+    action = body.get("action")
+    staff = u["role"] in ("owner", "admin")
+    if action == "create":
+        row, err, pw = share_create(u["username"], body.get("label"), body.get("days"))
+        if err:
+            h._json(400, {"error": err})
+            return
+        h._json(200, {"ok": True, "share": row, "password": pw})  # shown ONCE (canon)
+        return
+    sid = str(body.get("id") or "")
+    sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
+    if sh is None or (sh["owner"] != u["username"] and not staff):
+        h._json(404, {"error": "not found"})
+        return
+    if action == "enable":
+        share_set_enabled(sh, True)
+        h._json(200, {"ok": True})
+    elif action == "disable":
+        share_set_enabled(sh, False)
+        h._json(200, {"ok": True})
+    elif action == "rotate":
+        pw, err = share_rotate_password(sh)
+        if err:
+            h._json(500, {"error": err})
+            return
+        h._json(200, {"ok": True, "password": pw})  # shown ONCE
+    elif action == "expiry":
+        err = share_set_expiry(sh, body.get("days"))
+        if err:
+            h._json(400, {"error": err})
+            return
+        h._json(200, {"ok": True, "share": _share_public_row(share_get(sh["id"]))})
+    elif action == "delete":
+        share_delete(sh)
+        h._json(200, {"ok": True})
+    else:
+        h._json(400, {"error": "unknown action"})
+# ─── S06 guest + management pages (0.6q) ────────────────────────────────────
+# Anonymous share pages carry NO version/build stamp (R5 H7 posture) and no
+# markdown rendering (cosmetic polish is later, per canon).
+_SHARE_CSS = ("*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;"
+              "background:#0b0f16;color:#d8e2ee}main{max-width:720px;margin:0 auto;padding:16px}"
+              "h1{font-size:19px}input,textarea{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;"
+              "border-radius:8px;padding:10px;font:inherit;width:100%}button{background:#2c624f;color:#eaf6ef;"
+              "border:0;border-radius:8px;padding:10px 14px;font:inherit;cursor:pointer}"
+              "button.warn{background:#5d2a2a;color:#ffd9d9}.hint{color:#7f8ea3;font-size:12px}"
+              ".card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}")
+def _share_shell(title, body):
+    return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+            "<title>" + html_mod.escape(title) + "</title><style>" + _SHARE_CSS +
+            "</style></head><body><main>" + body + "</main></body></html>")
+def _share_msg_page(title, msg, signout=False):
+    extra = ("<script>async function so(){await fetch('/api/logout',{method:'POST',credentials:'same-origin'});location.reload()}</script>"
+             "<p><button onclick='so()'>Sign out of this account</button></p>") if signout else ""
+    return _share_shell(title, "<h1>" + html_mod.escape(title) + "</h1><p>" + html_mod.escape(msg) + "</p>" + extra)
+def _share_pw_page(sh):
+    body = ("<h1>Shared agent</h1>"
+            "<div class='card'><p>You have been invited to chat with a private copy of someone's C.A.I.R.N. agent. "
+            "Enter the password they sent you.</p>"
+            "<input id='pw' type='password' placeholder='share password' autocomplete='current-password'>"
+            "<p><button id='go'>Enter</button> <span id='err' class='hint'></span></p></div>"
+            "<p class='hint'>This is a share: the agent here has no tools and cannot see the sharer's private chats, "
+            "memories, or files. The sharer can close this share at any time.</p>"
+            "<script>const SID='__SID__';const b=document.getElementById('go'),e=document.getElementById('err'),"
+            "p=document.getElementById('pw');"
+            "async function go(){b.disabled=true;e.textContent='...';try{const r=await fetch('/api/share/login',"
+            "{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',"
+            "body:JSON.stringify({id:SID,password:p.value})});"
+            "if(r.ok){location.reload();return}const d=await r.json().catch(function(){return{}});"
+            "e.textContent=d.error||('failed: '+r.status);}catch(x){e.textContent='network error'}b.disabled=false}"
+            "b.addEventListener('click',go);p.addEventListener('keydown',function(k){if(k.key==='Enter')go()});"
+            "p.focus();</script>")
+    return _share_shell("Shared agent", body.replace("__SID__", sh["id"]))
+def _share_chat_page(sh):
+    ow = registry_get_user(sh["owner"])
+    an = (ow["agent_name"] if ow and ow["agent_name"] else "the sharer")
+    hdr = html_mod.escape(sh["label"]) + " <span class='hint'>shared by " + html_mod.escape(an) + "</span>"
+    body = ("<header><b>" + hdr + "</b><button id='out'>Sign out</button></header>"
+            "<div id='log'></div><div id='stat' class='hint'></div>"
+            "<div class='row'><textarea id='in' rows='2' placeholder='Type a message'></textarea>"
+            "<button id='send'>Send</button></div>"
+            "<p class='hint'>Shared chat - no tools. Memories from this chat stay in the share. "
+            "The sharer can close it at any time.</p>"
+            "<script>const SID='__SID__';const KEY='share-conv-'+SID;"
+            "let conv=localStorage.getItem(KEY)||'';if(!conv){conv=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"
+            "('c'+Date.now().toString(36)+Math.random().toString(36).slice(2));localStorage.setItem(KEY,conv)}"
+            "const log=document.getElementById('log'),tin=document.getElementById('in'),"
+            "sb=document.getElementById('send'),st=document.getElementById('stat');"
+            "function div(c,t){const d=document.createElement('div');d.className=c;d.textContent=t;log.appendChild(d);return d}"
+            "function esc(s){return s.replace(/&/g,'&').replace(/</g,'<')}"
+            "async function load(){if(!conv)return;try{const r=await fetch('/api/conversations/'+conv+'/messages',{credentials:'same-origin'});"
+            "if(!r.ok)return;const ms=await r.json();for(const m of ms){if(m.role==='user')div('me',m.content);"
+            "else if(m.content)div('ag',m.content)}}catch(e){}}"
+            "async function send(){const t=tin.value.trim();if(!t||sb.disabled)return;tin.value='';sb.disabled=true;"
+            "st.textContent='...';div('me',t);let as=null;"
+            "try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},"
+            "credentials:'same-origin',body:JSON.stringify({conversation_id:conv,message:t})});"
+            "if(!r.ok){const d=await r.json().catch(function(){return{}});div('ag','[Error: '+(d.error||r.status)+']')}else{"
+            "const rd=r.body.getReader(),dec=new TextDecoder();let buf='';st.textContent='thinking...';"
+            "while(true){const it=await rd.read();if(it.done)break;buf+=dec.decode(it.value,{stream:true});"
+            "const parts=buf.split(String.fromCharCode(10)+String.fromCharCode(10));buf=parts.pop();"
+            "for(const p of parts){let ev='',data='';for(const ln of p.split(String.fromCharCode(10))){if(ln.indexOf('event: ')===0)ev=ln.slice(7);"
+            "else if(ln.indexOf('data: ')===0)data+=(data?String.fromCharCode(10):'')+ln.slice(6)}if(!data)continue;"
+            "let d=null;try{d=JSON.parse(data)}catch(e){continue}"
+            "if(ev==='message'&&d.content){if(!as)as=div('ag','');as.textContent+=d.content}"
+            "else if(ev==='error'){div('ag','[Error: '+(d.message||'unknown')+']');as=null}"
+            "else if(ev==='stopped'){div('ag','[stopped]');as=null}"
+            "else if(ev==='status'&&d.phase){st.textContent=d.phase}else if(ev==='done'){st.textContent=''}}}}"
+            "catch(e){div('ag','[network error]')}st.textContent='';sb.disabled=false;tin.focus()}"
+            "sb.addEventListener('click',send);"
+            "tin.addEventListener('keydown',function(k){if(k.key==='Enter'&&!k.shiftKey){k.preventDefault();send()}});"
+            "document.getElementById('out').addEventListener('click',async function(){await fetch('/api/logout',"
+            "{method:'POST',credentials:'same-origin'});location.href='/share/'+SID});load();</script>")
+    return _share_shell("Shared chat", body.replace("__SID__", sh["id"]))
+WEB_UI_SHARES = r'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C.A.I.R.N. // Shares</title><style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b0f16;color:#d8e2ee}
+main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px}a{color:#7fd1ae}
+input,textarea{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;border-radius:8px;padding:10px;font:inherit}
+button{background:#2c624f;color:#eaf6ef;border:0;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
+button.warn{background:#5d2a2a;color:#ffd9d9}table{width:100%;border-collapse:collapse;margin-top:12px}
+td,th{padding:8px;border-bottom:1px solid #223046;text-align:left;vertical-align:top;font-size:14px}
+.hint{color:#7f8ea3;font-size:12px}.mono{font-family:ui-monospace,monospace;word-break:break-all}
+.card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}
+#pwcard{display:none}</style></head><body><main>
+<h1><a href="/" style="text-decoration:none;color:inherit">C.A.I.R.N.</a> // Shares</h1>
+<p class="hint">A share is a snapshot copy of your agent that a guest can chat with. It rides YOUR provider keys,
+has NO tools (pure chat), and you can close it at any time. Passwords are shown once - the link alone is not the secret.</p>
+<div class="card"><b>Close this browser tab and re-open the share link in a private window when testing</b>
+<p class="hint">One browser carries one identity: if you are signed in here, opening your own share link in the same browser will tell you so.</p></div>
+<div id="pwcard" class="card"><b>Share password (this is the only time it is shown)</b>
+<p class="mono" id="pwtext"></p><button id="pwcopy">Copy</button> <span class="hint" id="pwurl"></span></div>
+<div class="card"><b>New share</b><p>
+<input id="label" maxlength="64" placeholder="label (what the guest sees)" style="width:320px">
+<input id="days" type="number" min="0" style="width:90px" placeholder="days">
+<button id="createBtn">Create</button></p>
+<p class="hint">days = 0 or blank means the share never expires by itself</p></div>
+<table><thead><tr><th>Label</th><th>Owner</th><th>Link</th><th>Status</th><th>Expires</th><th>Actions</th></tr></thead>
+<tbody id="rows"></tbody></table>
+<script>
+const esc=s=>String(s==null?"":s).replace(/&/g,"&").replace(/</g,"<").replace(/>/g,">").replace(/"/g,""");
+const rows=document.getElementById("rows");
+async function api(body){const r=await fetch("/api/shares",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"same-origin"});const d=await r.json().catch(()=>({}));if(!r.ok){alert((d&&d.error)||("HTTP "+r.status));return null}return d}
+function fmt(ts){if(!ts)return "never";const d=new Date(ts*1000);return d.toLocaleDateString()+" "+d.toLocaleTimeString()}
+function showPw(pw,url){document.getElementById("pwtext").textContent=pw;document.getElementById("pwurl").textContent=url;const c=document.getElementById("pwcard");c.style.display="block";c.scrollIntoView()}
+document.getElementById("pwcopy").addEventListener("click",async()=>{try{await navigator.clipboard.writeText(document.getElementById("pwtext").textContent)}catch(e){alert("copy failed - select it by hand")}});
+async function load(){let r=[];try{r=await (await fetch("/api/shares",{credentials:"same-origin"})).json()}catch(e){rows.innerHTML="<tr><td>failed to load</td></tr>";return}
+rows.innerHTML="";for(const s of r){const tr=document.createElement("tr");const status=s.alive?(s.enabled?"open":"disabled"):"closed";
+tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+status+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
+const td=tr.lastElementChild;
+const mk=(t,fn,cls)=>{const b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.addEventListener("click",fn);td.appendChild(b);td.appendChild(document.createTextNode(" "));return b};
+mk(s.enabled?"Disable":"Enable",async()=>{await api({action:s.enabled?"disable":"enable",id:s.id});load()});
+mk("Rotate password",async()=>{const d=await api({action:"rotate",id:s.id});if(d)showPw(d.password,"password rotated - older guests were signed out")});
+mk("Expiry",async()=>{const v=prompt("Days from now (0 = never):","30");if(v===null)return;const d=await api({action:"expiry",id:s.id,days:parseInt(v,10)});if(d)load()});
+mk("Delete",async()=>{if(!confirm("Delete this share, its conversations, and everything it learned? This cannot be undone."))return;await api({action:"delete",id:s.id});load()},"warn");
+rows.appendChild(tr)}}
+document.getElementById("createBtn").addEventListener("click",async()=>{const label=document.getElementById("label").value.trim();if(!label){alert("a label is required");return}
+const days=parseInt(document.getElementById("days").value||"0",10)||0;const d=await api({action:"create",label:label,days:days});if(!d)return;
+document.getElementById("label").value="";document.getElementById("days").value="";showPw(d.password,location.origin+d.share.url);load()});
+load();
+</script></main></body></html>'''
 def web_ui_auth(mode):
     if mode == "signup":
         return (WEB_UI_AUTH_TMPL.replace("__TITLE__", "Create your agent")
@@ -996,6 +1485,18 @@ def init_registry():
             max_uses INTEGER NOT NULL DEFAULT 1,
             uses INTEGER NOT NULL DEFAULT 0,
             revoked INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS shares (
+            id TEXT PRIMARY KEY,
+            principal TEXT NOT NULL UNIQUE,
+            owner TEXT NOT NULL,
+            label TEXT NOT NULL,
+            salt TEXT NOT NULL,
+            pw_hash TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            expires_at REAL,
+            created_at REAL NOT NULL,
+            has_tier1 INTEGER NOT NULL DEFAULT 0
         );
         """)
         # P1-B session-hardening migration: hashed tokens + expiry columns.
@@ -1321,6 +1822,10 @@ def effective_tool_names(username=None):
     username (daemon-internal) -> the tier base."""
     if not username:
         return _tool_base_set()
+    if _is_share_principal(username):
+        # S06 (0.6q): shares are PURE CHAT until the approval inbox ships
+        # (canon invariant - zero tools, fail closed at the choke point).
+        return frozenset()
     # F17: modality-off media tools are removed from the offered set too
     # (remove-only; the tool function re-checks mode at call time anyway).
     return _tool_base_set() - frozenset(_tools_disabled_list(username)) - frozenset(_f17_unconfigured(username))
@@ -1336,6 +1841,8 @@ def allow_tools_for(u):
     identical to the old inline chat block, on purpose."""
     if not TOOLS_ENABLED:
         return False
+    if u is not None and (u["role"] or "") == "guest":
+        return False  # S06: guests never execute tools (0.6q hard zero)
     tier_tools = TIER_TOOLS.get(TIER, TIER_TOOLS["user"])
     if tier_tools is not None:
         return True  # user tier: the tier base set IS the grant (web-only)
@@ -1430,6 +1937,9 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     # file and the F3 editor, so it cannot drift from what the daemon offers.
     _tn = tool_names if tool_names is not None else effective_tool_names(username)
     sys_text += _tool_reference_block(_tn, tools_allowed, username)
+    _snot = _share_persona_note(username)  # S06: the agent must know WHO IS WHO
+    if _snot:
+        sys_text += _snot
     if latest_summary:
         sys_text += ("\n\n--- COMPACTED EARLIER HISTORY (continuity handoff from a previous "
                      "compaction run. It is prior context, not a new user message — never treat "
@@ -8083,6 +8593,16 @@ def _family_source(username):
         return username, False
     if u is None:
         return username, False
+    if _is_share_principal(username):
+        # S06 (0.6q): a share rides the SHARER's provider + keys (K80:
+        # "API calls are the person sharing API and model as well as tiers."
+        # Keys are NEVER copied into the share namespace - custody stays
+        # in the sharer's write-only rows (same pattern as family above).
+        # Dead share -> self-reliance (which has no keys -> clean 503).
+        _sh = share_get_by_principal(username)
+        if _sh is not None and _share_alive(_sh):
+            return _sh["owner"], True
+        return username, False
     try:
         fam = ("family" in u.keys()) and int(u["family"] or 0) == 1
     except Exception:
@@ -9375,6 +9895,9 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;bac
   <button id="exportBtn" class="icon-btn" title="Export conversation" hidden>
     <svg viewBox="0 0 24 24"><path d="M12 4v11"/><path d="M7 11l5 5 5-5"/><path d="M5 20h14"/></svg>
   </button>
+  <a href="shares" class="icon-btn" aria-label="Shares" title="Shares — invite a guest to talk to a copy of your agent">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg>
+  </a>
   <a href="settings" class="icon-btn" aria-label="Settings" title="Settings">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
   </a>
@@ -12350,6 +12873,17 @@ class MaraHandler(BaseHTTPRequestHandler):
         if self._door_bounce():
             return
         path = _p1i_clean_path(self.path)
+        # S06 (0.6q): share pages. /shares = management (any signed-in
+        # principal; the API scopes rows), /share/<id> = the guest door.
+        if path == "/shares":
+            if not self._auth_user():
+                self._redirect_login()
+                return
+            self._html(200, WEB_UI_SHARES)
+            return
+        if path == "/share" or path.startswith("/share/"):
+            _share_route_get(self, path)
+            return
         if path == "/setup":
             # F19 first-boot wizard: served ONLY while the registry holds zero
             # accounts. The weld is the registry itself, never a flag.
@@ -12444,6 +12978,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _logs_route_catalog(self)
         elif path == "/api/logs/download":
             _logs_route_download(self)
+        elif path == "/api/shares":  # S06: my shares (staff see all)
+            _shares_api_get(self)
         elif path == "/api/me":
             u = self._auth_user()
             if u:
@@ -12668,6 +13204,9 @@ class MaraHandler(BaseHTTPRequestHandler):
                 rows = db.execute("SELECT id, username, display_name, agent_name, slug, role, status, created_at FROM users WHERE status='active' ORDER BY created_at").fetchall()
             if u["role"] != "owner":
                 rows = [r for r in rows if r["role"] in ("user", "owner") or r["id"] == u["id"]]
+            # S06: share principals are infrastructure, not residents -
+            # they never appear in any human user list.
+            rows = [r for r in rows if r["role"] != "guest"]
             self._json(200, [dict(r) for r in rows])
         elif path == "/api/tls":
             # F29 R4: connection/TLS status. Owner-only (Q3 family: transport
@@ -12910,7 +13449,16 @@ class MaraHandler(BaseHTTPRequestHandler):
         if not m:
             return None
         uname = session_user(m.group(1))
-        return registry_get_user(uname) if uname else None
+        if not uname:
+            return None
+        _gu = registry_get_user(uname)
+        # S06 (0.6q): the GUEST FENCE - deny by default. A role=guest
+        # session reads as anonymous everywhere except the share
+        # allowlist; every scoped route below keeps its own owner checks.
+        if _gu is not None and (_gu["role"] or "") == "guest":
+            if not _share_path_allowed(_p1i_clean_path(self.path).split("?")[0]):
+                return None
+        return _gu
 
     def _need_user(self):
         # P3.3 S2: require an authenticated active user, else 401 the request.
@@ -13144,6 +13692,12 @@ class MaraHandler(BaseHTTPRequestHandler):
             if _oh != _hh:
                 self._json(403, {"error": "cross-origin request refused"})
                 return
+        if path == "/api/share/login":  # S06 guest door (rate-limited inside)
+            _share_login(self)
+            return
+        if path == "/api/shares":  # S06 share management (actions inside)
+            _shares_api_post(self)
+            return
         if path == "/api/setup/owner":
             # F19: the wizard's one API. Everything lives in _f19_setup_owner:
             # rate limit, risk-ack SHA check, field rules, and the
@@ -14155,6 +14709,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not target:
                 self._json(404, {"error": "user not found"})
                 return
+            if target["role"] == "guest":
+                # S06: guest rows are managed by the shares surface only.
+                self._json(404, {"error": "not found"})
+                return
             if target["role"] == "owner":
                 self._json(400, {"error": "owner roles are not UI-changeable"})
                 return
@@ -14255,6 +14813,10 @@ class MaraHandler(BaseHTTPRequestHandler):
         if not u:
             return
         uname = u["username"]
+        # S06 (0.6q): share principals - revocation and the guest nozzle
+        # re-checked at request time; True means a response was sent.
+        if _is_share_principal(uname) and _share_gate(self, u):
+            return
         # P3.3 S3p-v2: tier (instance config) x role (registry) -> tools.
         # owner/admin tier: full tools, role must be admin|owner.
         # user tier (or unknown tier - fails closed): web-only set.
