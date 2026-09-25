@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6u"
+VERSION = "0.6u2"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -1871,7 +1871,7 @@ def _share_chat_page(sh):
             "const log=document.getElementById('log'),tin=document.getElementById('in'),"
             "sb=document.getElementById('send'),st=document.getElementById('stat');"
             "function div(c,t){const d=document.createElement('div');d.className=c;d.textContent=t;log.appendChild(d);return d}"
-            "function esc(s){return s.replace(/&/g,'&').replace(/</g,'<')}"
+            "function esc(s){return String(s).replace(/&/g,String.fromCharCode(38)+'amp;').replace(/</g,String.fromCharCode(60)+'lt;').replace(/>/g,String.fromCharCode(62)+'gt;')}"
             "async function load(){if(!conv)return;try{const r=await fetch('/api/conversations/'+conv+'/messages',{credentials:'same-origin'});"
             "if(!r.ok)return;const ms=await r.json();for(const m of ms){if(m.role==='user')div('me',m.content);"
             "else if(m.content)div('ag',m.content)}}catch(e){}}"
@@ -1889,7 +1889,7 @@ def _share_chat_page(sh):
             "if(ev==='message'&&d.content){if(!as)as=div('ag','');as.textContent+=d.content}"
             "else if(ev==='error'){div('ag','[Error: '+(d.message||'unknown')+']');as=null}"
             "else if(ev==='stopped'){div('ag','[stopped]');as=null}"
-            "else if(ev==='status'&&d.phase){st.textContent=d.phase}else if(ev==='done'){st.textContent=''}}}}"
+            "else if(ev==='status'&&d.phase){st.textContent=d.phase}else if(ev==='done'){st.textContent=''}}}}}"
             "catch(e){div('ag','[network error]')}st.textContent='';sb.disabled=false;tin.focus()}"
             "sb.addEventListener('click',send);"
             "tin.addEventListener('keydown',function(k){if(k.key==='Enter'&&!k.shiftKey){k.preventDefault();send()}});"
@@ -2749,6 +2749,7 @@ import ipaddress as _nc_ip
 import urllib.error as _nc_uerr
 import urllib.parse as _nc_up
 import urllib.request as _nc_ur
+import socket as _nc_sock
 import xml.etree.ElementTree as _nc_et
 
 NC_APPPW_NAME = "nextcloud-apppw"
@@ -2782,19 +2783,47 @@ def vault_use(username, name, use_fn):
         raise RuntimeError("refused: use_fn result contained the vault secret (leak-guard)")
     return result
 
-def _nc_host_allowed(host):
+def _nc_host_allowed(host, username=None):
     h = (host or "").lower().rstrip(".")
     # 0.6n HARDENING (Mara 2026-09-24): an UNSET suffix must NOT wildcard -
     # "".endswith("") is True for every host, so 0.6j/0.6j1 community builds
     # allowed ANY https nc_url despite the error text claiming private-space.
     # Fixed forward: empty suffix now fails closed to RFC1918/loopback only.
-    if NC_ALLOW_SUFFIX and (h == NC_ALLOW_SUFFIX.lstrip(".") or h.endswith(NC_ALLOW_SUFFIX)):
-        return True
+    # 0.6u2 NC-FIX (Mara 2026-09-25): the suffix is now the per-user setting
+    # "nc_allow_suffix" (the CAIRN_NC_ALLOW_SUFFIX env value is its default), the
+    # suffix match is dot-boundary exact (suffix example.com no longer matches
+    # evilexample.com), and hostnames that miss the suffix are DNS-resolved and
+    # accepted ONLY if every answer is private/loopback (resolve-then-check, the
+    # same pattern _f20_guard uses for the updater channel; DNS-rebinding TOCTOU
+    # is the documented residual there, identical posture here).
+    suf = (get_setting("nc_allow_suffix", NC_ALLOW_SUFFIX, username) or "").strip().lower()
+    if suf:
+        s = suf.lstrip(".")
+        if s and (h == s or h.endswith("." + s)):
+            return True
     try:
         ip = _nc_ip.ip_address(h)
     except ValueError:
+        ip = None
+    if ip is not None:
+        # link-local IS is_private in Python's ipaddress module - nail the
+        # metadata door shut explicitly, same stance as _f20_guard (0.6u2).
+        if ip.is_link_local:
+            return False
+        return bool(ip.is_private or ip.is_loopback)
+    # hostname, not an IP literal, suffix missed: resolve-then-check, fail closed.
+    try:
+        infos = _nc_sock.getaddrinfo(h, None)
+    except Exception:
         return False
-    return bool(ip.is_private or ip.is_loopback)
+    answers = []
+    for ai in infos:
+        try:
+            answers.append(_nc_ip.ip_address(ai[4][0]))
+        except ValueError:
+            return False
+    return bool(answers) and all((a.is_private or a.is_loopback) and not a.is_link_local
+                                 for a in answers)
 
 def _nc_cfg(username):
     url = (get_setting("nc_url", "", username) or "").rstrip("/")
@@ -2805,9 +2834,10 @@ def _nc_cfg(username):
     if not url.startswith("https://"):
         return None, "Error: nc_url must start with https:// - plain http would carry the app password in the clear"
     host = _nc_up.urlsplit(url).hostname or ""
-    if not _nc_host_allowed(host):
+    if not _nc_host_allowed(host, username):
         return None, ("Error: nc_url host %r is outside the allowed private space "
-                      "(suffix %s or RFC1918/loopback only)" % (host, NC_ALLOW_SUFFIX))
+                      "(needs nc_allow_suffix match, a private IP literal, or a "
+                      "hostname that resolves to private/loopback addresses only)" % host)
     return (url, user), None
 
 def _nc_clean_path(p):
@@ -4532,9 +4562,31 @@ def _p1i_listener_add(rec):
         return q, None
 
 def _p1i_dispatch(rec, evt):
-    """Fan one event out under the lock; never write a socket here (that is
-    the caller's own connection problem)."""
+    """H12 (round-8 audit, 2026-09-25): RECORD and fan out in ONE critical
+    section. Callers hand the raw event; the recorder's lists are appended
+    here, under _SSE_LOCK, immediately before the fan-out. The re-attach
+    handler snapshots the recorder under the same lock, which is what makes
+    its replay a precise prefix of the stream - no delta is ever duplicated
+    or skipped at the join seam. (Before this, the writer appended OUTSIDE
+    the lock and dispatched INSIDE it: the snapshot could catch an append
+    whose event ALSO landed in the queue.)
+    P1-I/S05 kept: never write a socket here (that is the caller's own
+    connection problem); slow consumers are detached, never obeyed."""
     with _SSE_LOCK:
+        event_type, data = evt
+        if event_type == "message" and data.get("content"):
+            rec["content"].append(data["content"])
+        elif event_type == "reasoning" and data.get("content"):
+            rec["reasoning"].append(data["content"])
+        elif event_type == "tool_call":
+            rec["tools"].append({"name": data.get("name", ""),
+                                 "arguments": data.get("arguments", ""),
+                                 "result": ""})
+        elif event_type == "tool_result":
+            for t in reversed(rec["tools"]):
+                if not t["result"] and (not data.get("name") or t["name"] == data["name"]):
+                    t["result"] = data.get("result", "")
+                    break
         for entry in list(rec["listeners"]):
             if entry["dead"]:
                 continue
@@ -4605,6 +4657,7 @@ def execute_cred_tool_gated(name, args, username):
     with _APPROVAL_LOCK:
         for k in [k for k, v in _APPROVALS.items() if v.get("ts", 0) + APPROVAL_TTL < now]:
             _APPROVALS.pop(k, None)
+        _frozen = None
         if conf:
             p = _APPROVALS.get(aid)
             if (p and p.get("tool") == name and p.get("user") == username
@@ -4613,34 +4666,69 @@ def execute_cred_tool_gated(name, args, username):
                     return ("Error: approval " + aid + " is still PENDING owner review "
                             "(Settings > Credential approvals). Do not retry until approved.")
                 _APPROVALS.pop(aid, None)   # one approval buys exactly one execution
+                # H05: execute the FROZEN args the owner actually saw - the
+                # args carried by THIS call are model-supplied again and are
+                # ignored entirely. A swapped payload is dead on arrival.
+                _frozen = (p["tool"], dict(p.get("args") or {}), p.get("digest") or "")
             else:
                 return ("Error: confirm=" + repr(aid)[:40] + " is not a live pending "
                         "approval for this tool. Re-request (call again without confirm) "
                         "and wait for owner approval.")
         else:
+            # H05: canonical freeze BEFORE the record exists. Over-large or
+            # non-canonical payloads never become an approval at all.
+            clean = {k: v for k, v in args.items() if k != "confirm"}
+            try:
+                _raw = json.dumps({"tool": name, "args": clean}, sort_keys=True,
+                                  separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            except (TypeError, ValueError):
+                return ("Error: approval request arguments are not JSON-canonical "
+                        "(refused; do not retry with the same payload)")
+            if len(_raw) > 8192:
+                return ("Error: approval payload too large (" + str(len(_raw)) +
+                        " > 8192 canonical bytes). Shrink the command; the freeze "
+                        "cap exists so the owner can review EVERY byte, not a prefix.")
+            _pend = 0
+            for _v in _APPROVALS.values():
+                if _v.get("user") == username and not _v.get("approved"):
+                    _pend += 1
+            if _pend >= 8:
+                return ("Error: too many pending approval requests for this user; the "
+                        "owner must decide (or the 5-minute TTL must pass) before a new "
+                        "request is created.")
             aid = uuid.uuid4().hex[:16]
             _APPROVALS[aid] = {
                 "tool": name, "user": username, "ts": now, "approved": False,
+                "args": clean,
+                "digest": hashlib.sha256(_raw).hexdigest(),
                 "preview": json.dumps({
-                    "host": _p1i_preview(args.get("host")),
-                    "user": _p1i_preview(args.get("user")),
-                    "port": args.get("port"),
-                    "key_name": _p1i_preview(args.get("key_name")),
-                    "command": _p1i_preview(args.get("command")),
+                    "host": _p1i_preview(clean.get("host")),
+                    "user": _p1i_preview(clean.get("user")),
+                    "port": clean.get("port"),
+                    "key_name": _p1i_preview(clean.get("key_name")),
+                    "command": _p1i_preview(clean.get("command")),
                     "secrets": [{"vault": _p1i_preview((w or {}).get("vault") if isinstance(w, dict) else w),
                                  "env": _p1i_preview((w or {}).get("env") if isinstance(w, dict) else "")}
-                                for w in (args.get("secrets") or [])][:4],
+                                for w in (clean.get("secrets") or [])][:4],
                 })[:2600]}
             log_event(username, "credshell.approval.requested",
-                      tool=name, approval=aid)
+                      tool=name, approval=aid, digest=_APPROVALS[aid]["digest"][:16])
             return ("Error: PENDING OWNER APPROVAL. " + name +
                     " waits for the instance owner to bless it in Settings > "
                     "Credential approvals. approval_id=" + aid +
+                    " digest=" + _APPROVALS[aid]["digest"][:16] +
                     " (expires in 5 minutes). Once approved, call again with "
-                    "confirm=" + aid + ". Do NOT retry before approval; a pending "
-                    "request that is still on screen is already queued.")
-    log_event(username, "credshell.approval.executed", tool=name, approval=aid)
-    return execute_cred_tool(name, args, username)
+                    "confirm=" + aid + " (the approved arguments are frozen - "
+                    "resending different args with this id changes nothing). Do NOT "
+                    "retry before approval; a pending request that is still on "
+                    "screen is already queued.")
+    if _frozen is None:
+        # P1-C/F9 posture: unreachable by construction (every other path
+        # returned); refuse rather than execute name/args that no owner saw.
+        return "Error: approval state inconsistency (executed nothing)"
+    log_event(username, "credshell.approval.executed", tool=name, approval=aid,
+              digest=_frozen[2][:16])
+    return execute_cred_tool(_frozen[0], _frozen[1], username)
 
 # --- P1-I/S08: staged restore (verify on HTTP, apply on CLI) -----------------
 # Round-9 S03-class risk: f22_apply swapped live DB files and copied identity/
@@ -5815,7 +5903,9 @@ import time as _f22_time
 from datetime import datetime as _f22_dt
 from datetime import timezone as _f22_tz
 
-F22_FORMAT = 1                     # bump only on breaking container changes
+F22_FORMAT = 2                     # v2 (H11 2026-09-25): manifest MAC required.
+                                   # v1 containers still VERIFY (structure enforced)
+                                   # but apply refuses them without --allow-legacy-v1.
 F22_KDF_ITERS = 600000             # same cost as login passwords (house standard)
 F22_PART_AAD_USER = "cairn-backup" # CV1 AAD namespace: backup parts can never
                                    # be mistaken for vault rows or vice versa
@@ -5947,6 +6037,19 @@ def _f22_vault_reseal():
     import json as _f22_json0
     return (_f22_json0.dumps(entries).encode("utf-8"), len(entries), skipped)
 
+# H11 (audit 2026-09-24): the parts were trusted because the manifest was
+# trusted. These three lines are the whole anti-forgery story: a MAC key
+# domain-separated from the part-encryption key (never equal for the same
+# password), a canonical byte contract, and an exact required-part inventory.
+_F22_REQUIRED_PARTS = frozenset(("part/state.db", "part/registry.db",
+                                 "part/vault-resealed.json"))
+def _f22_mac_key(password, salt_bytes):
+    return _f22_hl.pbkdf2_hmac("sha256", (password or "").encode("utf-8"),
+                               b"F22-MANIFEST-V2|" + bytes(salt_bytes),
+                               F22_KDF_ITERS, 32)
+def _f22_canon(obj):
+    return json.dumps(obj, sort_keys=True, ensure_ascii=True,
+                      separators=(",", ":")).encode("utf-8")
 def f22_export(password, include_uploads=True):
     """Build the whole-box encrypted container. Returns (text, stats dict).
     Raises ValueError on precondition failure (never a partial file)."""
@@ -5995,6 +6098,11 @@ def f22_export(password, include_uploads=True):
         "parts": parts_meta,
         "note": "The master key itself is never inside. Restore on the SAME box keeps vault blobs; restore on a NEW box re-seals from vault-resealed (needs the vault cipher available). Put this file somewhere OTHER than this machine.",
     }
+    # H11: the MAC covers the canonical manifest WITHOUT the mac field; no
+    # key material leaves this box - the backup password is the only secret.
+    manifest["mac"] = _f22_b64.b64encode(hmac.new(
+        _f22_mac_key(password, salt), _f22_canon(manifest),
+        _f22_hl.sha256).digest()).decode("ascii")
     container = {"manifest": manifest, "parts": enc_parts}
     text = _f22_json.dumps(container, separators=(",", ":"))
     stats = {"bytes": len(text.encode("utf-8")), "parts": len(parts_meta),
@@ -6025,13 +6133,59 @@ def f22_verify(text, password):
         raise ValueError("unknown KDF %r" % kdf.get("algo"))
     salt = _f22_b64.b64decode(kdf.get("salt") or "")
     key = _f22_backup_key(password or "", salt)
-    plain = {}
+    # H11: per-part AEAD proved each ROOM was intact; nothing proved the
+    # GUEST LIST was the one this daemon wrote. The synthetic attack (drop
+    # part/registry.db, +42 on a declared length) passed the old loop. v2
+    # manifests carry a MAC over the canonical manifest; the MAC is checked
+    # BEFORE a single part byte is trusted. v1 has none: structure is still
+    # enforced below and the result is FLAGGED for apply's refusal.
+    fmt = int(man.get("format") or 0)
+    authenticated = False
+    if fmt >= 2:
+        _body = dict(man)
+        _mac_b64 = _body.pop("mac", None)
+        if not isinstance(_mac_b64, str) or not _mac_b64:
+            raise ValueError("v2 container without manifest MAC - corrupt or stripped")
+        _want = hmac.new(_f22_mac_key(password or "", salt),
+                         _f22_canon(_body), _f22_hl.sha256).digest()
+        try:
+            _got = _f22_b64.b64decode(_mac_b64, validate=True)
+        except Exception:
+            raise ValueError("manifest MAC malformed")
+        if not hmac.compare_digest(_want, _got):
+            raise ValueError("manifest MAC mismatch - wrong password, or the "
+                             "manifest was edited after it was written")
+        authenticated = True
     meta = man.get("parts") or []
     enc = obj.get("parts") or {}
+    if not isinstance(meta, list) or not isinstance(enc, dict):
+        raise ValueError("container structure malformed")
+    ids = []
     for p in meta:
+        if not isinstance(p, dict):
+            raise ValueError("part metadata malformed")
         pid = p.get("id") or ""
+        if not isinstance(pid, str) or not pid:
+            raise ValueError("part id malformed")
+        _b = p.get("bytes")
+        if not isinstance(_b, int) or isinstance(_b, bool) or _b < 0 \
+                or not isinstance(p.get("sha256") or "", str):
+            raise ValueError("part %r declares a bogus size or digest" % pid)
+        ids.append(pid)
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate part ids in manifest")
+    _missing = sorted(_F22_REQUIRED_PARTS - set(ids))
+    if _missing:
+        raise ValueError("required part(s) missing from manifest: " + ", ".join(_missing))
+    _extra = sorted(set(enc) - set(ids))
+    if _extra:
+        raise ValueError("container carries parts not listed in the manifest: " + ", ".join(_extra))
+    plain = {}
+    _total = 0
+    for p in meta:
+        pid = p["id"]
         blob = enc.get(pid)
-        if not blob:
+        if not isinstance(blob, str) or not blob:
             raise ValueError("missing part %r - corrupt container" % pid)
         try:
             data = _f22_open(key, pid, blob)
@@ -6039,8 +6193,16 @@ def f22_verify(text, password):
             raise ValueError("wrong password or tampered file (part %r)" % pid)
         if _f22_hl.sha256(data).hexdigest() != (p.get("sha256") or ""):
             raise ValueError("hash mismatch on part %r - corrupt file" % pid)
+        if len(data) != p["bytes"]:
+            raise ValueError("part %r decoded to %d bytes, manifest declared %d"
+                             % (pid, len(data), p["bytes"]))
+        _total += len(data)
+        if _total > F22_IMPORT_MAX_BYTES:
+            raise ValueError("container expands past the import ceiling")
         plain[pid] = data
-    return {"manifest": man, "parts": plain}
+    return {"manifest": man, "parts": plain,
+            "manifest_authenticated": authenticated,
+            "legacy_unauthenticated": fmt < 2}
 
 def _f22_write_db_verified(data_bytes, dest_path):
     # integrity_check BEFORE swapping the live file (verify-before-apply).
@@ -6060,12 +6222,23 @@ def _f22_write_db_verified(data_bytes, dest_path):
         except OSError:
             pass
 
-def f22_apply(verified, keep_snapshot=True):
+def f22_apply(verified, keep_snapshot=True, allow_legacy=False):
     """REPLACE-mode restore (never a silent merge; snapshot first). Live-box
     safe-ish: DBs are whole-file replaced between requests, identity/uploads
-    trees swapped dir-by-dir. Returns summary dict."""
+    trees swapped dir-by-dir. Returns summary dict.
+    H11: an UNAUTHENTICATED v1 manifest is refused unless the operator opts
+    in explicitly (CLI --allow-legacy-v1); the required-part inventory is
+    re-checked here so apply never leans on its caller having been careful."""
     man = verified["manifest"]
     parts = verified["parts"]
+    if verified.get("legacy_unauthenticated") and not allow_legacy:
+        raise ValueError("v1 backup carries no manifest MAC - structure checked, "
+                         "provenance NOT trusted. Restore it only if you accept "
+                         "that (CLI --allow-legacy-v1), then re-export a v2 "
+                         "backup immediately")
+    for _req in sorted(_F22_REQUIRED_PARTS):
+        if _req not in parts:
+            raise ValueError("required part missing at apply time: " + _req)
     stamp = _f22_dt.now(_f22_tz.utc).strftime("%Y%m%dT%H%M%SZ")
     snap_dir = STATE / ("pre-import-%s" % stamp)
     if keep_snapshot:
@@ -6338,6 +6511,9 @@ def _f22_cli_main(argv):
             with open(src, "r", encoding="utf-8") as f:
                 v = f22_verify(f.read(), pw)
             s = _f22_summary(v["manifest"])
+            print("manifest " + ("AUTHENTICATED (v2 MAC verified)" if v.get("manifest_authenticated")
+                                 else "UNAUTHENTICATED (legacy v1: structure enforced, provenance NOT; "
+                                      "re-export after restore)"))
             print("VALID container: created " + str(s["created"]) + " from v" +
                   str(s["src_version"]) + ", uploads=" + str(s["uploads"]) +
                   ", vault re-sealable=" + str(s["vault_resealed"]))
@@ -6361,7 +6537,7 @@ def _f22_cli_main(argv):
                 if conf.strip() != "REPLACE":
                     print("aborted, nothing touched")
                     return 2
-            r = f22_apply(v)
+            r = f22_apply(v, allow_legacy=("--allow-legacy-v1" in argv))
             print("restored: users=" + str(r["users"]) + " conversations=" +
                   str(r["conversations"]) + " vault_resealed=" +
                   str(r["vault_resealed"]) + " snapshot=" + str(r["snapshot"]))
@@ -6387,7 +6563,7 @@ def _f22_cli_main(argv):
                 if conf.strip() != "REPLACE":
                     print("aborted, nothing touched")
                     return 2
-            r = f22_apply(v)
+            r = f22_apply(v, allow_legacy=("--allow-legacy-v1" in argv))
             print("restored: users=" + str(r["users"]) + " conversations=" +
                   str(r["conversations"]) + " vault_resealed=" +
                   str(r["vault_resealed"]) + " snapshot=" + str(r["snapshot"]))
@@ -8991,6 +9167,100 @@ def ctx_budget(username):
     return v if v >= 1 else CONTEXT_BUDGET
 
 
+# ─── P1-J (H09, round-8 audit response 2026-09-25): resolve ONCE, dial ───
+# the IP you vetted. Every SSRF gate in this file answers "may this URL be
+# dialed" from its own getaddrinfo; urllib then resolved AGAIN when the
+# connection was made - a TTL-0 attacker record can answer PUBLIC at the
+# check and 127.0.0.1 at the connect (the P1-A docstring itself called this
+# documented imperfection). These handlers close the window where it is
+# actually exploited: inside the connection. One resolution, every answer
+# vetted, dial a vetted IP, while SNI, Host and certificate verification
+# STAY on the original hostname (the discipline _web_request already keeps
+# for web_fetch). Policies:
+#   "public" - every answer must be is_global (mirrors _custom_base_blocked
+#              and _f17_guard_base; internal hostnames refused)
+#   "lan_ok" - RFC1918 allowed, internal-RESERVED still refused (the
+#              updater's owner LAN dev mode; _f20_guard keeps its posture)
+#   "any"    - owner's own custom base: the local-Ollama door stays open
+#              (K80 design), the win is the single vetted resolution; the
+#              metadata-block ranges are refused under EVERY policy
+# Fail closed everywhere: no answers, garbage or policy-missing answers
+# raise before a socket opens. No proxy tunnels on these doors.
+import http.client as _p1j_hc
+import ipaddress as _p1j_ip
+import socket as _p1j_sock
+def _p1j_vet(host, port, policy):
+    h = (host or "").strip("[]").lower()
+    if not h:
+        raise urllib.error.URLError("pinned connect: empty host")
+    if policy != "any" and (h == "localhost" or h.endswith(
+            (".local", ".internal", ".localhost", ".home.arpa"))):
+        raise urllib.error.URLError("pinned connect: internal hostname refused")
+    try:
+        ans = sorted({i[4][0] for i in _p1j_sock.getaddrinfo(h, port)})
+    except Exception:
+        raise urllib.error.URLError("pinned connect: " + h + " does not resolve (fail closed)")
+    if not ans:
+        raise urllib.error.URLError("pinned connect: " + h + " resolves to nothing")
+    for a in ans:
+        try:
+            ip = _p1j_ip.ip_address(a)
+        except ValueError:
+            raise urllib.error.URLError("pinned connect: unparsable DNS answer")
+        if ip.is_link_local or ip.is_multicast or ip.is_unspecified or ip.is_reserved:
+            raise urllib.error.URLError("pinned connect: internal-reserved address")
+        if policy == "public" and not ip.is_global:
+            raise urllib.error.URLError("pinned connect: non-public DNS answer")
+    return ans[0]
+_P1J_CONN_CACHE = {}
+def _p1j_conn_class(base_cls, policy):
+    key = (base_cls, policy)
+    cls = _P1J_CONN_CACHE.get(key)
+    if cls is not None:
+        return cls
+    is_https = issubclass(base_cls, _p1j_hc.HTTPSConnection)
+    class _P1JPinned(base_cls):
+        def connect(self):
+            if getattr(self, "_tunnel_host", None):
+                base_cls.connect(self)  # proxied tunnel (none configured); defer
+                return
+            port = self.port if self.port is not None else (443 if is_https else 80)
+            ip = _p1j_vet(self.host, port, policy)
+            sock = _p1j_sock.create_connection((ip, port), self.timeout,
+                                               self.source_address)
+            if is_https:
+                # cert + SNI stay on the ORIGINAL hostname: pinning the IP
+                # must NEVER mean pinning around the certificate
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+            else:
+                self.sock = sock
+    _P1J_CONN_CACHE[key] = _P1JPinned
+    return _P1JPinned
+class _P1J_HTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, policy="public"):
+        self._p1j_policy = policy
+        urllib.request.HTTPHandler.__init__(self)
+    def http_open(self, req):
+        return self.do_open(_p1j_conn_class(_p1j_hc.HTTPConnection, self._p1j_policy), req)
+class _P1J_HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, policy="public"):
+        self._p1j_policy = policy
+        urllib.request.HTTPSHandler.__init__(self)
+    def https_open(self, req):
+        return self.do_open(_p1j_conn_class(_p1j_hc.HTTPSConnection, self._p1j_policy),
+                            req, context=self._context)
+def _p1j_build_opener(redirect_guard, policy):
+    # mirrors build_opener's defaults with the plain HTTP/HTTPS handlers
+    # swapped for the pinned pair (dispatch order: first handler with
+    # {scheme}_open wins - a bare build_opener would keep the default
+    # unpinned handlers ahead of ours).
+    op = urllib.request.OpenerDirector()
+    for _h in (urllib.request.ProxyHandler(), urllib.request.UnknownHandler(),
+               redirect_guard, _P1J_HTTPHandler(policy), _P1J_HTTPSHandler(policy),
+               urllib.request.HTTPDefaultErrorHandler(),
+               urllib.request.HTTPErrorProcessor()):
+        op.add_handler(_h)
+    return op
 def _custom_base_blocked(base):
     """P1-A (K80 ruling 2026-09-22): a NON-owner custom model endpoint may
     only live on the public internet. This is the structural kill-shot for
@@ -9106,7 +9376,11 @@ def _provider_urlopen(cfg, req, timeout=300):
     _check = None
     if cfg.get("provider") == "custom" and cfg.get("username") != DAEMON_OWNER:
         _check = _custom_base_blocked
-    _opener = urllib.request.build_opener(_P1cRedirectGuard(_check))
+    # P1-J/H09: pinned connection (owner's intentional local door keeps its
+    # key - policy "any" still vettes internal-RESERVED). The P1-A docstring's
+    # "documented imperfection" line is hereby retired.
+    _pol = "any" if _check is None else "public"
+    _opener = _p1j_build_opener(_P1cRedirectGuard(_check), _pol)
     return _opener.open(req, timeout=timeout)
 # ── P1-G/S + P1-G/R (round-5 audit): credentialed-call redirect fences ──
 # Findings S and R: nine vault-key-carrying calls used bare urlopen; the
@@ -9148,8 +9422,8 @@ def _f17_post_opener():
     and left THIS hop bare; finding R, fenced backwards."""
     global _P1G_F17_OPENER
     if _P1G_F17_OPENER is None:
-        _P1G_F17_OPENER = urllib.request.build_opener(
-            _P1cRedirectGuard(_f17_guard_base))
+        _P1G_F17_OPENER = _p1j_build_opener(
+            _P1cRedirectGuard(_f17_guard_base), "public")  # P1-J/H09
     return _P1G_F17_OPENER
 
 
@@ -12404,7 +12678,7 @@ async function loadTlsCard() {
     if (!r.ok) { if (r.status === 401 || r.status === 403) { const c = document.getElementById('tlsCard'); if (c) c.style.display = 'none'; } else { el.textContent = 'TLS status unavailable (HTTP ' + r.status + ').'; } return; }
     s = await r.json();
   } catch (e) { el.textContent = 'TLS status unavailable.'; return; }
-  const esc = (x) => String(x == null ? '' : x).replace(/&/g, '&').replace(/</g, '<').replace(/"/g, '&quot;');
+  const esc = (x) => String(x == null ? '' : x).replace(/&/g, String.fromCharCode(38) + 'amp;').replace(/</g, String.fromCharCode(60) + 'lt;').replace(/>/g, String.fromCharCode(62) + 'gt;').replace(/"/g, String.fromCharCode(38) + 'quot;');
   const modes = [['proxy', 'Proxy - TLS handled by Caddy/nginx (default)'], ['local', 'Local CA - daemon serves HTTPS itself'], ['external', 'Existing certificate - paths you provide']];
   el.innerHTML =
     '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
@@ -13541,10 +13815,45 @@ self.addEventListener('fetch', (e) => {
   );
 });"""
 
+# H16 (audit 2026-09-24, K80 "no half-backed fixes"): stock
+# ThreadingHTTPServer is thread-per-connection with NO admission control -
+# any client that can reach the port can park as many workers as it likes,
+# each held for the full socket timeout. The semaphore below is the budget
+# the server never had: over budget gets an immediate 503 + close, never a
+# queued thread. Env MARA_MAX_WORKERS (default 64) is the whole knob; the
+# reverse-proxy guidance in /help/tls still applies (limits there help too).
+import threading as _h16_th
+MAX_WORKERS = max(4, int(os.environ.get("MARA_MAX_WORKERS", "64") or 64))
+class _BoundedHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True  # the historical main() posture now lives with the class
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._worker_sem = _h16_th.BoundedSemaphore(MAX_WORKERS)
+    def process_request(self, request, client_address):
+        if not self._worker_sem.acquire(blocking=False):
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                b"Connection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        _h16_th.Thread(target=self._worker, args=(request, client_address),
+                       daemon=True).start()
+    def _worker(self, request, client_address):
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+            self._worker_sem.release()
 class MaraHandler(BaseHTTPRequestHandler):
-    timeout = 900  # P1-B: per-connection socket guard. 15 min is far beyond
-                   # any legit inter-token gap on a chat stream, yet kills
-                   # hung reads and idle keep-alives.
+    timeout = 300  # P1-B/H16: per-connection socket guard. 300s sits exactly
+                   # at the worst legitimate single socket wait (the 300s
+                   # provider read; SSE heartbeats every 20s), so nothing real
+                   # needs more, and a hung socket no longer squanders a
+                   # worker for fifteen minutes. Admission is the semaphore.
     def log_message(self, fmt, *args):
         # P1-A/L7 (honesty-page reconciliation): request lines can carry
         # one-time credentials (?code=, oauth ?state=). Scrub values of
@@ -14166,6 +14475,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             _ap = [{"id": k, "tool": v["tool"], "user": v["user"],
                     "age": int(time.time() - v["ts"]),
+                    "digest": v.get("digest", ""),
                     "preview": v["preview"]}
                    for k, v in sorted(_APPROVALS.items(), key=lambda kv: kv[1].get("ts", 0))
                    if not v.get("approved")]
@@ -14262,13 +14572,18 @@ class MaraHandler(BaseHTTPRequestHandler):
         # reachable by everyone: that is the landing page. /mara/ is a room;
         # the landing is the login page (K80).
         door = self.headers.get("X-Mara-Slug")
-        if not door:
-            return False
         p = _p1i_clean_path(self.path)
         if p in ("/login", "/signup", "/api/login", "/api/signup", "/api/logout"):
             return False
         # P1-I/S21: whose instance is this? LOCAL truth (/etc/mara/instance.conf),
-        # never a request header. Unset (today's CAIRN) = exact legacy behavior.
+        # never a request header.
+        # H18 (audit 2026-09-24): the header-absence early return that used to
+        # sit ABOVE this check was the bypass - a direct (loopback or
+        # proxy-misconfigured) request simply carried no X-Mara-Slug and walked
+        # past the principal fence with any resident's cookie. Local truth now
+        # governs EVERY private route; the header, when present, is only ever
+        # corroboration (a disagreeing header is a lie about which door this
+        # is and bounces to that door's own login, which cannot serve here).
         _trusted = _instance_principal()
         if _trusted:
             if door and door != _trusted:
@@ -14282,6 +14597,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self.send_header("Location", "/" + _trusted + "/login")
                 self.end_headers()
                 return True
+            return False
+        # No local instance truth (single-owner shape - today's CAIRN): the
+        # header, when present, stays the only available check. Absence is the
+        # documented legacy pass for that shape ONLY, and only while no
+        # instance.conf exists. Put an instance.conf down and absence is
+        # enforced like everything else.
+        if not door:
             return False
         u = self._auth_user()
         if not (u and u["slug"] == door):
@@ -15816,22 +16138,10 @@ class MaraHandler(BaseHTTPRequestHandler):
         # P1-I/S05: `rec` was BORN registered at claim time above; a dead
         # primary client no longer matters - /api/stream/{conv_id} re-attaches.
         def send_event(event_type, data):
-            if event_type == "message" and data.get("content"):
-                rec["content"].append(data["content"])
-            elif event_type == "reasoning" and data.get("content"):
-                rec["reasoning"].append(data["content"])
-            elif event_type == "tool_call":
-                rec["tools"].append({"name": data.get("name", ""), "arguments": data.get("arguments", ""), "result": ""})
-            elif event_type == "tool_result":
-                for t in reversed(rec["tools"]):
-                    if not t["result"] and (not data.get("name") or t["name"] == data["name"]):
-                        t["result"] = data.get("result", "")
-                        break
-            # P1-I/S05: fan-out queueing is fast and lock-scoped; socket
-            # writes happen OUTSIDE _SSE_LOCK - a stalled primary client used
-            # to hold the global stream lock hostage and freeze every other
-            # viewport. Slow consumers are detached by the dispatcher, never
-            # obeyed by it.
+            # H12: the recorder appends moved INSIDE _p1i_dispatch's critical
+            # section - record and fan-out are now one atomic act. Socket
+            # writes stay OUTSIDE the lock (P1-I/S05 invariant: a stalled
+            # client must never hold the global stream lock hostage).
             _p1i_dispatch(rec, (event_type, data))
             try:
                 self.wfile.write(f"event: {event_type}\ndata: {json.dumps(data)}\n\n".encode())
@@ -15960,10 +16270,32 @@ class MaraHandler(BaseHTTPRequestHandler):
             # one gets added without the gate.
             self._json(404, {"error": "not found"})
             return
-        rec = _STREAMS.get(conv_id)
-        if rec is None:
-            self._json(200, {"active": False})
-            return
+        # H12 (round-8 audit, 2026-09-25): lookup, capacity check, listener
+        # registration and the replay snapshot are ONE critical section - the
+        # same lock _p1i_dispatch holds while it records and fans out. The
+        # old shape replayed, registered, then replayed AGAIN (whole prefix
+        # twice on the wire), answered "too many viewers" with a _json AFTER
+        # SSE headers (a malformed frame, not a refusal), and drained with
+        # get_nowait() (queue.Empty threw on the first quiet millisecond of
+        # an alive generation). Register-then-snapshot under the dispatcher's
+        # own lock means every event is in the snapshot OR in the queue:
+        # never both, never neither. No seq bookkeeping is needed anymore.
+        with _SSE_LOCK:
+            rec = _STREAMS.get(conv_id)
+            if rec is None:
+                self._json(200, {"active": False})
+                return
+            if len(rec["listeners"]) >= 4:
+                # refusal BEFORE any SSE byte (S05's cap, honest delivery)
+                self._json(503, {"error": "too many viewers on this conversation"})
+                return
+            q = Queue(maxsize=256)
+            entry = {"q": q, "dead": False}
+            rec["listeners"].append(entry)
+            snap = {"content": "".join(rec["content"]),
+                    "reasoning": "".join(rec["reasoning"]),
+                    "tools": [dict(t) for t in rec["tools"]],
+                    "full": rec["full"]}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
@@ -15972,60 +16304,41 @@ class MaraHandler(BaseHTTPRequestHandler):
         def emit(event_type, data):
             self.wfile.write(f"event: {event_type}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
-
-        # Replay accumulated partial state, then the tool chips so far
-        if rec["content"]:
-            emit("message", {"content": "".join(rec["content"])})
-        if rec["reasoning"]:
-            emit("reasoning", {"content": "".join(rec["reasoning"])})
-        for t in rec["tools"]:
-            emit("tool_call", {"name": t["name"], "arguments": t["arguments"]})
-            if t["result"]:
-                emit("tool_result", {"name": t["name"], "result": t["result"]})
-
-        # Tail live events until the generation finishes
-        # P1-I/S05: register BEFORE replay, then drain everything that
-        # arrived during the replay window (skip-to-length - replay already
-        # emitted the joined prefix, so queue items up to that mark are
-        # duplicates). A late joiner can now always reach the sentinel; a
-        # slow consumer is detached by the dispatcher instead of freezing
-        # the generation or growing an unbounded queue.
-        q, lerr = _p1i_listener_add(rec)
-        if q is None:
-            self._json(503, {"error": lerr})
-            return
         try:
-            if rec["content"]:
-                emit("message", {"content": "".join(rec["content"])})
-            if rec["reasoning"]:
-                emit("reasoning", {"content": "".join(rec["reasoning"])})
-            for t in rec["tools"]:
+            if snap["content"]:
+                emit("message", {"content": snap["content"]})
+            if snap["reasoning"]:
+                emit("reasoning", {"content": snap["reasoning"]})
+            for t in snap["tools"]:
                 emit("tool_call", {"name": t["name"], "arguments": t["arguments"]})
                 if t["result"]:
                     emit("tool_result", {"name": t["name"], "result": t["result"]})
-            seen = 0
-            while True:
-                evt = q.get_nowait()
-                if evt is None:
-                    return          # generation ended during replay; recorder is gone
-                if evt[0] == "message" and evt[1].get("content"):
-                    seen += len(evt[1]["content"])
-                elif evt[0] == "reasoning" and evt[1].get("content"):
-                    seen += len(evt[1]["content"])
-                elif seen > 0:
-                    break           # first non-delta event: start tailing here
+            if snap["full"]:
+                # The generation ended around our arrival; _close_stream_rec
+                # has marked the recorder and is putting (or has put) the
+                # sentinel. Give it two heartbeats, then leave cleanly.
+                try:
+                    q.get(timeout=2)
+                except Exception:
+                    pass
+                return
             while True:
                 try:
                     evt = q.get(timeout=20)
                 except Exception:
+                    if entry["dead"]:
+                        break   # dispatcher detached this viewport; the
+                                # frontend re-attaches - do NOT tail a queue
+                                # that can no longer receive the sentinel
                     emit("status", {"phase": "working"})
                     continue
                 if evt is None:
-                    break
+                    break       # generation finished; sentinel from close
                 emit(evt[0], evt[1])
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass  # viewport vanished; generation continues - that IS the point
         finally:
             _p1i_listener_drop(rec, q)
-
     def _handle_stop(self):
         """P3.6c kill switch: set the cancel event for an in-flight chat."""
         u = self._need_user()
@@ -16839,7 +17152,10 @@ class _F20NoRedirect(_f20_url.HTTPRedirectHandler):
         raise _f20_uerr.HTTPError(newurl, code, "redirects are refused", headers, fp)
 
 
-_F20_OPENER = _f20_url.build_opener(_F20NoRedirect())
+_F20_OPENER = _p1j_build_opener(_F20NoRedirect(), "lan_ok")  # P1-J/H09
+                                   # lan_ok = the floor _f20_guard already
+                                   # enforces (reserved refused; posture is
+                                   # the guard's job, the dial is ours)
 
 
 def _f20_get(url, cap, timeout=20):
@@ -17883,6 +18199,54 @@ def _tls_status():
             "cert_valid": cert_valid, "cert_error": cert_error,
             "cert_path": cpath, "key_path_present": bool(kpath),
             "restart_required": bool(restart_required), "env_lock": env_lock}
+def _host_is_loopback(h):
+    # H08: the maintenance-door test. "localhost", empty, 127/8 and ::1 pass;
+    # 0.0.0.0 explicitly does NOT (bind-all is reachable from the wire).
+    h = (h or "").strip().strip("[]")
+    if h in ("", "localhost"):
+        return True
+    try:
+        import ipaddress as _h8ip
+        return _h8ip.ip_address(h).is_loopback
+    except ValueError:
+        return False
+def _tls_wire(server):
+    """H08: TLS wiring with fail-closed semantics. Returns True when the
+    listener is wrapped. Raises RuntimeError BEFORE the socket serves when a
+    TLS mode cannot deliver TLS on a non-loopback bind - the address that was
+    HTTPS yesterday must never be HTTP today."""
+    global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
+    _cert, _key = _tls_active_pair()
+    _TLS_RUNTIME = _tls_mode()
+    if _TLS_RUNTIME == "proxy":
+        return False
+    if _cert:
+        try:
+            server.socket = _tls_ctx_from(_cert, _key).wrap_socket(server.socket, server_side=True)
+            TLS_SERVED = True
+            _TLS_SERVED_CERT = _cert
+            log.info("TLS: mode=%s serving HTTPS on %s:%d (cert %s)", _TLS_RUNTIME, HOST, PORT, _cert)
+            return True
+        except Exception as _h8e:
+            if not _host_is_loopback(HOST):
+                raise RuntimeError(
+                    "TLS mode=%s but cert %s could not be loaded (%s: %s) - "
+                    "REFUSING to serve plaintext on non-loopback %s:%d. Fix the "
+                    "cert, switch TLS mode to proxy, or boot once with "
+                    "MARA_HOST=127.0.0.1 as the maintenance door."
+                    % (_TLS_RUNTIME, _cert, type(_h8e).__name__, _h8e, HOST, PORT))
+            log.error("TLS: mode=%s but %s could not be loaded (%s: %s) - PLAIN on LOOPBACK ONLY (maintenance door); fix the cert or switch mode",
+                      _TLS_RUNTIME, _cert, type(_h8e).__name__, _h8e)
+            return False
+    if not _host_is_loopback(HOST):
+        raise RuntimeError(
+            "TLS mode=%s but no usable cert+key pair exists - REFUSING to serve "
+            "plaintext on non-loopback %s:%d. Generate the local CA, save an "
+            "existing pair, switch TLS mode to proxy, or boot once with "
+            "MARA_HOST=127.0.0.1 as the maintenance door."
+            % (_TLS_RUNTIME, HOST, PORT))
+    log.error("TLS: mode=%s but no usable cert+key pair exists - PLAIN on LOOPBACK ONLY (maintenance door); generate the local CA or save an existing pair", _TLS_RUNTIME)
+    return False
 def main():
     global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
     _f22_cli_flags = ("--export-backup", "--verify-backup", "--import-backup", "--import-staged")
@@ -17907,23 +18271,14 @@ def main():
         log.info("Identity reloaded via SIGHUP")
     signal.signal(signal.SIGHUP, _sighup)
 
-    server = ThreadingHTTPServer((HOST, PORT), MaraHandler)
-    server.daemon_threads = True
-    # F29 R4: TLS mode wiring. Never fatal: a missing or unloadable cert starts
-    # the daemon PLAIN with a loud log line (recoverable-plain beats bricked).
-    _r4_cert, _r4_key = _tls_active_pair()
-    _TLS_RUNTIME = _tls_mode()
-    if _TLS_RUNTIME != "proxy":
-        if _r4_cert:
-            try:
-                server.socket = _tls_ctx_from(_r4_cert, _r4_key).wrap_socket(server.socket, server_side=True)
-                TLS_SERVED = True
-                _TLS_SERVED_CERT = _r4_cert
-                log.info("TLS: mode=%s serving HTTPS on %s:%d (cert %s)", _TLS_RUNTIME, HOST, PORT, _r4_cert)
-            except Exception as _r4_e:
-                log.error("TLS: mode=%s but %s could not be loaded (%s: %s) - starting PLAIN HTTP so you can still reach Settings; fix the cert or switch mode", _TLS_RUNTIME, _r4_cert, type(_r4_e).__name__, _r4_e)
-        else:
-            log.error("TLS: mode=%s but no usable cert+key pair exists - starting PLAIN HTTP so you can still reach Settings; generate the local CA or save an existing pair", _TLS_RUNTIME)
+    server = _BoundedHTTPServer((HOST, PORT), MaraHandler)
+    # H08 (audit 2026-09-24, K80 "no half-backed fixes") supersedes the F29 R4
+    # "never fatal" stance: recoverable-plain was only ever recoverable by
+    # someone reaching the box the way they MEANT to - over TLS. A non-loopback
+    # bind with a broken or missing cert now refuses to serve at all instead of
+    # silently downgrading a formerly-HTTPS address to plaintext. Loopback
+    # keeps the maintenance-door degrade. Wiring lives in _tls_wire().
+    _tls_wire(server)
     log.info("mara-home daemon v%s // %s // %s (sha %s) listening on %s:%d (pid %d)",
              VERSION, BUILD_SERIES, BUILD_NAME, DAEMON_BUILD_SHA[:12], HOST, PORT, os.getpid())
     _logs_file_gate()
