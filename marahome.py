@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6u2"
+VERSION = "0.6v"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -754,6 +754,12 @@ def init_db():
         if "model_override" not in ccols:
             if _add_col(db, "conversations", "model_override", "TEXT"):
                 log.info("DB migration: added conversations.model_override (F21)")
+        # C03 (0.6v): per-visit guest identity stamp for share conversations.
+        # NULL = legacy (pre-C03) or non-guest thread. Consent model lives in
+        # Handler._guest_can_conv; here we only grow the column. (K80 2026-09-25)
+        if "guest_id" not in ccols:
+            if _add_col(db, "conversations", "guest_id", "TEXT"):
+                log.info("DB migration: added conversations.guest_id (C03)")
         scols = {r[1] for r in db.execute("PRAGMA table_info(settings)")}
         if "username" not in scols:
             db.execute("CREATE TABLE IF NOT EXISTS settings_new (username TEXT NOT NULL, key TEXT NOT NULL, value TEXT, PRIMARY KEY (username, key))")
@@ -1666,7 +1672,9 @@ def _share_login(h):
         h._json(403, {"error": "this share is closed"})
         return
     log_event(sh["principal"], "share.login")
-    tok = session_create(sh["principal"], u["slug"], u["id"])
+    # C03 (0.6v): per-visit guest identity, minted server-side and riding the
+    # session row. Guests never choose it, never see it, cannot forge it.
+    tok = session_create(sh["principal"], u["slug"], u["id"], guest_id=os.urandom(8).hex())
     h._json(200, {"ok": True}, cookie=_session_cookie(tok, h._cookie_secure()))
 def _share_route_get(h, path):
     sid = path[len("/share"):].strip("/").split("/")[0]
@@ -2173,6 +2181,11 @@ def init_registry():
                 _add_col(db, "sessions", "last_seen", "REAL")
                 db.execute("DELETE FROM sessions")
                 log.info("registry migration: sessions hashed + expiring (ALL sessions cleared - one forced re-login)")
+        # C03 (0.6v): guest identity rides the session row. Deliberately NO
+        # session wipe: share guests keep their sessions and self-heal their
+        # stamp on first fenced request (legacy row -> mint once, ride it).
+        if _add_col(db, "sessions", "guest_id", "TEXT"):
+            log.info("registry migration: added sessions.guest_id (C03)")
     log.info("user registry ready: %s", REGISTRY_PATH)
 
 def _hash_pw(pw, salt_hex):
@@ -2222,7 +2235,7 @@ def registry_set_role(uid, role):
     with _reg_db() as db:
         db.execute("UPDATE users SET role=? WHERE id=?", (role, uid))
 
-def session_create(username, slug, uid):
+def session_create(username, slug, uid, guest_id=None):
     # P3.3 S3e: self-describing session token - <slug>-<account-id>-<256-bit random>
     # (K80 08:35+08:40). Slug = whose agent, account id = which human (invisible,
     # rotated on logout-all), random = the actual key. Older shapes still parse.
@@ -2231,8 +2244,8 @@ def session_create(username, slug, uid):
     # P1-B: DB sees sha256(token) only. Absolute expiry 365d; idle 45d is
     # enforced (and touched) in session_user.
     with _reg_db() as db:
-        db.execute("INSERT INTO sessions (token, username, created_at, expires_at, last_seen) VALUES (?,?,?,?,?)",
-                   (_tok_hash(tok), username, now, now + SESSION_MAX_AGE, now))
+        db.execute("INSERT INTO sessions (token, username, created_at, expires_at, last_seen, guest_id) VALUES (?,?,?,?,?,?)",
+                   (_tok_hash(tok), username, now, now + SESSION_MAX_AGE, now, guest_id))
     return tok
 
 def session_user(token):
@@ -4479,7 +4492,7 @@ def _instance_principal():
 # critical section at the front door: claim-or-mint under BEGIN IMMEDIATE,
 # and the in-flight stream registered inside the very same decision.
 _CLAIM_LOCK = Lock()
-def _p1i_claim_conv(cid_in, uname):
+def _p1i_claim_conv(cid_in, uname, guest_id=None, enforce_guest=False):
     """Returns (verdict, cid). verdict: ok | denied | bad.
     A missing conversation is CREATED here, atomically, owned by uname - so a
     guessed or colliding id can never be born into someone else's lap."""
@@ -4493,14 +4506,20 @@ def _p1i_claim_conv(cid_in, uname):
         try:
             with sqlite3.connect(str(DB_PATH), timeout=10) as db:
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT user_id FROM conversations WHERE id=?",
+                row = db.execute("SELECT user_id, guest_id FROM conversations WHERE id=?",
                                  (cid_in,)).fetchone()
                 if row is not None:
                     db.execute("COMMIT")
-                    return (("ok", cid_in) if row[0] == uname else ("denied", ""))
+                    if row[0] != uname:
+                        return ("denied", "")
+                    # C03 (0.6v): a guest may not write into a thread minted
+                    # for another visit while the history box is off.
+                    if enforce_guest and (guest_id is None or row[1] != guest_id):
+                        return ("denied", "")
+                    return ("ok", cid_in)
                 ts = _p1i_time.time()
-                db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
-                           (cid_in, "(upload)", ts, ts, uname))
+                db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id, guest_id) VALUES (?,?,?,?,?,?)",
+                           (cid_in, "(upload)", ts, ts, uname, guest_id))
                 db.commit()
                 return ("ok", cid_in)
         except sqlite3.Error:
@@ -8935,7 +8954,7 @@ def _tool_memory(args: dict, username=None) -> str:
 RECALL_DEFAULT_LIMIT = 8
 RECALL_MAX_LIMIT = 20
 
-def _tool_recall(args: dict, username=None) -> str:
+def _tool_recall(args: dict, username=None, conv_id=None) -> str:
     if not username:
         return "Error: no user context for recall."
     q = (args.get("query") or "").strip()
@@ -8945,6 +8964,18 @@ def _tool_recall(args: dict, username=None) -> str:
         limit = _p1i_bint(args.get("limit"), 1, RECALL_MAX_LIMIT, RECALL_DEFAULT_LIMIT)
     except (TypeError, ValueError):
         limit = RECALL_DEFAULT_LIMIT
+    _gf03 = ""
+    _ga03 = ()
+    if _is_share_principal(username) and not _share_history_allowed(username):
+        # C03 (0.6v): history off => recall searches ONLY this visit's
+        # threads. The identity is inherited from the executing conversation's
+        # own stamp (a guest can only run inside its own thread anyway); no
+        # stamp to inherit (legacy conv edge) => match nothing, fail closed.
+        with sqlite3.connect(DB_PATH) as db:
+            crow = db.execute("SELECT guest_id FROM conversations WHERE id=?",
+                              (conv_id or "",)).fetchone()
+        _gf03 = " AND c.guest_id = ? "
+        _ga03 = (crow[0] if crow and crow[0] is not None else "__sealed__",)
     with sqlite3.connect(DB_PATH) as db:
         try:
             rows = db.execute(
@@ -8953,9 +8984,9 @@ def _tool_recall(args: dict, username=None) -> str:
                 "FROM messages_fts "
                 "JOIN messages m ON m.rowid = messages_fts.rowid "
                 "JOIN conversations c ON c.id = messages_fts.conv_id "
-                "WHERE messages_fts MATCH ? AND c.user_id = ? "
+                "WHERE messages_fts MATCH ? AND c.user_id = ?" + _gf03 +
                 "ORDER BY rank LIMIT ?",
-                (q, username, limit)).fetchall()
+                (q, username) + _ga03 + (limit,)).fetchall()
         except sqlite3.OperationalError as e:
             if "no such table" in str(e):
                 return "Error: recall index not available on this instance."
@@ -9009,7 +9040,7 @@ def execute_tool(name: str, args: dict, username=None, conv_id=None, files_sink=
         elif name == "memory":
             return _tool_memory(args, username)
         elif name == "recall":
-            return _tool_recall(args, username)
+            return _tool_recall(args, username, conv_id=conv_id)
         elif name in ("nextcloud_list", "nextcloud_read"):
             return execute_connector_tool(name, args, username)
         elif name in ("google_connect", "gmail_search", "gmail_read", "calendar_today", "drive_list"):
@@ -14146,16 +14177,20 @@ class MaraHandler(BaseHTTPRequestHandler):
             with sqlite3.connect(DB_PATH) as db:
                 db.row_factory = sqlite3.Row
                 # F21: model_override rides along so the composer label renders.
-                rows = db.execute("SELECT id, title, created_at, updated_at, model_override FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 100", (u["username"],)).fetchall()
-                # S06 (0.6s): the history box. A share principal with
-                # allow_history=0 (the default) sees ONLY its most recent
-                # conversation - older threads stay in the DB (retained for the
-                # 0.6s merge-back review canon), just not listed. Ordinary
-                # principals are untouched, byte-for-byte.
-                # SHAPE SCAR: this MUST be a single-line conditional expression.
-                # An if-block at 12 spaces swallowed the 16-space response line
-                # that follows it in the source, so ungated requests hung.
-                rows = rows[:1] if (_is_share_principal(u["username"]) and not _share_history_allowed(u["username"])) else rows
+                rows = db.execute("SELECT id, title, created_at, updated_at, model_override, guest_id FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 100", (u["username"],)).fetchall()
+                # S06 (0.6s): the history box. C03 (0.6v) replaced the old
+                # "most recent one" slice with REAL per-guest isolation:
+                # allow_history=0 (default) => a guest lists ONLY threads
+                # minted during its own visit; legacy NULL-stamp threads stay
+                # sealed until the sharer opens the group room. history=1 =>
+                # full list, group-room consent (K80 ruling 2026-09-25).
+                # Threads stay in the DB either way (merge-back review canon).
+                # Fail closed: a share session with no mintable guest id lists
+                # nothing. Ordinary principals are untouched, byte-for-byte
+                # (guest_id now rides the row dicts; clients read named fields).
+                if _is_share_principal(u["username"]) and not _share_history_allowed(u["username"]):
+                    _g03 = self._sess_guest_id()
+                    rows = [r for r in rows if r["guest_id"] == _g03] if _g03 is not None else []
 
                 self._json(200, [dict(r) for r in rows])
         elif path.startswith("/api/stream/"):
@@ -14553,11 +14588,48 @@ class MaraHandler(BaseHTTPRequestHandler):
             return None
         return u
 
+    def _sess_guest_id(self):
+        # C03 (0.6v): THIS request's guest identity, read off its own session
+        # row. Legacy share sessions (pre-C03, guest_id NULL) self-heal: mint
+        # once, ride the row from then on. Cached per request. The cookie
+        # regex is the exact anchored shape from _auth_user (P1-C/F10).
+        if hasattr(self, "_c03_gid"):
+            return self._c03_gid
+        gid = None
+        m = re.search(r"(?:^|;\s*)msession=([a-z0-9-]+)", self.headers.get("Cookie", ""))
+        if m:
+            htok = _tok_hash(m.group(1))
+            with _reg_db() as db:
+                row = db.execute("SELECT guest_id FROM sessions WHERE token=?", (htok,)).fetchone()
+            if row is not None:
+                gid = row[0]
+                if gid is None:
+                    gid = os.urandom(8).hex()
+                    with _reg_db() as db:
+                        db.execute("UPDATE sessions SET guest_id=? WHERE token=?", (gid, htok))
+        self._c03_gid = gid
+        return gid
+    def _guest_can_conv(self, username, conv_guest):
+        # C03 (0.6v) consent model (K80 ruling 2026-09-25): allow_history ON =
+        # GROUP ROOM, every guest of the share sees every thread - that is
+        # what the box means. OFF (default) = only threads minted during THIS
+        # visit. Legacy threads (guest_id NULL, born pre-C03) belong to no
+        # visit: they surface ONLY in the group room, never guessed at.
+        # Fail closed: no guest id, no threads. Ordinary principals: True.
+        if not _is_share_principal(username):
+            return True
+        if _share_history_allowed(username):
+            return True
+        gid = self._sess_guest_id()
+        return gid is not None and conv_guest == gid
     def _conv_owner(self, conv_id, username):
         # P3.3 S2: True only if the conversation exists and belongs to username.
+        # C03 (0.6v): inside a share principal, per-guest isolation applies too.
         with sqlite3.connect(DB_PATH) as db:
-            row = db.execute("SELECT user_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
-        return bool(row) and row[0] == username
+            row = db.execute("SELECT user_id, guest_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
+        if not row or row[0] != username:
+            return False
+        return self._guest_can_conv(username, row[1])
 
     def _redirect_login(self):
         self.send_response(302)
@@ -15972,9 +16044,10 @@ class MaraHandler(BaseHTTPRequestHandler):
         with sqlite3.connect(DB_PATH) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
-                "SELECT id, title, user_id FROM conversations WHERE id=?",
+                "SELECT id, title, user_id, guest_id FROM conversations WHERE id=?",
                 (cid,)).fetchone()
-            if not row or row["user_id"] != u["username"]:
+            # C03 (0.6v): guests delete only their own visit's threads.
+            if not row or row["user_id"] != u["username"] or not self._guest_can_conv(u["username"], row["guest_id"]):
                 self._json(404, {"error": "not found"})
                 return
             if cid in _STREAMS:
@@ -16052,17 +16125,38 @@ class MaraHandler(BaseHTTPRequestHandler):
         if not message and not att_ids:
             self._json(400, {"error": "message or attachments required"})
             return
-        verdict, conv_id = _p1i_claim_conv(cid_in, uname)
+        # C03 (0.6v): stamp every conversation with the guest that minted it;
+        # enforce the stamp while the share's history box is off. Group-room
+        # shares (history on) stamp for the record but never enforce - guests
+        # join each other's threads BY CONSENT (K80 ruling 2026-09-25).
+        _g03 = None
+        _g03_enf = False
+        if _is_share_principal(uname):
+            _g03 = self._sess_guest_id()
+            _g03_enf = not _share_history_allowed(uname)
+        verdict, conv_id = _p1i_claim_conv(cid_in, uname, guest_id=_g03, enforce_guest=_g03_enf)
         if verdict == "mint":
             conv_id = str(uuid.uuid4())
-            verdict, conv_id = _p1i_claim_conv(conv_id, uname)
+            verdict, conv_id = _p1i_claim_conv(conv_id, uname, guest_id=_g03, enforce_guest=_g03_enf)
         if verdict == "bad":
             self._json(400, {"error": "invalid conversation_id"})
             return
         if verdict == "denied":
             # P3.3 S2 posture kept: foreign conversations are invisible.
-            self._json(404, {"error": "not found"})
-            return
+            # C03 (0.6v): a guest whose session rotated (disable->enable,
+            # expiry, logout-all) carries a stale localStorage conversation
+            # that now belongs to a sealed earlier visit. The kind answer is
+            # a brand-new thread, not a dead page - the old thread stays
+            # exactly as sealed as it is. Ordinary users keep the 404.
+            if _g03_enf and _g03 is not None:
+                verdict, conv_id = _p1i_claim_conv(str(uuid.uuid4()), uname,
+                                                   guest_id=_g03, enforce_guest=True)
+                if verdict != "ok":
+                    self._json(404, {"error": "not found"})
+                    return
+            else:
+                self._json(404, {"error": "not found"})
+                return
         # P1-I/S05: admission + registration are one lock-step decision; the
         # recorder is born in _STREAMS here or the caller gets its 409 now.
         rec = _p1i_reserve_stream(conv_id, uname)
@@ -16787,8 +16881,10 @@ class MaraHandler(BaseHTTPRequestHandler):
         conv_id = base[len("/api/conversations/"):-len("/export")]
         with sqlite3.connect(DB_PATH) as db:
             db.row_factory = sqlite3.Row
-            c = db.execute("SELECT id, title, created_at, updated_at, user_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
-            if not c or c["user_id"] != username:
+            c = db.execute("SELECT id, title, created_at, updated_at, user_id, guest_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
+            # C03 (0.6v): defense-in-depth - role=guest cannot reach export
+            # today (_share_path_allowed), but this fence will not rely on that.
+            if not c or c["user_id"] != username or not self._guest_can_conv(username, c["guest_id"]):
                 self._json(404, {"error": "conversation not found"}); return
             rows = db.execute("SELECT role, content, ts, attachments FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND content IS NOT NULL AND content != '' ORDER BY ts", (conv_id,)).fetchall()
         if fmt == "json":
