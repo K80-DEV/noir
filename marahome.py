@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6t"
+VERSION = "0.6u"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -862,22 +862,29 @@ doorAg.addEventListener("input", function () {
 });
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const f = {};
-  new FormData(form).forEach((v, k) => { f[k] = v; });
-  show("working", "ok");
-  const r = await fetch(MODE === "signup" ? "api/signup" : "api/login", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify(f)
-  });
-  const d = await r.json();
-  if (r.ok) {
-    if (MODE === "signup") { show(d.message || "ok", "ok"); form.reset(); }
-    else { location.href = d.slug ? ("/" + d.slug + "/") : "."; }
-  } else {
-    show(d.error || "something went wrong", "err");
+  try {
+    const f = {};
+    new FormData(form).forEach((v, k) => { f[k] = v; });
+    show("working", "ok");
+    const r = await fetch(MODE === "signup" ? "api/signup" : "api/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(f)
+    });
+    const d = await r.json();
+    if (r.ok) {
+      if (MODE === "signup") { show(d.message || "ok", "ok"); form.reset(); }
+      else { location.href = d.slug ? ("/" + d.slug + "/") : "."; }
+    } else {
+      show(d.error || "something went wrong", "err");
+    }
+  } catch (err) {
+    // L31: addEventListener returns undefined - the old trailing .catch()
+    // dangled on that void value and threw a TypeError at page load, so the
+    // network-failure notice could never appear. Failures now surface here.
+    show("request failed - check connection", "err");
   }
-}).catch(function () { show("request failed - check connection", "err"); });
+});
 </script>
 <div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
 padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
@@ -1143,6 +1150,24 @@ def _share_grants(sh):
             "tools": names,
             "allow_memory": int(sh.get("allow_memory") or 0),
             "allow_history": int(sh.get("allow_history") or 0)}
+# C04 (K80 law 2026-09-25, audit round 8): the SHARE-SAFE TOOL FLOOR. A share
+# clone can only ever carry chat-adjacent tools - the user-tier universe
+# (observed: web_search, web_fetch, memory, recall). Host-global capability
+# (execute_shell, ssh_run, read/write/edit_file, grep/glob, send_file,
+# run_with_secret, every credential connector) is refused BY ABSENCE from the
+# floor, no matter who owns the share - not even the owner may mint a clone
+# with shell hands. Lazy helper (not a module constant) because
+# _sharer_tool_ceiling sits above the TIER_TOOLS definition site in this
+# file; name resolution happens at call time.
+def _share_safe_set():
+    try:
+        fs = frozenset(TIER_TOOLS.get("user"))
+    except Exception:
+        fs = frozenset()
+    return fs & frozenset({"web_search", "web_fetch", "memory", "recall"}) \
+        if fs else frozenset({"web_search", "web_fetch", "memory", "recall"})
+
+
 def _sharer_tool_ceiling(owner_username):
     """What the CREATOR can do right now (live). A clone is always share.tools
     intersected with THIS - disabling a tool on yourself shrinks every clone.
@@ -1155,9 +1180,36 @@ def _sharer_tool_ceiling(owner_username):
         u = registry_get_user(owner_username)
         if not allow_tools_for(u):
             return frozenset()
-        return frozenset(effective_tool_names(owner_username))
+        # C04: intersect with the share-safe floor AFTER the live-creator
+        # ceiling. Even an owner-tier creator whose own hands include the
+        # shell can only offer a clone the chat-adjacent set.
+        return frozenset(effective_tool_names(owner_username)) & _share_safe_set()
     except Exception:
         return frozenset()
+def _cancel_runs_for(principals):
+    """C02 immediate halt (K80 hard requirement): fire the cancel event of
+    every in-flight run owned by any principal in the list. Reuses the
+    /api/stop registry - same threading.Event, same agent-loop check.
+    Best-effort per run: the session kill and the request fence have already
+    fired before this is called, so a lookup failure can never leave a NEW
+    run alive - it can only fail to hurry an old one."""
+    principals = [p for p in (principals or []) if p]
+    if not principals:
+        return 0
+    hits = 0
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            q = ",".join("?" * len(principals))
+            rows = db.execute("SELECT id FROM conversations WHERE user_id IN (" + q + ")",
+                              principals).fetchall()
+        for r in rows:
+            ev = _CANCEL_EVENTS.get(r[0])
+            if ev is not None:
+                ev.set()
+                hits += 1
+    except Exception:
+        pass
+    return hits
 def _share_presence_touch(owner_username):
     try:
         with _reg_db() as db:
@@ -1255,24 +1307,34 @@ def _share_mem_list(sh):
     return out
 def _share_mem_read(sh, name):
     """Review pane: read ONE file inside the share namespace, capped. The
-    name is validated here, never trusted from the caller otherwise."""
+    name is validated here, never trusted from the caller otherwise.
+    M21 (audit round 8, 0.6u): returns (text, truncated). Reads CAP+1
+    characters so truncation is DETECTED not guessed - the merge path
+    refuses truncated files instead of shipping a partial 'success'."""
     d = _share_mem_dir(sh["principal"])
     if d is None or not isinstance(name, str) or "/" in name or ".." in name or not name.endswith(".md"):
-        return None
+        return None, False
     p = d / name
     try:
         if not p.exists() or not p.resolve().is_relative_to(d.resolve()):
-            return None
-        return p.read_text(errors="replace")[:SHARE_MEM_PREVIEW_CAP]
+            return None, False
+        with p.open("r", errors="replace") as _fh:
+            raw = _fh.read(SHARE_MEM_PREVIEW_CAP + 1)
+        return raw[:SHARE_MEM_PREVIEW_CAP], len(raw) > SHARE_MEM_PREVIEW_CAP
     except Exception:
-        return None
+        return None, False
 def _share_mem_merge_back(sh, name, decided_by):
     """Per-file human-reviewed merge-back into the OWNER's memory namespace,
     provenance-marked, never overwriting (collision gets a numbered suffix).
     Returns (dest_name, None) or (None, error)."""
-    content = _share_mem_read(sh, name)
+    content, _trunc = _share_mem_read(sh, name)
     if content is None:
-        return None, "file not found in the share's memory (or too large to review)"
+        return None, "file not found in the share's memory"
+    if _trunc:
+        # M21: a truncated preview must never become a "successful" merge.
+        return None, ("refusing to merge: file exceeds the %d-character "
+                      "review cap (truncated copies are never merged)"
+                      % SHARE_MEM_PREVIEW_CAP)
     dst_dir = _user_memory_dir(sh["owner"])
     if dst_dir is None:
         return None, "owner namespace unavailable"
@@ -1305,8 +1367,7 @@ def _share_memories_api_get(h):
     qs = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
     sid = (qs.get("id") or [""])[0]
     sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
-    staff = u["role"] in ("owner", "admin")
-    if sh is None or (sh["owner"] != u["username"] and not staff):
+    if sh is None or sh["owner"] != u["username"]:  # C02 self-only
         h._json(404, {"error": "not found"})
         return
     h._json(200, {"files": _share_mem_list(sh), "label": sh["label"]})
@@ -1327,18 +1388,17 @@ def _share_memories_api_post(h):
         return
     sid = str(body.get("id") or "")
     sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
-    staff = u["role"] in ("owner", "admin")
-    if sh is None or (sh["owner"] != u["username"] and not staff):
+    if sh is None or sh["owner"] != u["username"]:  # C02 self-only
         h._json(404, {"error": "not found"})
         return
     action = body.get("action")
     name = str(body.get("name") or "")
     if action == "read":
-        c = _share_mem_read(sh, name)
+        c, _tr = _share_mem_read(sh, name)
         if c is None:
             h._json(404, {"error": "not found"})
             return
-        h._json(200, {"name": name, "content": c})
+        h._json(200, {"name": name, "content": c, "truncated": _tr})
         return
     if action == "merge":
         dest, err = _share_mem_merge_back(sh, name, u["username"])
@@ -1418,6 +1478,10 @@ def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow
         db.execute("UPDATE shares SET allow_tools=?, tools=?, allow_memory=?, allow_history=?"
                    " WHERE id=?", (at, json.dumps(names), am, ah, sh["id"]))
         db.commit()
+    # H13 (audit round 8): grants change the projected prompt (tool list +
+    # memory section). Cache contract says every projection-affecting write
+    # evicts - same one-line pattern as share create/delete.
+    _SP_CACHE.pop(sh["principal"], None)
     _share_presence_touch(sh["owner"])   # being here IS being present
     return None
 def _share_approvals_api_get(h):
@@ -1425,17 +1489,14 @@ def _share_approvals_api_get(h):
     if not u:
         return
     _share_approvals_expire()
-    staff = u["role"] in ("owner", "admin")
+    # C02 (K80 law 2026-09-25): the approval inbox is SELF-ONLY too - staff
+    # cannot read other peoples shares' requests. The kill switch is the ONLY
+    # staff power over foreign shares.
     with _reg_db() as db:
-        if staff:
-            rows = db.execute("SELECT a.*, s.label AS share_label FROM share_approvals a"
-                              " LEFT JOIN shares s ON s.id = a.share_id"
-                              " ORDER BY a.created_at DESC LIMIT 200").fetchall()
-        else:
-            rows = db.execute("SELECT a.*, s.label AS share_label FROM share_approvals a"
-                              " LEFT JOIN shares s ON s.id = a.share_id"
-                              " WHERE s.owner=? ORDER BY a.created_at DESC LIMIT 200",
-                              (u["username"],)).fetchall()
+        rows = db.execute("SELECT a.*, s.label AS share_label FROM share_approvals a"
+                          " LEFT JOIN shares s ON s.id = a.share_id"
+                          " WHERE s.owner=? ORDER BY a.created_at DESC LIMIT 200",
+                          (u["username"],)).fetchall()
     h._json(200, [dict(r) for r in rows])
 def _share_approvals_api_post(h):
     # NOTE (scar, pre-ship): no nested _reg_db connections here. journal
@@ -1462,13 +1523,12 @@ def _share_approvals_api_post(h):
     except (TypeError, ValueError):
         h._json(400, {"error": "id must be a number"})
         return
-    staff = u["role"] in ("owner", "admin")
     now = time.time()
     _share_approvals_expire()
     with _reg_db() as db:
         row = db.execute("SELECT a.*, s.owner AS owner_, s.id AS sid FROM share_approvals a"
                          " JOIN shares s ON s.id = a.share_id WHERE a.id=?", (aid,)).fetchone()
-    if row is None or (row["owner_"] != u["username"] and not staff):
+    if row is None or row["owner_"] != u["username"]:  # C02 self-only
         h._json(404, {"error": "not found"})
         return
     row = dict(row)
@@ -1636,12 +1696,10 @@ def _shares_api_get(h):
     u = h._need_user()
     if not u:
         return
-    staff = u["role"] in ("owner", "admin")
+    # C02 (K80 law 2026-09-25): the Shares list is SELF-ONLY. The only staff
+    # power over other peoples shares is the kill switch below - not even a read.
     with _reg_db() as db:
-        if staff:
-            rows = db.execute("SELECT * FROM shares ORDER BY created_at DESC").fetchall()
-        else:
-            rows = db.execute("SELECT * FROM shares WHERE owner=? ORDER BY created_at DESC", (u["username"],)).fetchall()
+        rows = db.execute("SELECT * FROM shares WHERE owner=? ORDER BY created_at DESC", (u["username"],)).fetchall()
     # S19 lesson: raw SELECT * shipped salt+pw_hash to the browser.
     # S06r: rows also carry the grant boxes, the presence state, and the
     # creator's LIVE tool ceiling (names only) so the Shares page can draw
@@ -1656,10 +1714,10 @@ def _shares_api_get(h):
         out.append(row)
     h._json(200, out)
 def _shares_api_post(h):
-    """Share management API. Every active principal may manage their OWN
-    shares (K80 ruling 9: ceiling = sharer); owner/admin manage all. Guests
-    never reach here - the allowlist fences /api/shares before auth even
-    resolves them."""
+    """Share management API (C02, K80 law 2026-09-25): every active principal
+    manages their OWN shares only. Staff (owner/admin, active) get ONE extra
+    power: the disable_all kill switch targeting any user. Guests never reach
+    here - the allowlist fences /api/shares before auth even resolves them."""
     u = h._need_user()
     if not u:
         return
@@ -1675,7 +1733,6 @@ def _shares_api_post(h):
         h._json(400, {"error": "JSON body must be an object"})
         return
     action = body.get("action")
-    staff = u["role"] in ("owner", "admin")
     if action == "create":
         row, err, pw = share_create(u["username"], body.get("label"), body.get("days"),
                                     include_mem=bool(body.get("include_memories")))
@@ -1684,9 +1741,42 @@ def _shares_api_post(h):
             return
         h._json(200, {"ok": True, "share": row, "password": pw})  # shown ONCE (canon)
         return
+    if action == "disable_all":
+        # C02 kill switch (K80 2026-09-25): staff halts EVERY share of one
+        # user, immediately. Disable only - never delete, rotate, grants, or
+        # reads. Guests are kicked (share_set_enabled kicks sessions), new
+        # requests die at _share_gate, and in-flight generations are
+        # cancelled NOW via the /api/stop machinery.
+        if u["role"] not in ("owner", "admin"):
+            h._json(403, {"error": "staff only"})
+            return
+        tgt = re.sub(r"[^a-zA-Z0-9_-]", "", str(body.get("username") or ""))[:48]
+        tu = registry_get_user(tgt) if tgt else None
+        if not tu or (tu["role"] or "") == "guest":
+            h._json(404, {"error": "user not found"})
+            return
+        with _reg_db() as db:
+            rows = db.execute("SELECT * FROM shares WHERE owner=?", (tu["username"],)).fetchall()
+        n = 0
+        principals = []
+        for r in rows:
+            shx = dict(r)
+            principals.append(shx["principal"])
+            if shx["enabled"]:
+                share_set_enabled(shx, False)
+                n += 1
+        cancelled = _cancel_runs_for(principals)
+        log_event(u["username"], "share.killswitch", target=tu["username"],
+                  disabled=n, cancelled=cancelled)
+        h._json(200, {"ok": True, "disabled": n, "cancelled_runs": cancelled})
+        return
     sid = str(body.get("id") or "")
     sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
-    if sh is None or (sh["owner"] != u["username"] and not staff):
+    if sh is None or sh["owner"] != u["username"]:
+        # C02 (K80 law): enable, disable, rotate, expiry, grants, delete - all
+        # SELF-ONLY. Re-enable in particular: only the sharer can lift a
+        # disable, not even the staff member who pulled the switch. 404 for
+        # non-owners: no enumeration.
         h._json(404, {"error": "not found"})
         return
     if action == "enable":
@@ -1911,9 +2001,9 @@ function loadMem(s){curMem=s;document.getElementById("memcard").style.display="b
   box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
    var n=this.getAttribute("data-n"),a=this.getAttribute("data-act");
    if(a==="read"){post("/api/share-memories",{action:"read",id:curMem.id,name:n}).then(function(r){if(!r)return;
-     var p=document.getElementById("mpane");p.textContent=r.content;p.style.display="block"})}
+     var p=document.getElementById("mpane");p.textContent=r.content;p.style.display="block";})}
    else{if(!confirm("Copy this file INTO your own memory? It will be marked as learned during a share - and the clone keeps its own copy."))return;
-    post("/api/share-memories",{action:"merge",id:curMem.id,name:n}).then(function(r){if(r){alert("Merged as "+r.merged_as);loadMem(curMem)}})})}}})}function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
+    post("/api/share-memories",{action:"merge",id:curMem.id,name:n}).then(function(r){if(r){alert("Merged as "+r.merged_as);loadMem(curMem)}})}})}})}function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
  rows.innerHTML="";for(var k=0;k<(r||[]).length;k++){(function(s){var tr=document.createElement("tr");
  tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+
  (s.alive?(s.enabled?"open":"disabled"):"closed")+"</td><td>"+esc(grantSummary(s))+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
@@ -12891,13 +12981,13 @@ function initLogsPanel(s) {
   document.getElementById('logsStats').textContent = lg.rows + ' events / ' + sz +
     (lg.level === 'off' ? ' — logging is OFF, nothing is being recorded' : '');
   fetch('api/logs/catalog').then(r => r.json()).then(c => {
-    document.getElementById('logsCatalog').textContent = (c.promise || '') + '\n\nNEVER recorded: ' + (c.never || []).join(', ') + '\n\n' +
-      (c.catalog || []).map(e => e.code.padEnd(20) + '[' + e.tier + '/' + e.severity + ']' + (e.recorded_now ? ' •recording' : ' ·quiet') + '  ' + e.meaning + '\n' + ' '.repeat(21) + 'fields: ' + e.fields).join('\n');
+    document.getElementById('logsCatalog').textContent = (c.promise || '') + '\\n\\nNEVER recorded: ' + (c.never || []).join(', ') + '\\n\\n' +
+      (c.catalog || []).map(e => e.code.padEnd(20) + '[' + e.tier + '/' + e.severity + ']' + (e.recorded_now ? ' •recording' : ' ·quiet') + '  ' + e.meaning + '\\n' + ' '.repeat(21) + 'fields: ' + e.fields).join('\\n');
   }).catch(() => {});
   if (lg.level !== 'off') {
     fetch('api/logs?limit=200').then(r => r.json()).then(d => {
       document.getElementById('logsTail').textContent = (d.events || []).map(e =>
-        e.iso.slice(11) + '  ' + e.level.toUpperCase().padEnd(7) + e.code.padEnd(20) + JSON.stringify(e.meta)).join('\n') || '(no events yet)';
+        e.iso.slice(11) + '  ' + e.level.toUpperCase().padEnd(7) + e.code.padEnd(20) + JSON.stringify(e.meta)).join('\\n') || '(no events yet)';
     }).catch(() => {});
   } else {
     document.getElementById('logsTail').textContent = '(logging off — no events exist)';
@@ -12906,7 +12996,7 @@ function initLogsPanel(s) {
 async function saveLogs() {
   const lv = document.getElementById('logs_level').value;
   if (lv === 'off' && _logsPrev !== 'off' &&
-      !confirm('Turning logging OFF deletes every recorded event and cannot be undone.\n\n(Use Download first if you want to keep them.)\n\nContinue and purge?')) {
+      !confirm('Turning logging OFF deletes every recorded event and cannot be undone.\\n\\n(Use Download first if you want to keep them.)\\n\\nContinue and purge?')) {
     document.getElementById('logs_level').value = _logsPrev;
     return;
   }
@@ -13142,6 +13232,34 @@ async function loadUserRoles() {
         sel.onchange = () => changeUserRole(p.id, p.username, sel.value);
         el.appendChild(sel);
       }
+      // C02 (K80 law 2026-09-25): staff moderation. This list is already
+      // 403-fenced to active staff server-side, and every action below is
+      // re-checked server-side; the buttons are cosmetic affordances only.
+      if (p.status === 'suspended') {
+        const tag = document.createElement('span');
+        tag.className = 'sz';
+        tag.textContent = ' SUSPENDED';
+        el.appendChild(tag);
+      }
+      const kb = document.createElement('button');
+      kb.className = 'btn'; kb.style.marginLeft = '8px';
+      kb.textContent = 'Disable ALL shares';
+      kb.title = 'Kill switch: disable every share this user owns, kick guests, stop in-flight runs. Only the sharer can re-enable.';
+      kb.onclick = () => killShares(p.username);
+      el.appendChild(kb);
+      if (p.role !== 'owner') {
+        const bb = document.createElement('button');
+        bb.className = 'btn'; bb.style.marginLeft = '4px';
+        if (p.status === 'suspended') {
+          bb.textContent = 'Restore account';
+          bb.onclick = () => restoreUser(p.id, p.username);
+        } else {
+          bb.textContent = 'Break account';
+          bb.title = 'Suspend the account, kill all sessions, disable all their shares. Owner-only restore.';
+          bb.onclick = () => breakUser(p.id, p.username);
+        }
+        el.appendChild(bb);
+      }
       div.appendChild(el);
     });
   } catch (e) {}
@@ -13158,6 +13276,40 @@ async function changeUserRole(id, name, role) {
       r.ok ? (name + ': ' + d.previous_role + ' -> ' + d.role + ' - logged out of ALL devices') : (d.error || ('role change failed (HTTP ' + r.status + ')')));
     if (r.ok) loadUserRoles();
   } catch (e) { setStatus('userRoleStatus', 'warn', 'role change failed (network)'); }
+}
+async function killShares(name) {
+  if (!confirm('Disable ALL shares of "' + name + '"? Their guests are cut off immediately and in-flight generations stop. Only ' + name + ' can re-enable them later.')) return;
+  try {
+    const r = await fetch('api/shares', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ action: 'disable_all', username: name }) });
+    const d = await r.json().catch(() => ({}));
+    setStatus('userRoleStatus', 'warn', r.ok
+      ? (name + ': ' + (d.disabled || 0) + ' share(s) disabled, ' + (d.cancelled_runs || 0) + ' in-flight run(s) cancelled')
+      : (d.error || ('kill switch failed (HTTP ' + r.status + ')')));
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'kill switch failed (network)'); }
+}
+async function breakUser(id, name) {
+  if (!confirm('BREAK the account "' + name + '"? They are suspended, logged out of every device, and every share of theirs is disabled. Only the owner can restore them.')) return;
+  try {
+    const r = await fetch('api/users/' + id + '/break', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ action: 'break' }) });
+    const d = await r.json().catch(() => ({}));
+    setStatus('userRoleStatus', 'warn', r.ok
+      ? (name + ': account broken (' + (d.shares_disabled || 0) + ' share(s) halted)')
+      : (d.error || ('break failed (HTTP ' + r.status + ')')));
+    if (r.ok) loadUserRoles();
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'break failed (network)'); }
+}
+async function restoreUser(id, name) {
+  if (!confirm('Restore the suspended account "' + name + '"?')) return;
+  try {
+    const r = await fetch('api/users/' + id + '/break', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ action: 'restore' }) });
+    const d = await r.json().catch(() => ({}));
+    setStatus('userRoleStatus', 'warn', r.ok ? (name + ': restored - they can sign in again')
+      : (d.error || ('restore failed (HTTP ' + r.status + ')')));
+    if (r.ok) loadUserRoles();
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'restore failed (network)'); }
 }
 
 // S4f9: compaction settings - a/o only (K80 10:54: users do not edit
@@ -13581,11 +13733,11 @@ class MaraHandler(BaseHTTPRequestHandler):
             _logs_route_catalog(self)
         elif path == "/api/logs/download":
             _logs_route_download(self)
-        elif path == "/api/shares":  # S06: my shares (staff see all)
+        elif path == "/api/shares":  # C02: my shares, self-only
             _shares_api_get(self)
-        elif path == "/api/share-approvals":  # S06r approval inbox (staff side)
+        elif path == "/api/share-approvals":  # C02: my shares\' inbox, self-only
             _share_approvals_api_get(self)
-        elif path == "/api/share-memories":  # S06s clone-memory review + merge-back (staff side)
+        elif path == "/api/share-memories":  # C02: my shares\' memories, self-only
             _share_memories_api_get(self)
         elif path == "/api/me":
             u = self._auth_user()
@@ -13640,8 +13792,11 @@ class MaraHandler(BaseHTTPRequestHandler):
             # P1-B (audit F-5): anonymous gets LIVENESS ONLY. Version/sha/
             # model/key/pid ride only for a signed-in active user - the
             # settings page needs them, strangers do not.
+            # L35 (audit round 8, 0.6u): the detail blob carries the OWNER's
+            # model/provider/key state, build sha and pid - owner role only.
+            # Signed-in non-owners (users, share guests) get liveness only.
             _hu = self._auth_user()
-            if not (_hu and _hu["status"] == "active"):
+            if not (_hu and _hu["status"] == "active" and _hu["role"] == "owner"):
                 self._json(200, {"status": "ok"})
                 return
             key_ok = model_config(DAEMON_OWNER)[1] is None
@@ -13813,12 +13968,15 @@ class MaraHandler(BaseHTTPRequestHandler):
             # S4f3: active user list for the role surface. a/o, and
             # row-filtered (K80 13:43): owner sees all; admin sees users
             # + the owner row + self - no cross-admin visibility.
+            # C02 (0.6u): suspended rows stay LISTED (with their status) so
+            # the owner can see and RESTORE broken accounts; the role endpoint
+            # already refuses to edit non-active rows.
             u = self._auth_user()
             if not u or u["role"] not in ("admin", "owner") or u["status"] != "active":
                 self._json(403, {"error": "admin only"})
                 return
             with _reg_db() as db:
-                rows = db.execute("SELECT id, username, display_name, agent_name, slug, role, status, created_at FROM users WHERE status='active' ORDER BY created_at").fetchall()
+                rows = db.execute("SELECT id, username, display_name, agent_name, slug, role, status, created_at FROM users WHERE status IN ('active','suspended') ORDER BY created_at").fetchall()
             if u["role"] != "owner":
                 rows = [r for r in rows if r["role"] in ("user", "owner") or r["id"] == u["id"]]
             # S06: share principals are infrastructure, not residents -
@@ -15316,6 +15474,88 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "chars": len(text), "restored": version, "scope": _scope, "scope_user": _scope_user, "history": _sp_history_list()})
             else:
                 self._json(400, {"error": "action must be save or reset"})
+        elif path.startswith("/api/users/") and path.endswith("/break"):
+            # ACCOUNT BREAK (K80 green light 2026-09-25 19:21): one motion for
+            # "this persons account is the problem" - suspend status, kill all
+            # sessions, kill-switch every share of theirs (immediate halt).
+            # Matrix mirrors the role endpoint: owner breaks any active
+            # non-owner; admin breaks user rows; the owner row is NOT
+            # breakable through the UI (no self-lockout; recovery is operator
+            # CLI). Restore is owner-only. "suspended" is distinct from
+            # "deprovisioned" (which implies wiped state); the login path
+            # already refuses every non-active status with 403 (verified
+            # 0.6t: status gate fires after the guest-principal fence).
+            u = self._auth_user()
+            if not u or u["role"] not in ("admin", "owner") or u["status"] != "active":
+                self._json(403, {"error": "admin only"})
+                return
+            m = re.fullmatch(r"/api/users/([a-f0-9-]{8,64})/break", path)
+            if not m:
+                self._json(404, {"error": "not found"})
+                return
+            target = registry_get_by_id(m.group(1))
+            if not target or (target["role"] or "") == "guest":
+                self._json(404, {"error": "not found"})
+                return
+            try:
+                body = self._read_body()
+                if body is None:
+                    return
+                if isinstance(body, (str, bytes)):
+                    body = json.loads(body)
+            except Exception:
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body, dict):
+                self._json(400, {"error": "JSON body must be an object"})
+                return
+            action = body.get("action") or "break"
+            if action == "restore":
+                if u["role"] != "owner":
+                    self._json(403, {"error": "owner only"})
+                    return
+                if target["status"] != "suspended":
+                    self._json(400, {"error": "user is not suspended"})
+                    return
+                registry_set_status(target["id"], "active")
+                log_event(u["username"], "user.unsuspend", target=target["username"])
+                self._json(200, {"ok": True, "status": "active"})
+                return
+            if action != "break":
+                self._json(400, {"error": "action must be break or restore"})
+                return
+            if (target["role"] or "") == "owner":
+                self._json(400, {"error": "owner account is not breakable here"})
+                return
+            if target["role"] == "admin" and u["role"] != "owner":
+                self._json(403, {"error": "owner required to break an admin"})
+                return
+            if target["status"] != "active":
+                self._json(400, {"error": "user is not active"})
+                return
+            if target["id"] == u["id"]:
+                # Self-break is nobody's lever: an admin who suspends their own
+                # account just opens a recovery ticket for the owner. Not in
+                # K80's break matrix; refused explicitly.
+                self._json(400, {"error": "cannot break your own account"})
+                return
+            registry_set_status(target["id"], "suspended")
+            sessions_delete_all(target["username"])
+            with _reg_db() as db:
+                rows = db.execute("SELECT * FROM shares WHERE owner=?", (target["username"],)).fetchall()
+            n = 0
+            principals = []
+            for r in rows:
+                shx = dict(r)
+                principals.append(shx["principal"])
+                if shx["enabled"]:
+                    share_set_enabled(shx, False)
+                    n += 1
+            cancelled = _cancel_runs_for(principals)
+            log_event(u["username"], "user.break", target=target["username"],
+                      shares_disabled=n, cancelled=cancelled)
+            self._json(200, {"ok": True, "status": "suspended",
+                             "shares_disabled": n, "cancelled_runs": cancelled})
         elif path.startswith("/api/users/"):
             # S4f3 (K80 13:19 + 13:43): role change = logout of ALL
             # devices. Matrix: owner changes any active non-owner row;
@@ -17318,6 +17558,9 @@ LOG_CATALOG["update.staged"] = ("basic", "info", "Update staged: manifest verifi
 LOG_CATALOG["update.check"] = ("verbose", "info", "Update manifest fetched and verified", "version, kind, nonce")
 LOG_CATALOG["update.installed"] = ("basic", "warn", "Code swap executed after smoke pass (re-exec follows)", "from, to, stamp, old_sha, force")
 LOG_CATALOG["update.failed"] = ("basic", "warn", "Update install aborted at a gated stage; live files untouched", "stage, version, err")
+LOG_CATALOG["share.killswitch"] = ("basic", "warn", "Staff kill switch disabled ALL shares of a user (guests kicked, in-flight runs cancelled)", "target, disabled, cancelled")
+LOG_CATALOG["user.break"] = ("basic", "warn", "Staff broke an account: suspended status, all sessions killed, all shares disabled", "target, shares_disabled, cancelled")
+LOG_CATALOG["user.unsuspend"] = ("basic", "warn", "Owner restored a suspended account", "target")
 LOG_CATALOG["update.rotated"] = ("basic", "warn", "Update verification key rotated via old-key-signed manifest", "nonce, manifest_nonce")
 LOG_CATALOG["update.booted"] = ("basic", "info", "First boot after an update swap (release notes pending)", "from, to, stamp")
 LOG_CATALOG["update.config"] = ("basic", "info", "Updater settings changed by owner", "fields")
