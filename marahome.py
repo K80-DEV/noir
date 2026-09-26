@@ -136,7 +136,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6v"
+VERSION = "0.6w"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -405,8 +405,27 @@ One person's conversations, instructions, and memories never appear in another
 person's session.
 """
 
-def load_system_prompt(username=None) -> str:
+# B16 (round-9): per-share Tier projection switches. Non-share principals
+# always get True (owner/resident prompts untouched, zero new cost). Lazy
+# names: share_get_by_principal/_share_grants resolve at call time (same
+# pattern as _share_safe_set). Fail-closed on a missing/broken share row: a
+# ghost clone never carries the sharer's constitution or persona.
+def _share_tier_projected(username, key):
+    who = username or ""
+    if not who.startswith("share-"):
+        return True
+    try:
+        sh = share_get_by_principal(who)
+        if sh is None:
+            return False
+        return bool(_share_grants(sh).get(key, 0))  # unknown key fail-closed; real keys always present in the dict
+    except Exception:
+        return False
+def load_system_prompt(username=None, gid=None) -> str:
     """R7a (S21 Tier 3, K80 2026-09-23 "memories definitely should NOT be
+    B5 (round-9, 0.6w): for SHARE principals the memory plane is layered by
+    visit - seed (read-only) + room (history ON) / visits/<gid> (history OFF).
+    gid is the caller's guest stamp; non-share principals ignore it entirely.
     shared"): the effective system prompt for ONE principal = the identity
     base file + THAT principal's own memory files only. username=None means
     the daemon owner. There is deliberately NO global memory pool anymore:
@@ -423,29 +442,50 @@ def load_system_prompt(username=None) -> str:
               if _t0p != TIER0_PATH else
               "TIER 0 - DAEMON CONSTITUTION (code-injected; not editable by any prompt layer)")
     _tb = _tier_block(_t0p, _t0lab)
+    # B16 (round-9): sharer's per-clone switch - OFF means this share's model
+    # never sees the Tier-0 constitution block. Non-share principals unaffected.
+    if _tb and not _share_tier_projected(username, "project_tier0"):
+        _tb = ""
     if _tb:
         parts.append(_tb)
     _t1 = _tier1_file(username) or SYSTEM_PROMPT_PATH
     if _t1.exists():
         parts.append(_t1.read_text())
-    d = _user_memory_dir(username)
+    _sp_seed_dir = _user_memory_dir(username)
     # S06 (0.6s): the memory box is a real fence now. A share principal with
     # allow_memory=0 (the default) gets its memory namespace NEVER projected -
     # not even files the include-memories box copied at creation. Fail-closed.
     if (username or "").startswith("share-") and not _share_memory_allowed(username):
-        d = None  # cheap prefix belt: _share_memory_allowed is the real fence
-    if d is not None and d.exists():
-        for f in sorted(d.glob("*.md")):
-            try:
-                content = f.read_text()
-                parts.append(f"\n\n=== MEMORY FILE: {f.name} ===\n{content}")
-            except Exception as e:
-                log.warning("Failed to read memory file %s: %s", f.name, e)
+        _sp_seed_dir = None  # cheap prefix belt: _share_memory_allowed is the real fence
+    def _sp_add_mem(p, lab):
+        try:
+            # B5: seed files keep the PLAIN label (owner byte-shape preserved);
+            # extra layers carry a "seed/", "room/" or "visit/" prefix so the
+            # model can tell where a fact came from.
+            parts.append("\n\n=== MEMORY FILE: %s ===\n%s" % (lab, p.read_text()))
+        except Exception as e:
+            log.warning("Failed to read memory file %s: %s", p.name, e)
+    if (username or "").startswith("share-") and _sp_seed_dir is not None:
+        # B5 layered projection: seed (base) first, then the active visit/room
+        # layer. _share_mem_read_dirs is fail-closed (bad/missing gid = seed).
+        for _d0, _lab0 in _share_mem_read_dirs(username, gid):
+            if _d0.exists():
+                for _f0 in sorted(_d0.glob("*.md")):
+                    _sp_add_mem(_f0, _lab0 + _f0.name)
+    elif _sp_seed_dir is not None and _sp_seed_dir.exists():
+        for f in sorted(_sp_seed_dir.glob("*.md")):
+            _sp_add_mem(f, f.name)
     return "\n\n".join(parts) if parts else "You are Mara, a helpful assistant."
 # R7a request-path cache: rebuilt per principal, cleared by reload_identity()
 # (every memory/identity write path calls it), so an append is visible on the
 # very next request - the same freshness contract as the old global rebuild.
 _SP_CACHE = {}
+def _sp_clear_principal(principal):
+    """B5 (round-9): the cache key is (principal, guest-id-or-None) now, so
+    eviction is principal-WIDE - a per-key pop would leak stale per-visit
+    projections after grants/creates/deletes. Every former pop site uses this."""
+    for _k in [k for k in _SP_CACHE if k[0] == principal]:
+        _SP_CACHE.pop(_k, None)
 def _user_memory_dir(username):
     """R7a: principal -> their private memory directory (NEVER created here),
     or None when the name cannot be a safe directory name. Signup usernames
@@ -455,12 +495,15 @@ def _user_memory_dir(username):
     if not isinstance(who, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,31}", who):
         return None
     return MEMORY_DIR / who
-def system_prompt_for(username=None) -> str:
+def system_prompt_for(username=None, gid=None) -> str:
+    # B5: cache keyed (principal, gid) - per-visit share projections coexist.
+    # reload_identity()'s full clear stays the blunt instrument; _sp_clear_
+    # principal is the targeted one. Non-share callers pass gid=None.
     who = username or DAEMON_OWNER
-    hit = _SP_CACHE.get(who)
+    hit = _SP_CACHE.get((who, gid))
     if hit is None:
-        hit = load_system_prompt(who)
-        _SP_CACHE[who] = hit
+        hit = load_system_prompt(who, gid=gid)
+        _SP_CACHE[(who, gid)] = hit
     return hit
 def migrate_memory_namespaces():
     """R7a one-time boot migration: legacy flat MEMORY_DIR/*.md -> the owner
@@ -643,32 +686,32 @@ def _sp_commit(new_text, note, who):
     log.info("system prompt %s by %s: %d chars", note, who, len(new_text))
 
 # ─── S4f3 security gate (K80 13:43): who may manage THIS instance ──────────
-def _instance_principal():
-    """Registry row for this instance's principal (slug = home dir name)."""
-    try:
-        with _reg_db() as db:
-            return db.execute("SELECT * FROM users WHERE slug=?", (INSTANCE_SLUG,)).fetchone()
-    except Exception:
-        return None
 
 def _instance_access(actor, principal):
-    """K80 13:43 canon: owner's stuff is owner-only; admins edit
-    themselves + users, never another admin.
-      owner -> always (on any instance).
-      admin -> own instance (actor is the principal), or an instance whose
-             principal is a user. NEVER the owner instance (principal role
-             owner), never another admin's instance.
-      user  -> never.
-    Missing principal row -> fail closed (owner only)."""
+    """K80 13:43 canon, B11 string contract: principal is the instance slug
+    string returned by _instance_principal() ("" = no instance.conf = the
+    single-owner community box, which stays owner-only).
+      owner  -> always.
+      admin  -> own instance (actor slug == principal slug), or an instance
+                whose principal row is a user. NEVER the owner instance,
+                never another admin's instance, never an unknown slug.
+      user   -> never.
+    Missing/unreadable principal row -> fail closed."""
     if actor["role"] == "owner":
         return True
     if actor["role"] != "admin":
         return False
-    if not principal:
+    slug = str(principal or "")
+    if not slug:
         return False
-    if actor["id"] == principal["id"]:
+    if str(actor["slug"] or "") == slug:
         return True
-    return principal["role"] == "user"
+    try:
+        with _reg_db() as db:
+            prow = db.execute("SELECT role FROM users WHERE slug=?", (slug,)).fetchone()
+    except Exception:
+        return False
+    return bool(prow) and prow["role"] == "user"
 
 def _registry_agent_name(username):
     """Agent name for a registry user (per-user name injection, S3n)."""
@@ -827,6 +870,10 @@ def init_db():
         if "guest_id" not in ccols:
             if _add_col(db, "conversations", "guest_id", "TEXT"):
                 log.info("DB migration: added conversations.guest_id (C03)")
+        # V14 (0.6w): the guest-scoped list filters (user_id, guest_id) then
+        # orders by updated_at - give that plan an index instead of a scan.
+        # (Coordinates with T-E1's planned conversations(user_id, updated_at).)
+        db.execute("CREATE INDEX IF NOT EXISTS idx_conversations_user_guest ON conversations (user_id, guest_id, updated_at)")
         # V15 (0.6w): uploader identity + pending lifecycle on attachments.
         # user_id/guest_id record WHO uploaded (per-visit for share guests);
         # pending_until marks a reservation whose file write never finalized
@@ -1015,6 +1062,16 @@ def share_get(sid):
 def share_get_by_principal(principal):
     with _reg_db() as db:
         return db.execute("SELECT * FROM shares WHERE principal=?", (principal,)).fetchone()
+def _owns_share_principal(username, principal):
+    # R9/B6: True when `username` is the registered sharer of the share
+    # principal `principal` (a conversation's user_id). This is the
+    # sharer/owner half of the destructive-ops fence: owners manage their own
+    # share's threads through their OWN sessions. Unknown or deleted share
+    # principals belong to nobody - fail closed.
+    if not username or not _is_share_principal(principal):
+        return False
+    sh = share_get_by_principal(principal)
+    return sh is not None and sh["owner"] == username
 def _share_alive(sh):
     if sh is None or not int(sh["enabled"] or 0):
         return False
@@ -1093,7 +1150,7 @@ def share_create(owner_username, label, expires_days, include_mem=False):
         except Exception:
             pass
         return None, "share creation failed - nothing was kept", None
-    _SP_CACHE.pop(principal, None)
+    _sp_clear_principal(principal)
     log_event(owner_username, "share.create", share_id=sid, memories_copied=_mem_n)
     _row = _share_public_row(share_get(sid))
     if _mem_n:
@@ -1164,7 +1221,10 @@ def share_delete(sh):
         log.exception("S06: share content delete failed for %s", principal)
     try:
         md = _user_memory_dir(principal)
-        if md is not None and md.parent == MEMORY_DIR and md.exists():
+        # B5: containment via resolve() - the dir must be a DIRECT real child
+        # of MEMORY_DIR. A symlinked namespace resolves away and is never
+        # removed. Covers seed + room/ + visits/ in one rmtree.
+        if md is not None and md.resolve().parent == MEMORY_DIR.resolve() and md.exists():
             shutil.rmtree(md, ignore_errors=True)
     except Exception:
         pass
@@ -1181,7 +1241,7 @@ def share_delete(sh):
     with _reg_db() as db:
         db.execute("DELETE FROM shares WHERE id=?", (sh["id"],))
         db.execute("DELETE FROM users WHERE username=?", (principal,))
-    _SP_CACHE.pop(principal, None)
+    _sp_clear_principal(principal)
     log_event(sh["owner"], "share.delete", share_id=sh["id"])
 def _share_path_allowed(p):
     """S06 guest allowlist (deny by default - this IS the security model):
@@ -1243,7 +1303,12 @@ def _share_grants(sh):
     return {"allow_tools": int(sh.get("allow_tools") or 0),
             "tools": names,
             "allow_memory": int(sh.get("allow_memory") or 0),
-            "allow_history": int(sh.get("allow_history") or 0)}
+            "allow_history": int(sh.get("allow_history") or 0),
+            # B16 (round-9): projection switches, DEFAULT ON (0.6v behavior:
+            # Tier-0 + Tier-2 rode every share clone). A missing key (explicit
+            # column lists, pre-migration reads) reads as ON = byte preserve.
+            "project_tier0": 1 if sh.get("project_tier0") is None else int(sh.get("project_tier0") or 0),
+            "project_tier2": 1 if sh.get("project_tier2") is None else int(sh.get("project_tier2") or 0)}
 # C04 (K80 law 2026-09-25, audit round 8): the SHARE-SAFE TOOL FLOOR. A share
 # clone can only ever carry chat-adjacent tools - the user-tier universe
 # (observed: web_search, web_fetch, memory, recall). Host-global capability
@@ -1414,16 +1479,30 @@ def _share_copy_memories_at_creation(sh, owner_username):
         log.warning("S06s: copy-at-creation failed for share %s", sh["id"])
     return copied
 def _share_mem_list(sh):
+    # B5: the review pane lists every layer under its prefix - seed/, room/,
+    # visits/<gid>/. Names double as the read/merge keys (layered shapes only;
+    # the read path re-validates each one).
     d = _share_mem_dir(sh["principal"])
     out = []
     if d is None or not d.exists():
         return out
-    for f in sorted(d.glob("*.md")):
-        try:
-            stt = f.stat()
-            out.append({"name": f.name, "size": stt.st_size, "mtime": stt.st_mtime})
-        except Exception:
-            continue
+    def _add(pdir, lab):
+        if not pdir.is_dir():
+            return
+        for f in sorted(pdir.glob("*.md")):
+            try:
+                stt = f.stat()
+                out.append({"name": lab + f.name, "size": stt.st_size, "mtime": stt.st_mtime})
+            except Exception:
+                continue
+    _add(d, "seed/")
+    _add(d / "room", "room/")
+    vd = d / "visits"
+    if vd.is_dir():
+        for p in sorted(vd.iterdir()):
+            if p.is_dir() and _R9_GID_RE.match(p.name):
+                _add(p, "visits/" + p.name + "/")
+    out.sort(key=lambda e: e["name"])
     return out
 def _share_mem_read(sh, name):
     """Review pane: read ONE file inside the share namespace, capped. The
@@ -1436,9 +1515,17 @@ def _share_mem_read(sh, name):
     and the open) and returns the SHA-256 of the exact bytes read, so a
     merge can be bound to what the owner actually reviewed."""
     d = _share_mem_dir(sh["principal"])
-    if d is None or not isinstance(name, str) or "/" in name or ".." in name or not name.endswith(".md"):
+    if d is None or not isinstance(name, str) or ".." in name or not name.endswith(".md"):
         return None, False, None
-    p = d / name
+    if "/" in name:
+        # B5: layered review names (seed/x.md, room/x.md, visits/<gid>/x.md).
+        # Every segment re-validated by _share_mem_layer_path; the open below
+        # stays O_NOFOLLOW, so a swapped-in symlink at ANY level still dies.
+        p = _share_mem_layer_path(d, name)
+        if p is None:
+            return None, False, None
+    else:
+        p = d / name
     try:
         fd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW)
         try:
@@ -1480,11 +1567,16 @@ def _share_mem_merge_back(sh, name, decided_by, digest=""):
     dst_dir = _user_memory_dir(sh["owner"])
     if dst_dir is None:
         return None, "owner namespace unavailable"
-    base = "share-" + sh["id"] + "-" + name
+    # B5: a layered review name must never inject "/" into the owner-namespace
+    # dest. Seed/room merge to share-<sid>-<base>.md (old shape); visits carry
+    # their gid so two visits of one file keep distinct dests.
+    _bn = name.rsplit("/", 1)[-1]
+    _tag = ("-" + name.split("/")[1]) if name.startswith("visits/") else ""
+    base = "share-" + sh["id"] + _tag + "-" + _bn
     dest = dst_dir / base
     n = 2
     while dest.exists() and n < 100:
-        dest = dst_dir / ("share-%s-%s-%d.md" % (sh["id"], name[:-3], n)); n += 1
+        dest = dst_dir / ("share-%s%s-%s-%d.md" % (sh["id"], _tag, _bn[:-3], n)); n += 1
     if dest.exists():
         return None, "too many numbered collisions - clean up memory and retry"
     try:
@@ -1570,6 +1662,131 @@ def _share_history_allowed(principal):
         return bool(int(sh["allow_history"] or 0))
     except Exception:
         return False
+# ─── B5 (round-9, 0.6w): per-guest memory while private ─────────────────────
+# C03 stamped conversations by visit but left the MEMORY plane principal-wide:
+# with history OFF, guest A's facts rode into guest B's system prompt. The
+# share namespace is layered now: <base> = the seed copy (read-only in every
+# mode), room/ = the write layer while history is ON (group room), and
+# visits/<gid>/ = one partition per guest visit while history is OFF. The gid
+# is the session/conversation stamp - guests never choose or see it.
+_R9_GID_RE = re.compile(r"[0-9a-f]{16}\Z")
+VISIT_MAX_DIRS = 200            # visit dirs kept per share (pruned at login)
+VISIT_MAX_BYTES = 1024 * 1024   # summed bytes per single visit partition
+def _share_mem_write_dir(principal, gid):
+    """The ONE directory a share clone may write right now - or None (fail
+    closed): seed is never writable, and a missing/forged gid in private mode
+    writes nothing at all."""
+    base = _share_mem_dir(principal)
+    if base is None:
+        return None
+    try:
+        if _share_history_allowed(principal):
+            return base / "room"     # group-room mode: one shared layer
+    except Exception:
+        return None                  # unparseable state: nowhere to write
+    if not isinstance(gid, str) or not _R9_GID_RE.match(gid):
+        return None                  # private mode, no valid visit: refuse
+    return base / "visits" / gid
+def _share_mem_layer_path(base, name):
+    """Layered review name -> contained path, or None. ONLY the three known
+    shapes; the visit segment must re-match the gid regex, so traversal and
+    forged layers die here regardless of what the caller sent."""
+    if not isinstance(name, str) or ".." in name or not name.endswith(".md"):
+        return None
+    seg = name.split("/")
+    if len(seg) == 2 and seg[0] in ("seed", "room") and seg[1]:
+        return base / seg[0] / seg[1]
+    if len(seg) == 3 and seg[0] == "visits" and seg[1] and seg[2]:
+        if not _R9_GID_RE.match(seg[1]):
+            return None
+        return base / "visits" / seg[1] / seg[2]
+    return None
+def _share_mem_read_dirs(principal, gid):
+    """(dir, label-prefix) pairs projected into the prompt, seed first.
+    B5 mode-switch ruling: the room layer is projected whenever it EXISTS.
+    Guests already shaped by room facts keep them when history flips OFF -
+    the room goes read-only (it stops taking notes the moment visits take
+    over) but un-remembering what every guest already saw would be worse
+    than keeping it. When history is ON, private visit partitions stay UN-
+    projected - flipping a share public never smuggles private visit notes
+    into the group prompt. Owners still review/merge them via the review API."""
+    base = _share_mem_dir(principal)
+    if base is None:
+        return []
+    out = [(base, "seed/")]
+    room = base / "room"
+    if room != base and room.is_dir():
+        out.append((room, "room/"))
+    w = _share_mem_write_dir(principal, gid)
+    if w is not None and w != room:
+        out.append((w, "visit/"))
+    return out
+def _conv_guest_id(conv_id, username=None):
+    """B5: the executing conversation's OWN guest stamp (STATE db) - exactly
+    how recall derives visit scope. Empty/mismatched/no row -> None -> the
+    write layer fails closed."""
+    if not conv_id:
+        return None
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            if username is not None:
+                row = db.execute("SELECT guest_id FROM conversations WHERE id=? AND user_id=?",
+                                 (conv_id, username)).fetchone()
+            else:
+                row = db.execute("SELECT guest_id FROM conversations WHERE id=?",
+                                 (conv_id,)).fetchone()
+        return row[0] if row else None
+    except Exception:
+        return None
+def _visit_prune(principal):
+    """Cap the visits layer: empty dirs always go; beyond VISIT_MAX_DIRS the
+    oldest (mtime) partitions are dropped whole. Called on guest login, where
+    fresh stamps mint. Never touches seed or room."""
+    base = _share_mem_dir(principal)
+    if base is None:
+        return
+    vd = base / "visits"
+    if not vd.is_dir():
+        return
+    try:
+        entries = []
+        for p in vd.iterdir():
+            if not p.is_dir() or not _R9_GID_RE.match(p.name):
+                continue   # foreign junk: leave it (rmtree of visits is never in scope)
+            try:
+                stt = p.stat()
+            except Exception:
+                continue
+            has_files = False
+            try:
+                has_files = any(f.is_file() for f in p.iterdir())
+            except Exception:
+                pass
+            entries.append((stt.st_mtime, p, has_files))
+        gone = 0
+        keep = []
+        for mtime, p, has_files in sorted(entries, key=lambda t: t[0]):
+            if not has_files:
+                gone += 1
+                try:
+                    shutil.rmtree(p, ignore_errors=True)
+                except Exception:
+                    keep.append((mtime, p))   # could not remove - still counts
+            else:
+                keep.append((mtime, p))
+        n = len(keep)
+        for _mtime, p in keep:
+            if n <= VISIT_MAX_DIRS:
+                break
+            gone += 1; n -= 1
+            try:
+                shutil.rmtree(p, ignore_errors=True)
+            except Exception:
+                pass
+        if gone:
+            log.info("B5: pruned %d visit partition(s) for %s", gone, principal)
+    except Exception:
+        log.warning("B5: visit prune failed for %s", principal)
 def _share_approvals_expire():
     try:
         with _reg_db() as db:
@@ -1606,7 +1823,8 @@ def _share_ask_execute(username, args):
     log_event(sh["owner"], "share.approval.requested", share_id=sh["id"], tool=tool)
     return ("request sent to the sharer's approval inbox (" + tool + "). It is NOT active -"
             " nothing changes unless the sharer approves. Do not promise the guest anything.")
-def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow_history=None):
+def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow_history=None,
+                      project_tier0=None, project_tier2=None):
     """Sharer-side grants edit. Every tool name must sit inside the creator's
     LIVE ceiling - a clone can never exceed its creator (canon invariant).
     Returns an error string or None."""
@@ -1614,6 +1832,8 @@ def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow
     at = cur["allow_tools"] if allow_tools is None else (1 if allow_tools else 0)
     am = cur["allow_memory"] if allow_memory is None else (1 if allow_memory else 0)
     ah = cur["allow_history"] if allow_history is None else (1 if allow_history else 0)
+    p0 = cur["project_tier0"] if project_tier0 is None else (1 if project_tier0 else 0)
+    p2 = cur["project_tier2"] if project_tier2 is None else (1 if project_tier2 else 0)
     if tools is None:
         names = cur["tools"]
     else:
@@ -1625,13 +1845,14 @@ def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow
         if bad:
             return "you cannot grant a tool you cannot use yourself: " + ", ".join(bad[:6])
     with _reg_db() as db:
-        db.execute("UPDATE shares SET allow_tools=?, tools=?, allow_memory=?, allow_history=?"
-                   " WHERE id=?", (at, json.dumps(names), am, ah, sh["id"]))
+        db.execute("UPDATE shares SET allow_tools=?, tools=?, allow_memory=?, allow_history=?,"
+                   " project_tier0=?, project_tier2=?"
+                   " WHERE id=?", (at, json.dumps(names), am, ah, p0, p2, sh["id"]))
         db.commit()
     # H13 (audit round 8): grants change the projected prompt (tool list +
     # memory section). Cache contract says every projection-affecting write
     # evicts - same one-line pattern as share create/delete.
-    _SP_CACHE.pop(sh["principal"], None)
+    _sp_clear_principal(sh["principal"])
     _share_presence_touch(sh["owner"])   # being here IS being present
     return None
 def _share_approvals_api_get(h):
@@ -1649,10 +1870,16 @@ def _share_approvals_api_get(h):
                           (u["username"],)).fetchall()
     h._json(200, [dict(r) for r in rows])
 def _share_approvals_api_post(h):
-    # NOTE (scar, pre-ship): no nested _reg_db connections here. journal
-    # mode is NOT WAL in this daemon, so a grant edit inside an open outer
-    # transaction would deadlock on the write lock. Flat flow, own
-    # connections, atomic UPDATE-as-guard for double-decide races.
+    # NOTE (scar, REWRITTEN 0.6w V11/R9-C5): the pre-ship flat flow ran
+    # the grant edit through _share_set_grants (its own connection, its
+    # own commit) BEFORE the decision CAS, so a competing deny could win
+    # in between: 400 "already decided" while the grant stayed applied -
+    # a lost decision. The decide path now owns ONE connection and ONE
+    # BEGIN IMMEDIATE covering the pending check, the grant UPDATE, and
+    # the decision CAS; _share_set_grants is deliberately NOT called
+    # (its independent commit WAS the bug). The old scar stays true -
+    # no nested _reg_db WRITES in this window, and journal mode is NOT
+    # WAL, so every write in the txn rides the single connection below.
     u = h._need_user()
     if not u:
         return
@@ -1676,55 +1903,73 @@ def _share_approvals_api_post(h):
     now = time.time()
     _share_approvals_expire()
     with _reg_db() as db:
-        row = db.execute("SELECT a.*, s.owner AS owner_, s.id AS sid FROM share_approvals a"
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT a.*, s.owner AS owner_, s.id AS sid,"
+                         " s.principal AS principal_, s.enabled, s.expires_at,"
+                         " s.tools, s.allow_tools, s.allow_memory, s.allow_history"
+                         " FROM share_approvals a"
                          " JOIN shares s ON s.id = a.share_id WHERE a.id=?", (aid,)).fetchone()
-    if row is None or row["owner_"] != u["username"]:  # C02 self-only
-        h._json(404, {"error": "not found"})
-        return
-    row = dict(row)
-    if row["status"] != "pending":
-        h._json(400, {"error": "this request is already " + str(row["status"])})
-        return
-    if row["created_at"] < now - SHARE_APPROVAL_TTL:
-        with _reg_db() as db:
+        if row is None or row["owner_"] != u["username"]:  # C02 self-only
+            db.rollback()
+            h._json(404, {"error": "not found"})
+            return
+        row = dict(row)
+        if row["status"] != "pending":
+            db.rollback()
+            h._json(400, {"error": "this request is already " + str(row["status"])})
+            return
+        if row["created_at"] < now - SHARE_APPROVAL_TTL:
             db.execute("UPDATE share_approvals SET status='expired', decided_at=? WHERE id=?",
                        (now, aid))
             db.commit()
-        h._json(400, {"error": "this request expired - the guest can ask again"})
-        return
-    decision = None
-    if action == "approve":
-        sh = share_get(row["sid"])
-        if sh is None or not _share_alive(sh):
-            h._json(400, {"error": "the share is gone or closed"})
+            h._json(400, {"error": "this request expired - the guest can ask again"})
             return
-        g = _share_grants(sh)
-        # live-ceiling rule still applies at approve time: a tool the
-        # creator lost since the ask cannot be approved back into existence
-        if row["tool_name"] not in _sharer_tool_ceiling(row["owner_"]):
-            h._json(400, {"error": "you cannot use that tool right now either - nothing to grant"})
+        decision = None
+        if action == "approve":
+            # share-alive validation now rides INSIDE the txn (V11 report req)
+            if not _share_alive(row):
+                db.rollback()
+                h._json(400, {"error": "the share is gone or closed"})
+                return
+            g = _share_grants(row)
+            # live-ceiling rule still applies at approve time: a tool the
+            # creator lost since the ask cannot be approved back into existence
+            ceiling = _sharer_tool_ceiling(row["owner_"])
+            if row["tool_name"] not in ceiling:
+                db.rollback()
+                h._json(400, {"error": "you cannot use that tool right now either - nothing to grant"})
+                return
+            merged = sorted(set(g["tools"]) | {row["tool_name"]})
+            # inline revalidation of the WHOLE merged list (used to live
+            # in _share_set_grants): a stale existing tool the creator
+            # lost cannot ride back in as a side effect of approving
+            bad = sorted(t for t in merged if t not in ceiling)
+            if bad:
+                db.rollback()
+                h._json(400, {"error": "you cannot grant a tool you cannot use yourself: " + ", ".join(bad[:6])})
+                return
+            db.execute("UPDATE shares SET allow_tools=1, tools=? WHERE id=?",
+                       (json.dumps(merged), row["sid"]))
+            decision = "approved"
+        elif action == "deny":
+            decision = "denied"
+        else:
+            db.rollback()
+            h._json(400, {"error": "unknown action"})
             return
-        err = _share_set_grants(sh, allow_tools=True,
-                                tools=sorted(set(g["tools"]) | {row["tool_name"]}))
-        if err:
-            h._json(400, {"error": err})
-            return
-        decision = "approved"
-    elif action == "deny":
-        decision = "denied"
-    else:
-        h._json(400, {"error": "unknown action"})
-        return
-    with _reg_db() as db:
         cur = db.execute("UPDATE share_approvals SET status=?, decided_at=?, decided_by=?"
                          " WHERE id=? AND status='pending'",
                          (decision, now, u["username"], aid))
-        db.commit()
         if cur.rowcount != 1:
-            # someone decided first; the grant edit above is still share-safe
-            # (it only ever sets a box the sharer could set by hand anyway)
+            # someone decided first: roll the WHOLE txn back (grant included)
+            db.rollback()
             h._json(400, {"error": "this request was already decided"})
             return
+        db.commit()
+    if decision == "approved":
+        # cache evict + presence AFTER commit (V11; H13 cache contract)
+        _sp_clear_principal(row["principal_"])
+        _share_presence_touch(row["owner_"])
     log_event(row["owner_"], "share.approval.decided", share_id=row["sid"],
               tool=row["tool_name"], decision=decision)
     h._json(200, {"ok": True, "decision": decision})
@@ -1819,6 +2064,12 @@ def _share_login(h):
     # C03 (0.6v): per-visit guest identity, minted server-side and riding the
     # session row. Guests never choose it, never see it, cannot forge it.
     tok = session_create(sh["principal"], u["slug"], u["id"], guest_id=os.urandom(8).hex())
+    # B5: fresh stamps mint here, so this is the natural moment to cap the
+    # visits layer (empty dirs and stale partitions go; seed and room stay).
+    try:
+        _visit_prune(sh["principal"])
+    except Exception:
+        pass  # housekeeping - never blocks a login
     h._json(200, {"ok": True}, cookie=_session_cookie(tok, h._cookie_secure()))
 def _share_route_get(h, path):
     sid = path[len("/share"):].strip("/").split("/")[0]
@@ -1958,7 +2209,9 @@ def _shares_api_post(h):
         err = _share_set_grants(sh, allow_tools=_g("allow_tools"),
                                 tools=body.get("tools"),
                                 allow_memory=_g("allow_memory"),
-                                allow_history=_g("allow_history"))
+                                allow_history=_g("allow_history"),
+                                project_tier0=_g("project_tier0"),
+                                project_tier2=_g("project_tier2"))
         if err:
             h._json(400, {"error": err})
             return
@@ -2040,6 +2293,7 @@ def _share_chat_page(sh):
             "for(const p of parts){let ev='',data='';for(const ln of p.split(String.fromCharCode(10))){if(ln.indexOf('event: ')===0)ev=ln.slice(7);"
             "else if(ln.indexOf('data: ')===0)data+=(data?String.fromCharCode(10):'')+ln.slice(6)}if(!data)continue;"
             "let d=null;try{d=JSON.parse(data)}catch(e){continue}"
+            "if((ev==='conversation'||ev==='done')&&typeof d.conversation_id==='string'&&d.conversation_id){conv=d.conversation_id;localStorage.setItem(KEY,conv)}"
             "if(ev==='message'&&d.content){if(!as)as=div('ag','');as.textContent+=d.content}"
             "else if(ev==='error'){div('ag','[Error: '+(d.message||'unknown')+']');as=null}"
             "else if(ev==='stopped'){div('ag','[stopped]');as=null}"
@@ -2081,16 +2335,17 @@ Keeping THIS tab open is also what keeps granted tools alive - step away over a 
 <input id="days" type="number" min="0" style="width:90px" placeholder="days">
 <label><input type="checkbox" id="inc_mem"> include a copy of my memories</label>
 <button id="createBtn">Create</button></p>
-<p class="hint">days = 0 or blank means the share never expires by itself. All grant boxes start OFF - open them per share below. Include-memories copies your memory files into THIS clone's private namespace (one-way; your originals stay untouched, and the clone only projects them if you also turn its memory box on).</p></div>
+<p class="hint">days = 0 or blank means the share never expires by itself. Capability boxes start OFF; the two projection switches start ON (shares always projected rules + persona) - tune every box per share below. Include-memories copies your memory files into THIS clone's private namespace (one-way; your originals stay untouched, and the clone only projects them if you also turn its memory box on).</p></div>
 <div id="pwcard" class="card"><b>Share password (this is the only time it is shown)</b>
 <p class="mono" id="pwtext"></p><button id="pwcopy">Copy</button> <span class="hint" id="pwurl"></span></div>
 <div id="memcard" class="card" style="display:none"><b>Clone memories: <span id="mlabel"></span></b>
-<p class="hint">This is what <i>this clone</i> learned inside its own private memory namespace - never your memory, never another share's. Nothing merges automatically: review a file, then merge it back if it is worth keeping. A merge is bound to the bytes you just read - if the file changed after you read it, the merge refuses and you must read it again. Merged files are marked with their provenance in your own memory.</p>
+<p class="hint">This is what <i>this clone</i> learned inside its own private memory namespace - never your memory, never another share's. Nothing merges automatically: review a file, then merge it back if it is worth keeping. A merge is bound to the bytes you just read - if the file changed after you read it, the merge refuses and you must read it again. Merged files are marked with their provenance in your own memory. A clone's memory is layered: the seed copy it was created with, one shared room it writes to while the history box is on, and one private partition per guest visit while it is off - the Memories list shows every layer (seed/, room/, visits/). Turning history OFF does not erase the room: it stays visible here read-only and stops taking new notes, because each visit then files into its own partition.</p>
 <div id="mfiles"><p class="hint">No memory files in this share yet.</p></div>
 <pre id="mpane" class="mono" style="display:none;white-space:pre-wrap;max-height:340px;overflow:auto"></pre></div><div id="grantscard" class="card"><b>Grants: <span id="glabel"></span> <span class="hint" id="gtoolsstate"></span></b>
 <p><label><input type="checkbox" id="g_tools"> allow tools in this share</label> &nbsp;
 <label><input type="checkbox" id="g_memory"> allow this clone its own memory</label> &nbsp;
 <label><input type="checkbox" id="g_history"> let guests re-read older conversations</label></p>
+<p><label><input type="checkbox" id="g_t0"> send my instance rules (Tier 0) to this clone's model</label> &nbsp; <label><input type="checkbox" id="g_t2"> send my persona text to this clone's model</label> <span class="hint">both start ON - untick to keep them out of this clone's prompt</span></p>
 <div id="g_toolbox"><p class="hint" style="margin-bottom:4px">Tools to grant (only tools YOU can currently use are grantable; disabling one on yourself shrinks this clone instantly):</p>
 <div class="toolgrid" id="g_toolslist"></div></div>
 <p><button id="g_save">Save grants</button> <button id="g_cancel">Cancel</button>
@@ -2120,11 +2375,13 @@ function loadInbox(){fetch("/api/share-approvals",{credentials:"same-origin"}).t
   post("/api/share-approvals",{action:this.getAttribute("data-act"),id:parseInt(this.getAttribute("data-aid"),10)}).then(function(d){if(d)loadInbox()})})}})}
 function grantSummary(s){var g=[];if(s.allow_tools){g.push(s.tools&&s.tools.length?("tools("+s.tools.length+")"):"tools(on,no tools yet)")}
  if(s.allow_memory)g.push("memory");if(s.allow_history)g.push("history");
+ if(s.project_tier0===0)g.push("no rules");if(s.project_tier2===0)g.push("no persona");
  var t=g.length?g.join(", "):"chat-only";if(s.allow_tools&&!s.presence_fresh)t+=" [paused: away]";return t}
 function openGrants(s){curGrants=s;document.getElementById("grantscard").style.display="block";
  document.getElementById("glabel").textContent=s.label;
  document.getElementById("g_tools").checked=!!s.allow_tools;document.getElementById("g_memory").checked=!!s.allow_memory;
  document.getElementById("g_history").checked=!!s.allow_history;
+ document.getElementById("g_t0").checked=s.project_tier0!==0;document.getElementById("g_t2").checked=s.project_tier2!==0;
  document.getElementById("g_status").textContent="";
  var box=document.getElementById("g_toolslist");box.innerHTML="";
  var tl=s.sharer_tools||[];if(!tl.length){document.getElementById("g_toolbox").style.display="none";
@@ -2139,7 +2396,8 @@ document.getElementById("g_save").addEventListener("click",function(){if(!curGra
  var cbs=document.getElementById("g_toolslist").querySelectorAll("input:checked");
  for(var i=0;i<cbs.length;i++)tools.push(cbs[i].value);
  post("/api/shares",{action:"grants",id:curGrants.id,allow_tools:document.getElementById("g_tools").checked,
-  allow_memory:document.getElementById("g_memory").checked,allow_history:document.getElementById("g_history").checked,tools:tools})
+  allow_memory:document.getElementById("g_memory").checked,allow_history:document.getElementById("g_history").checked,
+  project_tier0:document.getElementById("g_t0").checked,project_tier2:document.getElementById("g_t2").checked,tools:tools})
  .then(function(d){if(!d)return;document.getElementById("g_status").textContent="saved";
   document.getElementById("grantscard").style.display="none";curGrants=null;load()})});
 var curMem=null;var memD={};
@@ -2206,11 +2464,20 @@ def _tok_hash(tok):
 import threading as _p1b_threading  # P1-B owns its imports (F4 threading scar)
 _RATE_BUCKETS = {}
 _RATE_LOCK = _p1b_threading.Lock()
-def _rate_allow(bucket, capacity, refill_per_min):
+def _rate_allow(bucket, capacity, refill_per_min, peek=False):
     """P1-B (audit M1): tiny in-memory token bucket. No deps, no persistence -
-    a firehose nozzle, not a WAF. Single-box daemon; restart refills, fine."""
+    a firehose nozzle, not a WAF. Single-box daemon; restart refills, fine.
+    peek=True answers "is there a token?" without taking one: a bucket that
+    has never been seen is always allowed, and a peek never decrements."""
     now = time.time()
     with _RATE_LOCK:
+        if peek:
+            b = _RATE_BUCKETS.get(bucket)
+            if b is None:
+                return True
+            b[0] = min(capacity, b[0] + (now - b[1]) / 60.0 * refill_per_min)
+            b[1] = now
+            return b[0] >= 1.0
         if len(_RATE_BUCKETS) > 4096:
             for _k in [k for k, v in _RATE_BUCKETS.items() if now - v[1] > 3600]:
                 _RATE_BUCKETS.pop(_k, None)
@@ -2313,6 +2580,12 @@ def init_registry():
         _add_col(db, "shares", "tools", "TEXT")
         _add_col(db, "shares", "allow_memory", "INTEGER NOT NULL DEFAULT 0")
         _add_col(db, "shares", "allow_history", "INTEGER NOT NULL DEFAULT 0")
+        # B16 (round-9): per-share Tier projection switches. DEFAULT ON on
+        # purpose: unlike the capability boxes (all default OFF), these two
+        # switch OFF a leak - 0.6v projected both by default, so existing and
+        # new shares keep byte-identical prompts until a sharer opts out.
+        _add_col(db, "shares", "project_tier0", "INTEGER NOT NULL DEFAULT 1")
+        _add_col(db, "shares", "project_tier2", "INTEGER NOT NULL DEFAULT 1")
         db.execute("CREATE TABLE IF NOT EXISTS share_presence ("
                    "owner TEXT PRIMARY KEY, seen_at REAL NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS share_approvals ("
@@ -2426,6 +2699,51 @@ def session_delete(token):
 def sessions_delete_all(username):
     with _reg_db() as db:
         db.execute("DELETE FROM sessions WHERE username=?", (username,))
+def _pw_policy(pw):
+    # T-B15 (R9 B15): house standard = signup's 14-char floor. New passwords
+    # only - existing accounts keep working (same stance as signup).
+    if not isinstance(pw, str) or len(pw) < 14:
+        return "password: minimum 14 characters"
+    return None
+
+def registry_set_password(uid, new_pw):
+    # T-B15 (R9 B15): salt+hash exactly like registry_create_user, then
+    # logout-all - a credential change kills every session it authenticated.
+    # Returns the username, or None when the uid does not exist.
+    salt = os.urandom(16).hex()
+    with _reg_db() as db:
+        row = db.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+        if row is None:
+            return None
+        db.execute("UPDATE users SET salt=?, pw_hash=? WHERE id=?", (salt, _hash_pw(new_pw, salt), uid))
+    sessions_delete_all(row["username"])
+    return row["username"]
+
+def _cli_reset_password(argv):
+    # T-B15 (R9 B15): operator recovery for a locked-out account (usually the
+    # owner). Dispatched from main() AFTER init_registry(); a short sqlite
+    # write is safe alongside the running daemon. Prints the temporary
+    # password once - it is not stored anywhere in plaintext.
+    if "--reset-password" not in argv:
+        print("usage: marahome.py --reset-password <username>", file=sys.stderr)
+        return 2
+    _i = argv.index("--reset-password")
+    name = argv[_i + 1] if _i + 1 < len(argv) else ""
+    if not name or name.startswith("-"):
+        print("usage: marahome.py --reset-password <username>", file=sys.stderr)
+        return 2
+    u = registry_get_user(name)
+    if not u:
+        print("no such user: %s" % name, file=sys.stderr)
+        return 1
+    temp = os.urandom(12).hex()
+    if registry_set_password(u["id"], temp) is None:
+        print("no such user: %s" % name, file=sys.stderr)
+        return 1
+    print("Password reset for '%s'." % u["username"])
+    print("Temporary password (shown ONCE): %s" % temp)
+    print("All sessions for this account were signed out.")
+    return 0
 
 def rotate_user_id(username):
     # P3.3 S3e: logout-all reissues the account id (K80 08:42) - passport
@@ -2574,6 +2892,12 @@ def _user_persona_block(username):
     authority is daemon-enforced, not text in this block."""
     if not username:
         return ""
+    # B16 (round-9): Tier-2 projection switch. OFF means this share clone's
+    # model never sees the persona text - the creation-time copy stays parked
+    # in the clone's own settings row (flip back ON restores it; nothing is
+    # deleted). This is a request-time read, so the switch is instantly live.
+    if not _share_tier_projected(username, "project_tier2"):
+        return ""
     parts = []
     ci = get_setting("custom_instructions", "", username) or ""
     if ci:
@@ -2692,7 +3016,7 @@ def _est_prompt_tokens(username):
         + _tool_reference_block(effective_tool_names(username), True, username)}])
 
 
-def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status=None, username=None, tool_names=None, tools_allowed=True) -> list:
+def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status=None, username=None, tool_names=None, tools_allowed=True, gid=None) -> list:
     """
     Assemble the API message list: system prompt (+ latest compaction
     handoff if one exists) + recent uncompacted history.
@@ -2724,7 +3048,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
                         msg["_text"] = text_repr
             msgs.append(msg)
 
-    total = messages_token_count([{"content": system_prompt_for(username)}] + msgs)
+    total = messages_token_count([{"content": system_prompt_for(username, gid)}] + msgs)
     # S4e: context window is a per-user setting (128K floor, 1M cap)
     _budget = ctx_budget(username)
     # S4f9: the trigger threshold is a per-user setting (a/o only;
@@ -2747,7 +3071,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
                 except Exception:
                     pass
 
-    sys_text = system_prompt_for(username)  # R7a: per-principal projection
+    sys_text = system_prompt_for(username, gid)  # R7a: per-principal (+ B5 per-visit) projection
     # P3.3 S3n: per-user agent name (CORE seed deploy, K80-approved
     # 2026-09-16). The lite instance is multi-user and its seed carries
     # the line "Your name is your agent_name."; the model must see a
@@ -6291,19 +6615,20 @@ F22_MAINT_MAX_BYTES = 1024 * 1024 * 1024  # A4 (round-9): CLI maintenance
                                    # would accept an API-sized container.
 
 def _f22_vkey(s):
-    # '0.5u' -> (0, 5, 'u') for downgrade comparison; junk -> (0,0,'') (oldest).
-    try:
-        maj, rest = str(s).split(".", 1)
-        minor = ""
-        tail = ""
-        for ch in rest:
-            if ch.isdigit():
-                minor += ch
-            else:
-                tail += ch
-        return (int(maj), int(minor or 0), tail)
-    except Exception:
-        return (0, 0, "")
+    # R9-B1 fix: the old inline parser glued digits that FOLLOWED the build
+    # letter onto the minor number -- "0.6u2" parsed as (0,62,'u') and
+    # "0.6j1" as (0,61,'j'), both sorting ABOVE "0.6v"=(0,6,'v') -- so the
+    # f22_verify downgrade guard refused backups taken on 0.6u2/0.6j1 as
+    # "newer than 0.6v". Now delegates to _f20_vkey, the updater's robust
+    # parser (longest leading digit run first, suffix compared as suffix):
+    # 0.6u2/0.6j1 correctly sort below 0.6v, while genuinely newer sources
+    # (0.6v2, 0.7) are still refused. Missing/junk src_version parses to 0
+    # -- still the oldest key, restore still allowed, matching the old
+    # junk -> (0,0,'') posture. Known nit inherited with the parser:
+    # lexicographic suffix compare (u10 < u9) -- tracked centrally so one
+    # fix improves both call sites.
+    k = _f20_vkey(s)
+    return k if k is not None else _f20_vkey("0")
 
 def _f22_backup_key(password, salt_bytes):
     return _f22_hl.pbkdf2_hmac("sha256", password.encode("utf-8"), salt_bytes,
@@ -7187,6 +7512,8 @@ LOG_CATALOG = {
     "daemon.shutdown":    ("basic", "info",    "Daemon shutdown requested", "pid"),
     "auth.login.success": ("basic", "info",    "A login on this account succeeded", "-"),
     "auth.login.failure": ("basic", "warning", "A login on this username failed (no password is ever recorded)", "reason"),
+    "auth.password.change": ("basic", "info", "The account password was changed; every session was signed out", "-"),
+    "auth.password.change.failure": ("basic", "warning", "A password change attempt failed (old password wrong)", "reason"),
     "auth.logout":        ("basic", "info",    "A session on this account logged out", "-"),
     "auth.signup":        ("basic", "info",    "Account created via signup (awaits approval)", "-"),
     "invite.create":      ("basic", "info",    "Owner created an invite (the code itself is never recorded)", "kind, role"),
@@ -7256,7 +7583,10 @@ def log_event(username, code, **meta):
     not take down a chat turn."""
     try:
         ent = LOG_CATALOG.get(code)
-        if not ent or not username:
+        if not ent:
+            log.warning("log_event: code %r is not in LOG_CATALOG - dropped (register it where the catalog is extended)", code)
+            return
+        if not username:
             return
         lvl = _logs_level(username)
         if lvl == "off" or (ent[0] == "verbose" and lvl != "verbose"):
@@ -7725,6 +8055,8 @@ import hashlib as _f19_hashlib  # F18 scar honored: this block owns its imports
 import json as _f19_json
 import html as _f19_html
 from threading import Lock as _f19_Lock
+import secrets as _f19_secrets  # R9-B4/N1: one-time setup token (block owns its imports, F18 scar)
+import urllib.parse as _f19_up  # R9-B4: ?t= token read
 from datetime import datetime as _f19_dt, timezone as _f19_tz  # U33 scar: block owns EVERY named symbol - core imports datetime but NOT timezone; a bare timezone here NameErrors straight into a silent try/except
 
 _SETUP_RISK_TEXT = """THE THINGS YOU ARE AGREEING TO, IN PLAIN LANGUAGE
@@ -7755,16 +8087,38 @@ consequences as the operator."""
 _F19_RISK_SHA = _f19_hashlib.sha256(_SETUP_RISK_TEXT.encode("utf-8")).hexdigest()
 _F19_LOCK = _f19_Lock()  # serializes the zero-registry weld check + insert
 
-def _f19_empty_registry():
-    # True only when the users table is provably empty. Any DB error returns
-    # False: the wizard must not open a second owner-creation window just
-    # because the registry blipped, and a broken registry will fail loudly
-    # in the step-1 transaction anyway.
+_SETUP_TOKEN = None  # R9-B4/N1: one-time first-boot claim token (non-loopback bind only)
+def _f19_no_owner():
+    # R9-B4: the weld predicate is "no ACTIVE OWNER", not "no rows". One
+    # anonymous signup used to weld /setup shut forever on a fresh box. Any DB
+    # error returns False: the wizard must not open a second owner-creation
+    # window just because the registry blipped (same fail-closed stance as the
+    # old empty-registry weld), and a broken registry fails loudly in the
+    # step-1 transaction anyway.
     try:
         with _reg_db() as db:
-            return db.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+            return db.execute("SELECT COUNT(*) FROM users WHERE role='owner' AND status='active'").fetchone()[0] == 0
     except Exception:
         return False
+def _f19_setup_token_init():
+    """main(): mint once per boot while no owner exists AND HOST is not loopback
+    (N1). A box reachable from the wire BEFORE setup must not be claimable by
+    whoever gets there first - the claim needs the daemon journal."""
+    global _SETUP_TOKEN
+    if _f19_no_owner() and not _host_is_loopback(HOST):
+        _SETUP_TOKEN = _f19_secrets.token_urlsafe(24)
+        log.warning("SETUP TOKEN (first boot, one use): %s - open /setup?t=<token>", _SETUP_TOKEN)
+def _f19_setup_token_ok(presented):
+    if _SETUP_TOKEN is None:
+        return True   # loopback bind, or token already spent: the console is the credential
+    return isinstance(presented, str) and hmac.compare_digest(presented.encode(), _SETUP_TOKEN.encode())
+def _f19_token_from_req(h):
+    # Accept ?t=<token> on setup requests (the wizard page forwards it; curl
+    # can use it too). Malformed query = empty string = fail closed.
+    try:
+        return (_f19_up.parse_qs(_f19_up.urlparse(h.path).query).get("t") or [""])[0]
+    except Exception:
+        return ""
 
 def _f19_setup_page():
     opts = "".join('<option value="%s">%s</option>' % (_f19_html.escape(p[0]), _f19_html.escape(p[1]))
@@ -7775,9 +8129,11 @@ def _f19_setup_page():
             .replace("__RISK_SHA__", _F19_RISK_SHA))
 
 def _f19_setup_owner(h):
+    global _SETUP_TOKEN
     # The only account-creation path that answers to an anonymous visitor,
-    # open only while the registry is empty. Everything else about account
-    # lifecycle stays behind signup+approval.
+    # open only while NO ACTIVE OWNER exists (R9-B4). On a non-loopback first
+    # boot it also needs the one-time journal token (N1). Everything else
+    # about account lifecycle stays behind signup+approval.
     if not _rate_allow("setup|" + _client_ip(h), 6, 2):
         h._json(429, {"error": "too many attempts - slow down"})
         return
@@ -7791,6 +8147,11 @@ def _f19_setup_owner(h):
         return
     if not isinstance(body, dict):
         h._json(400, {"error": "JSON body must be an object"})
+        return
+    if not _f19_setup_token_ok(body.get("setup_token") or _f19_token_from_req(h)):
+        # N1 (R9-B4): on a non-loopback first boot the claim must come from
+        # someone who can read the daemon journal. Loopback binds skip this.
+        h._json(403, {"error": "setup token missing or wrong - first boot on a non-loopback bind prints a one-time token to the daemon journal"})
         return
     if body.get("risk_ack") is not True or str(body.get("risk_sha") or "") != _F19_RISK_SHA:
         # The ack must reference THIS build's risk text. A stale wizard tab
@@ -7819,10 +8180,11 @@ def _f19_setup_owner(h):
                 h._json(503, {"error": "registry busy - try again in a moment"})
                 return
             try:
-                n = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                n = db.execute("SELECT COUNT(*) FROM users WHERE role='owner' AND status='active'").fetchone()[0]
                 if n:
-                    # The weld, re-checked inside the transaction: two racing
-                    # browsers cannot both mint an owner.
+                    # The weld, re-checked inside the transaction (R9-B4: the
+                    # owner predicate - a pending signup row must NOT block the
+                    # claim): two racing browsers cannot both mint an owner.
                     db.execute("ROLLBACK")
                     h._json(403, {"error": "this instance is already initialized - the wizard is closed"})
                     return
@@ -7857,6 +8219,7 @@ def _f19_setup_owner(h):
             log.exception("R1: post-wizard memory migration failed (non-fatal)")
         reload_identity()                 # SYSTEM_PROMPT + _SP_CACHE re-derived
         log.info("R1: DAEMON_OWNER promoted to wizard owner %r", username)
+    _SETUP_TOKEN = None  # N1: one use - the claim is spent the moment an owner exists
     tok = session_create(username, slug, uid)
     h._json(200, {"ok": True, "username": username, "role": "owner",
                   "message": "owner created - the wizard is now closed"}, cookie=_session_cookie(tok, h._cookie_secure()))
@@ -8054,7 +8417,8 @@ $("b2").onclick=function(){
   if($("pw1").value!==$("pw2").value){e.textContent="Passwords do not match.";return}
   if($("pw1").value.length<14){e.textContent="Password needs at least 14 characters.";return}
   $("b2").disabled=true;
-  post("/api/setup/owner",{risk_ack:true,risk_sha:RISK_SHA,username:$("uname").value.trim(),password:$("pw1").value,display_name:$("dname").value.trim(),agent_name:$("aname").value.trim()}).then(function(r){
+  post("/api/setup/owner",{risk_ack:true,risk_sha:RISK_SHA,setup_token:((location.search.match(/[?&]t=([^&]*)/)||[])[1]||""),username:
+$("uname").value.trim(),password:$("pw1").value,display_name:$("dname").value.trim(),agent_name:$("aname").value.trim()}).then(function(r){
     $("b2").disabled=false;
     if(r.code===409&&r.j.reload){e.textContent=r.j.error;return}
     if(r.code!==200||!r.j.ok){e.textContent=r.j.error||("failed (HTTP "+r.code+")");return}
@@ -8998,7 +9362,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "memory",
-            "description": "Read or append to your own memory files (markdown). Each principal's memory is private to them - other accounts on this instance can never see or write it. They live in your system prompt, persist across conversations, and are visible to your principal in Settings. Actions: list (see your files), read (one file), append (add a fact). Files over 32KB trigger a warning: they ship in every request and eat the context budget. 256KB per-file ceiling.",
+            "description": "Read or append to your own memory files (markdown). Each principal's memory is private to them - other accounts on this instance can never see or write it. In a share clone, memory is layered: the copied seed is read-only, each guest visit files into its own private partition while the history box is off, and one shared room layer applies while it is on. They live in your system prompt, persist across conversations, and are visible to your principal in Settings. Actions: list (see your files), read (one file), append (add a fact). Files over 32KB trigger a warning: they ship in every request and eat the context budget. 256KB per-file ceiling.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -9432,7 +9796,7 @@ def _memory_warn(size):
             "conversation and push older history into compaction sooner. "
             "Keep it signal, not transcript." % (size, size // 4))
 
-def _tool_memory(args: dict, username=None) -> str:
+def _tool_memory(args: dict, username=None, conv_id=None) -> str:
     """S4f5 + R7a: the agent's own memory files, NAMESPACED PER PRINCIPAL.
     list | read | append. Every action is scoped to that principal's
     directory - a resident's Mara can neither read nor write the owner's
@@ -9448,6 +9812,12 @@ def _tool_memory(args: dict, username=None) -> str:
         return ("Memory is turned off for this share. Chat stays private in "
                 "both directions, but nothing is remembered between "
                 "conversations here.")
+    if _is_share_principal(username):
+        # B5: a share clone's memory plane is LAYERED (seed read-only, room
+        # while history is ON, one private partition per visit while it is
+        # OFF). The gid comes from the conversation's own stamp - never from
+        # the request. Fail-closed: no valid write layer, no write.
+        return _share_memory_tool(args, action, name, username, conv_id)
     md = _user_memory_dir(username)
     if md is None:
         return "Error: no valid user context for memory."
@@ -9482,6 +9852,89 @@ def _tool_memory(args: dict, username=None) -> str:
                         "no longer matters, then append the rest." % (name, size, MEMORY_FILE_CAP))
             md.mkdir(parents=True, exist_ok=True)
             md.chmod(0o700)
+            p.write_text(merged)
+            reload_identity()
+            return ("Appended %d bytes to %s (%d bytes total). It is now part of "
+                    "your system prompt.%s" % (len(content), name, size, _memory_warn(size)))
+    return "Error: unknown action %r (use list, read, or append)" % action
+def _share_memory_tool(args, action, name, username, conv_id):
+    """B5: the memory tool for SHARE principals. Layers (see
+    _share_mem_read_dirs): seed (the creation-time copy, read-only FOREVER -
+    appends file under the visit, they never mutate the seed), room (the
+    write layer only while history is ON), visits/<gid> (this conversation's
+    private partition while history is OFF). Writes land in ONE layer - the
+    active write layer - and fail closed when there is none. Reads see seed
+    first, then the active layer; nothing else is reachable from here."""
+    gid = _conv_guest_id(conv_id, username)
+    wdir = _share_mem_write_dir(username, gid)
+    base = _share_mem_dir(username)
+    if base is None:
+        return "Error: no valid share memory namespace."
+    if action == "list":
+        lines = []
+        for d, lab in _share_mem_read_dirs(username, gid):
+            if d.is_dir():
+                for f in sorted(d.glob("*.md")):
+                    try:
+                        size = f.stat().st_size
+                    except Exception:
+                        size = 0
+                    lines.append("%s%s (%d bytes)" % (lab, f.name, size))
+        if lines:
+            return "\n".join(lines)
+        return "No memory files yet. Create one with action=append."
+    if not name or len(name) > 100 or name != name.strip() or name.startswith(".") \
+            or "/" in name or not name.endswith(".md"):
+        return "Error: invalid memory file name %r (basename only, must end in .md)" % name
+    if action == "read":
+        # seed first (a copied original wins a name clash), then the layer
+        # this conversation actively writes to. No other layer is readable.
+        p = base / name
+        if not p.is_file() and wdir is not None:
+            p = wdir / name
+        if not p.is_file():
+            return "Memory file not found: %s" % name
+        return p.read_text()
+    if action == "append":
+        if wdir is None:
+            return ("Memory can't be filed right now: this conversation has no "
+                    "private visit partition to write under. Facts stay in the "
+                    "chat itself.")
+        content = str(args.get("content") or "")
+        if not content.strip():
+            return "Error: nothing to append (content is empty)."
+        if not content.endswith("\n"):
+            content += "\n"
+        with _MEMORY_LOCK:
+            p = wdir / name
+            existing = p.read_text() if p.exists() else ""
+            if existing and not existing.endswith("\n"):
+                existing += "\n"
+            merged = existing + content
+            size = len(merged.encode("utf-8"))
+            if size > MEMORY_FILE_CAP:
+                return ("Error: append refused - %s would be %d bytes and the "
+                        "per-file ceiling is %d bytes. Read it and trim what "
+                        "no longer matters, then append the rest." % (name, size, MEMORY_FILE_CAP))
+            # B5 seed immutability: the write layer is room/ or visits/<gid>/
+            # - NEVER the seed base. A same-name append beside a seed file
+            # lands in the active layer; the seed copy keeps its bytes.
+            # VISIT_MAX_BYTES bounds the whole active layer in BOTH modes
+            # (room mode included - the ceiling is per active layer).
+            old = p.stat().st_size if p.is_file() else 0
+            used = 0
+            if wdir.is_dir():
+                for f in wdir.glob("*.md"):
+                    try:
+                        used += f.stat().st_size
+                    except Exception:
+                        pass
+            if used - old + size > VISIT_MAX_BYTES:
+                return ("Error: append refused - this share's active memory "
+                        "layer would top %d bytes (the per-visit ceiling). "
+                        "Read what you wrote and keep only signal." % VISIT_MAX_BYTES)
+            wdir.mkdir(parents=True, exist_ok=True)
+            wdir.chmod(0o700)
             p.write_text(merged)
             reload_identity()
             return ("Appended %d bytes to %s (%d bytes total). It is now part of "
@@ -9581,7 +10034,8 @@ def execute_tool(name: str, args: dict, username=None, conv_id=None, files_sink=
         elif name == "web_fetch":
             return _tool_web_fetch(args, username)
         elif name == "memory":
-            return _tool_memory(args, username)
+            # B5: conv_id rides so share clones derive their visit layer.
+            return _tool_memory(args, username, conv_id=conv_id)
         elif name == "recall":
             return _tool_recall(args, username, conv_id=conv_id)
         elif name in ("nextcloud_list", "nextcloud_read"):
@@ -9748,7 +10202,7 @@ def ctx_budget(username):
 # check and 127.0.0.1 at the connect (the P1-A docstring itself called this
 # documented imperfection). These handlers close the window where it is
 # actually exploited: inside the connection. One resolution, every answer
-# vetted, dial a vetted IP, while SNI, Host and certificate verification
+# vetted, dial vetted IPs in order, while SNI, Host and certificate
 # STAY on the original hostname (the discipline _web_request already keeps
 # for web_fetch). Policies:
 #   "public" - every answer must be is_global (mirrors _custom_base_blocked
@@ -9771,9 +10225,18 @@ def _p1j_vet(host, port, policy):
             (".local", ".internal", ".localhost", ".home.arpa"))):
         raise urllib.error.URLError("pinned connect: internal hostname refused")
     try:
-        ans = sorted({i[4][0] for i in _p1j_sock.getaddrinfo(h, port)})
+        infos = _p1j_sock.getaddrinfo(h, port)
     except Exception:
         raise urllib.error.URLError("pinned connect: " + h + " does not resolve (fail closed)")
+    # R9/B10: keep EVERY answer in resolver order (getaddrinfo RFC 6724
+    # preference) and dedupe WITHOUT sorting - lexicographic order can put a
+    # dead IPv6 literal ahead of a live IPv4. The list IS the contract:
+    # connect() walks it until one address dials.
+    ans = []
+    for _i in infos:
+        _a = _i[4][0]
+        if _a not in ans:
+            ans.append(_a)
     if not ans:
         raise urllib.error.URLError("pinned connect: " + h + " resolves to nothing")
     for a in ans:
@@ -9785,7 +10248,7 @@ def _p1j_vet(host, port, policy):
             raise urllib.error.URLError("pinned connect: internal-reserved address")
         if policy == "public" and not ip.is_global:
             raise urllib.error.URLError("pinned connect: non-public DNS answer")
-    return ans[0]
+    return ans  # R9/B10: every vetted answer, resolver order (list)
 _P1J_CONN_CACHE = {}
 def _p1j_conn_class(base_cls, policy):
     key = (base_cls, policy)
@@ -9807,9 +10270,19 @@ def _p1j_conn_class(base_cls, policy):
                 # V05 alternative) - do NOT re-open this branch.
                 raise urllib.error.URLError("proxy tunnel disallowed by IP policy")
             port = self.port if self.port is not None else (443 if is_https else 80)
-            ip = _p1j_vet(self.host, port, policy)
-            sock = _p1j_sock.create_connection((ip, port), self.timeout,
-                                               self.source_address)
+            # R9/B10: walk every vetted answer in resolver order until one
+            # connects - a dead first address must not fail the whole call.
+            sock = None
+            last = None
+            for ip in _p1j_vet(self.host, port, policy):
+                try:
+                    sock = _p1j_sock.create_connection((ip, port), self.timeout,
+                                                       self.source_address)
+                    break
+                except OSError as e:
+                    last = e
+            if sock is None:
+                raise last or OSError("pinned connect: no address connected")
             if is_https:
                 # cert + SNI stay on the ORIGINAL hostname: pinning the IP
                 # must NEVER mean pinning around the certificate
@@ -11109,244 +11582,255 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
 
     hb = Thread(target=send_heartbeat, daemon=True)
     hb.start()
+    try:
 
-    def _mark_first():
-        if not first_token["done"]:
-            first_token["done"] = True
+        def _mark_first():
+            if not first_token["done"]:
+                first_token["done"] = True
 
-    final_text = ""
-    reasoning_acc = []
-    tool_log = []
-    resp_ref = {}
-    # P1-G/T (round-5 audit Finding T): provider-stream byte budgets.
-    # timeout=300 is a PER-READ socket timeout, not a total - a provider
-    # that drips stays connected forever while the accumulators grow. A
-    # hostile or broken stream must fail the turn with a message, never
-    # OOM the box. Counts are UTF-8 bytes of what the stream delivers.
-    _p1g_c = [0, 0]  # content bytes, reasoning bytes (the BYTE budgets
-                     # stay cumulative across the turn on purpose: 10 MB
-                     # total is as pathological as 10 MB in one stream)
-    _p1g_turn = [0]  # P1-H/U: whole-turn tool-call ceiling counter
+        final_text = ""
+        reasoning_acc = []
+        tool_log = []
+        resp_ref = {}
+        # P1-G/T (round-5 audit Finding T): provider-stream byte budgets.
+        # timeout=300 is a PER-READ socket timeout, not a total - a provider
+        # that drips stays connected forever while the accumulators grow. A
+        # hostile or broken stream must fail the turn with a message, never
+        # OOM the box. Counts are UTF-8 bytes of what the stream delivers.
+        _p1g_c = [0, 0]  # content bytes, reasoning bytes (the BYTE budgets
+                         # stay cumulative across the turn on purpose: 10 MB
+                         # total is as pathological as 10 MB in one stream)
+        _p1g_turn = [0]  # P1-H/U: whole-turn tool-call ceiling counter
 
-    def _next_line(response, cancelled):
-        """One streamed line at a time. If the kill-switch watchdog closed
-        the socket while we were blocked in prefill, next() raises — that
-        exception only counts as a stop, never as a real failure."""
-        try:
-            return next(response)
-        except StopIteration:
-            return None
-        except Exception:
-            if cancelled is None or not cancelled.is_set():
-                raise
-            return None
-    for iteration in range(MAX_TOOL_ITERATIONS):
-        if cancel is not None and cancel.is_set():
-            break
-        # Build API request (S4f2: params present only when configured;
-        # extra_params is consumed by the provider layer, never sent raw).
-        payload = {
-            "model": model,
-            "messages": messages,
-            "stream": True,
-        }
-        if temperature is not None:
-            payload["temperature"] = temperature
-        if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
-        if top_p is not None:
-            payload["top_p"] = top_p
-        payload["extra_params"] = extra_params
-        log.info("model request: model=%s temperature=%s top_p=%s max_tokens=%s extra=%s",
-                 model,
-                 "unset" if temperature is None else temperature,
-                 "unset" if top_p is None else top_p,
-                 "unset" if max_tokens is None else max_tokens,
-                 json.dumps(extra_params)[:200] if extra_params else "none")
-        # P3.3 S2: agent power = owner power. Non-admins get chat, no tools.
-        # P3.3 S3p-v2: the instance tier filters what is offered (user tier =
-        # web_search + web_fetch only); the dispatch guard enforces the same set.
-        if allow_tools and iteration < MAX_TOOL_ITERATIONS - 1:
-            offered = [t for t in TOOLS if tool_names is None or t["function"]["name"] in tool_names]
-            if tool_names is not None and SHARE_ASK_NAME in tool_names:
-                # S06r: the ask pseudo-tool rides OUTSIDE the TOOLS tier
-                # universe on purpose - it grants nothing and belongs to no
-                # real principal. It is only ever in tool_names for a live,
-                # present share clone (see _share_effective_tools).
-                offered = offered + [SHARE_ASK_SCHEMA]
-            if offered:
-                payload["tools"] = offered
-                payload["tool_choice"] = "auto"
-
-        # S4e: the provider layer builds the request (URL + auth + native
-        # body conversion). The shared file key is not consulted.
-        req = build_model_request(model_cfg, payload)
-
-        # Parse streaming response — forward tokens as they arrive
-        full_content = []
-        tool_calls_acc = {}  # index → {id, name, arguments}
-        _p1g_argb = {}  # P1-G/T: per-tool-call argument bytes
-        _p1g_tc = [0]   # P1-H/U: per-STREAM distinct tool-call count
-        finish_reason = None
-
-        with _provider_urlopen(model_cfg, req, timeout=300) as resp:  # P1-C/F2
-            resp_ref["r"] = resp
-            # S4e: both wire formats feed the one proven OAI-shaped chunk
-            # loop below (Anthropic SSE is converted to OAI chunks on the
-            # way in, so the delta handling never branches).
-            def _s4e_lines():
-                return _next_line(resp, cancel)
-            if model_cfg["native"]:
-                chunk_iter = iter_anthropic_chunks(_line_iter(resp, _s4e_lines))
-            else:
-                chunk_iter = _iter_oai_chunks(resp, _s4e_lines)
-            for chunk in chunk_iter:
-                choices = chunk.get("choices", [])
-                if not choices:
-                    continue
-                delta = choices[0].get("delta", {})
-                finish_reason = choices[0].get("finish_reason", finish_reason)
-
-                # Reasoning (chain of thought) - stream it; the owner wants to see it
-                reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                if reasoning:
-                    _p1g_c[1] += len(reasoning.encode("utf-8", "ignore"))
-                    if _p1g_c[1] > 10485760:
-                        raise RuntimeError("provider response exceeded the 10 MB reasoning byte budget (P1-G/T)")
-                    _mark_first()
-                    reasoning_acc.append(reasoning)
-                    send_event("reasoning", {"content": reasoning})
-
-                # Content — stream it live
-                if delta.get("content"):
-                    _p1g_c[0] += len(delta["content"].encode("utf-8", "ignore"))
-                    if _p1g_c[0] > 10485760:
-                        raise RuntimeError("provider response exceeded the 10 MB content byte budget (P1-G/T)")
-                    _mark_first()
-                    full_content.append(delta["content"])
-                    send_event("message", {"content": delta["content"]})
-
-                # Accumulate tool calls (only complete fragments, so nothing
-                # is sent to the client until the turn actually ends on them)
-                if delta.get("tool_calls"):
-                    _mark_first()
-                    for tc in delta["tool_calls"]:
-                        idx = tc.get("index", 0)
-                        if idx not in tool_calls_acc:
-                            _p1g_tc[0] += 1
-                            if _p1g_tc[0] > 64:
-                                raise RuntimeError("provider stream exceeded 64 distinct tool-call indexes (P1-G/T)")
-                            _p1g_turn[0] += 1  # P1-H/U: separate, explicit
-                            if _p1g_turn[0] > 200:
-                                raise RuntimeError("turn exceeded 200 tool calls across all iterations (P1-H/U)")
-                            tool_calls_acc[idx] = {"id": "", "name": "", "arguments": ""}
-                            _p1g_argb[idx] = 0
-                        if tc.get("id"):
-                            tool_calls_acc[idx]["id"] = tc["id"]
-                        if tc.get("function", {}).get("name"):
-                            tool_calls_acc[idx]["name"] = tc["function"]["name"]
-                        if tc.get("function", {}).get("arguments"):
-                            _p1g_argb[idx] = _p1g_argb.get(idx, 0) + len(tc["function"]["arguments"].encode("utf-8", "ignore"))
-                            if _p1g_argb[idx] > 2097152:
-                                raise RuntimeError("provider tool-call arguments exceeded the 2 MB byte budget (P1-G/T)")
-                            tool_calls_acc[idx]["arguments"] += tc["function"]["arguments"]
-
-        if cancel is not None and cancel.is_set():
-            send_event("stopped", {})
-            return "".join(full_content), "".join(reasoning_acc), tool_log
-
-        # Check if model wants to call tools (P3.3 S2: never for non-admins)
-        if allow_tools and tool_calls_acc and finish_reason == "tool_calls":
-            # Execute each tool call
-            ordered = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
-            messages.append({"role": "assistant", "content": "".join(full_content) or None, "tool_calls": [
-                {
-                    "id": tc["id"],
-                    "type": "function",
-                    "function": {"name": tc["name"], "arguments": tc["arguments"]}
-                }
-                for tc in ordered
-            ]})
-
-            for idx, tc in sorted(tool_calls_acc.items()):
-                if cancel is not None and cancel.is_set():
-                    send_event("stopped", {})
-                    return "".join(full_content), "".join(reasoning_acc), tool_log
-                # B19/H07: revocation is enforced LIVE at every side-effecting
-                # dispatch - the turn-start set above is only a snapshot. A
-                # break, role change, share disable, presence timeout or
-                # grant removal landing mid-turn stops the turn HERE, before
-                # the tool runs. _b19_still_allowed fails closed.
-                if username and not _b19_still_allowed(username, tc["name"]):
-                    log_event(username, "tool.call.denied", tool=tc["name"],
-                              iteration=iteration, reason="revoked-mid-turn")
-                    first_token["done"] = True
-                    hb.join(timeout=0)
-                    send_event("error", {"message": "Access revoked mid-turn - this tool call was refused and the turn was ended."})
-                    return "".join(full_content), "".join(reasoning_acc), tool_log
-                # P3.3 S3p-v2: dispatch guard - the tier filter is enforced here,
-                # not just in the offered payload (defense in depth).
-                if tool_names is not None and tc["name"] not in tool_names:
-                    result = "DENIED: tool not available on this instance (tier restriction or disabled by your principal)"
-                    log.warning("  Tool %s denied (tier filter or disabled)", tc["name"])
-                    log_event(username, "tool.call.denied", tool=tc["name"], iteration=iteration)
-                    tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:500], "result": result})
-                    send_event("tool_result", {"name": tc["name"], "result": result})
-                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
-                    continue
-                # Notify client of tool call
-                send_event("tool_call", {"name": tc["name"], "arguments": tc["arguments"][:500]})
-                log.info("  Tool: %s", tc["name"])
-                _f4_t0 = time.time()
-                _f24_pre = len(files_sink) if files_sink is not None else 0
-                try:
-                    result = execute_tool(tc["name"], json.loads(tc["arguments"]) if tc["arguments"] else {}, username, conv_id=conv_id, files_sink=files_sink)
-                except Exception as _f4e:
-                    log_event(username, "tool.call.error", tool=tc["name"],
-                              error_class=type(_f4e).__name__,
-                              duration_ms=int((time.time() - _f4_t0) * 1000))
+        def _next_line(response, cancelled):
+            """One streamed line at a time. If the kill-switch watchdog closed
+            the socket while we were blocked in prefill, next() raises — that
+            exception only counts as a stop, never as a real failure."""
+            try:
+                return next(response)
+            except StopIteration:
+                return None
+            except Exception:
+                if cancelled is None or not cancelled.is_set():
                     raise
-                log_event(username, "tool.call.ok", tool=tc["name"],
-                          duration_ms=int((time.time() - _f4_t0) * 1000),
-                          result_bytes=len(result.encode("utf-8", "replace")),
-                          iteration=iteration)
-                cap = 8000 if tc["name"] == "read_file" else 2000
-                tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:500], "result": result[:cap]})
-                # Notify client of tool result
-                _f24_payload = {"name": tc["name"], "result": result[:cap]}
-                if tc["name"] == "send_file" and files_sink is not None and len(files_sink) > _f24_pre:
-                    _f24_f = files_sink[-1]
-                    _f24_payload["sent_file"] = {"id": _f24_f["id"], "name": _f24_f["name"],
-                                                 "size": _f24_f["size"], "kind": _f24_f["kind"]}
-                send_event("tool_result", _f24_payload)
-                # Add tool result to messages
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tc["id"],
-                    "content": result[:50000],
-                })
+                return None
+        for iteration in range(MAX_TOOL_ITERATIONS):
+            if cancel is not None and cancel.is_set():
+                break
+            # Build API request (S4f2: params present only when configured;
+            # extra_params is consumed by the provider layer, never sent raw).
+            payload = {
+                "model": model,
+                "messages": messages,
+                "stream": True,
+            }
+            if temperature is not None:
+                payload["temperature"] = temperature
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
+            if top_p is not None:
+                payload["top_p"] = top_p
+            payload["extra_params"] = extra_params
+            log.info("model request: model=%s temperature=%s top_p=%s max_tokens=%s extra=%s",
+                     model,
+                     "unset" if temperature is None else temperature,
+                     "unset" if top_p is None else top_p,
+                     "unset" if max_tokens is None else max_tokens,
+                     json.dumps(extra_params)[:200] if extra_params else "none")
+            # P3.3 S2: agent power = owner power. Non-admins get chat, no tools.
+            # P3.3 S3p-v2: the instance tier filters what is offered (user tier =
+            # web_search + web_fetch only); the dispatch guard enforces the same set.
+            if allow_tools and iteration < MAX_TOOL_ITERATIONS - 1:
+                offered = [t for t in TOOLS if tool_names is None or t["function"]["name"] in tool_names]
+                if tool_names is not None and SHARE_ASK_NAME in tool_names:
+                    # S06r: the ask pseudo-tool rides OUTSIDE the TOOLS tier
+                    # universe on purpose - it grants nothing and belongs to no
+                    # real principal. It is only ever in tool_names for a live,
+                    # present share clone (see _share_effective_tools).
+                    offered = offered + [SHARE_ASK_SCHEMA]
+                if offered:
+                    payload["tools"] = offered
+                    payload["tool_choice"] = "auto"
 
+            # S4e: the provider layer builds the request (URL + auth + native
+            # body conversion). The shared file key is not consulted.
+            req = build_model_request(model_cfg, payload)
+
+            # Parse streaming response — forward tokens as they arrive
+            full_content = []
+            tool_calls_acc = {}  # index → {id, name, arguments}
+            _p1g_argb = {}  # P1-G/T: per-tool-call argument bytes
+            _p1g_tc = [0]   # P1-H/U: per-STREAM distinct tool-call count
+            finish_reason = None
+
+            with _provider_urlopen(model_cfg, req, timeout=300) as resp:  # P1-C/F2
+                resp_ref["r"] = resp
+                # S4e: both wire formats feed the one proven OAI-shaped chunk
+                # loop below (Anthropic SSE is converted to OAI chunks on the
+                # way in, so the delta handling never branches).
+                def _s4e_lines():
+                    return _next_line(resp, cancel)
+                if model_cfg["native"]:
+                    chunk_iter = iter_anthropic_chunks(_line_iter(resp, _s4e_lines))
+                else:
+                    chunk_iter = _iter_oai_chunks(resp, _s4e_lines)
+                for chunk in chunk_iter:
+                    choices = chunk.get("choices", [])
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta", {})
+                    finish_reason = choices[0].get("finish_reason", finish_reason)
+
+                    # Reasoning (chain of thought) - stream it; the owner wants to see it
+                    reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if reasoning:
+                        _p1g_c[1] += len(reasoning.encode("utf-8", "ignore"))
+                        if _p1g_c[1] > 10485760:
+                            raise RuntimeError("provider response exceeded the 10 MB reasoning byte budget (P1-G/T)")
+                        _mark_first()
+                        reasoning_acc.append(reasoning)
+                        send_event("reasoning", {"content": reasoning})
+
+                    # Content — stream it live
+                    if delta.get("content"):
+                        _p1g_c[0] += len(delta["content"].encode("utf-8", "ignore"))
+                        if _p1g_c[0] > 10485760:
+                            raise RuntimeError("provider response exceeded the 10 MB content byte budget (P1-G/T)")
+                        _mark_first()
+                        full_content.append(delta["content"])
+                        send_event("message", {"content": delta["content"]})
+
+                    # Accumulate tool calls (only complete fragments, so nothing
+                    # is sent to the client until the turn actually ends on them)
+                    if delta.get("tool_calls"):
+                        _mark_first()
+                        for tc in delta["tool_calls"]:
+                            idx = tc.get("index", 0)
+                            if idx not in tool_calls_acc:
+                                _p1g_tc[0] += 1
+                                if _p1g_tc[0] > 64:
+                                    raise RuntimeError("provider stream exceeded 64 distinct tool-call indexes (P1-G/T)")
+                                _p1g_turn[0] += 1  # P1-H/U: separate, explicit
+                                if _p1g_turn[0] > 200:
+                                    raise RuntimeError("turn exceeded 200 tool calls across all iterations (P1-H/U)")
+                                tool_calls_acc[idx] = {"id": "", "name": "", "arguments": ""}
+                                _p1g_argb[idx] = 0
+                            if tc.get("id"):
+                                tool_calls_acc[idx]["id"] = tc["id"]
+                            if tc.get("function", {}).get("name"):
+                                tool_calls_acc[idx]["name"] = tc["function"]["name"]
+                            if tc.get("function", {}).get("arguments"):
+                                _p1g_argb[idx] = _p1g_argb.get(idx, 0) + len(tc["function"]["arguments"].encode("utf-8", "ignore"))
+                                if _p1g_argb[idx] > 2097152:
+                                    raise RuntimeError("provider tool-call arguments exceeded the 2 MB byte budget (P1-G/T)")
+                                tool_calls_acc[idx]["arguments"] += tc["function"]["arguments"]
+
+            if cancel is not None and cancel.is_set():
+                send_event("stopped", {})
+                return "".join(full_content), "".join(reasoning_acc), tool_log
+
+            # Check if model wants to call tools (P3.3 S2: never for non-admins)
+            if allow_tools and tool_calls_acc and finish_reason == "tool_calls":
+                # Execute each tool call
+                ordered = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
+                messages.append({"role": "assistant", "content": "".join(full_content) or None, "tool_calls": [
+                    {
+                        "id": tc["id"],
+                        "type": "function",
+                        "function": {"name": tc["name"], "arguments": tc["arguments"]}
+                    }
+                    for tc in ordered
+                ]})
+
+                for idx, tc in sorted(tool_calls_acc.items()):
+                    if cancel is not None and cancel.is_set():
+                        send_event("stopped", {})
+                        return "".join(full_content), "".join(reasoning_acc), tool_log
+                    # B19/H07: revocation is enforced LIVE at every side-effecting
+                    # dispatch - the turn-start set above is only a snapshot. A
+                    # break, role change, share disable, presence timeout or
+                    # grant removal landing mid-turn stops the turn HERE, before
+                    # the tool runs. _b19_still_allowed fails closed.
+                    if username and not _b19_still_allowed(username, tc["name"]):
+                        log_event(username, "tool.call.denied", tool=tc["name"],
+                                  iteration=iteration, reason="revoked-mid-turn")
+                        first_token["done"] = True
+                        hb.join(timeout=0)
+                        send_event("error", {"message": "Access revoked mid-turn - this tool call was refused and the turn was ended."})
+                        return "".join(full_content), "".join(reasoning_acc), tool_log
+                    # P3.3 S3p-v2: dispatch guard - the tier filter is enforced here,
+                    # not just in the offered payload (defense in depth).
+                    if tool_names is not None and tc["name"] not in tool_names:
+                        result = "DENIED: tool not available on this instance (tier restriction or disabled by your principal)"
+                        log.warning("  Tool %s denied (tier filter or disabled)", tc["name"])
+                        log_event(username, "tool.call.denied", tool=tc["name"], iteration=iteration)
+                        tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:500], "result": result})
+                        send_event("tool_result", {"name": tc["name"], "result": result})
+                        messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                        continue
+                    # Notify client of tool call
+                    send_event("tool_call", {"name": tc["name"], "arguments": tc["arguments"][:500]})
+                    log.info("  Tool: %s", tc["name"])
+                    _f4_t0 = time.time()
+                    _f24_pre = len(files_sink) if files_sink is not None else 0
+                    try:
+                        result = execute_tool(tc["name"], json.loads(tc["arguments"]) if tc["arguments"] else {}, username, conv_id=conv_id, files_sink=files_sink)
+                    except Exception as _f4e:
+                        log_event(username, "tool.call.error", tool=tc["name"],
+                                  error_class=type(_f4e).__name__,
+                                  duration_ms=int((time.time() - _f4_t0) * 1000))
+                        raise
+                    log_event(username, "tool.call.ok", tool=tc["name"],
+                              duration_ms=int((time.time() - _f4_t0) * 1000),
+                              result_bytes=len(result.encode("utf-8", "replace")),
+                              iteration=iteration)
+                    cap = 8000 if tc["name"] == "read_file" else 2000
+                    tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:500], "result": result[:cap]})
+                    # Notify client of tool result
+                    _f24_payload = {"name": tc["name"], "result": result[:cap]}
+                    if tc["name"] == "send_file" and files_sink is not None and len(files_sink) > _f24_pre:
+                        _f24_f = files_sink[-1]
+                        _f24_payload["sent_file"] = {"id": _f24_f["id"], "name": _f24_f["name"],
+                                                     "size": _f24_f["size"], "kind": _f24_f["kind"]}
+                    send_event("tool_result", _f24_payload)
+                    # Add tool result to messages
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": result[:50000],
+                    })
+
+                final_text = "".join(full_content)
+                continue  # Next iteration: send tool results back to model
+
+            # No tool calls — this is the final response (already streamed live)
             final_text = "".join(full_content)
-            continue  # Next iteration: send tool results back to model
+            messages.append({"role": "assistant", "content": final_text})
+            first_token["done"] = True
+            hb.join(timeout=0)
+            return final_text, "".join(reasoning_acc), tool_log
 
-        # No tool calls — this is the final response (already streamed live)
-        final_text = "".join(full_content)
-        messages.append({"role": "assistant", "content": final_text})
+        if cancel is not None and cancel.is_set():
+            first_token["done"] = True
+            hb.join(timeout=0)
+            send_event("stopped", {})
+            return final_text, "".join(reasoning_acc), tool_log
+
+        # Max iterations reached
         first_token["done"] = True
         hb.join(timeout=0)
-        return final_text, "".join(reasoning_acc), tool_log
-
-    if cancel is not None and cancel.is_set():
+        send_event("error", {"message": "Max tool iterations reached"})
+        return "[Max tool iterations reached]", "".join(reasoning_acc), tool_log
+    finally:
+        # R9-B2: the heartbeat thread must retire on EVERY escape path.
+        # Exceptions from the provider call, network, the P1-G byte
+        # budgets, or tool-arg json.loads used to escape BEFORE the
+        # terminal teardown sites ran, leaking a 5-second-ping thread
+        # per failed turn (~1,440/day for a failing scheduled task).
+        # This finally is idempotent with the terminal sites' own
+        # teardown (done flag + join(timeout=0), same contract).
         first_token["done"] = True
         hb.join(timeout=0)
-        send_event("stopped", {})
-        return final_text, "".join(reasoning_acc), tool_log
-
-    # Max iterations reached
-    first_token["done"] = True
-    hb.join(timeout=0)
-    send_event("error", {"message": "Max tool iterations reached"})
-    return "[Max tool iterations reached]", "".join(reasoning_acc), tool_log
 
 # ─── Web UI ──────────────────────────────────────────────────────────────────
 WEB_UI_CHAT = """<!DOCTYPE html>
@@ -13150,7 +13634,7 @@ async function loadSettings() {
     document.getElementById('context_budget').value = s.context_budget || 262144;
     updateBudgetWarn(s);
     document.getElementById('modelKeyStatus').textContent = s.model_key_set ? 'API key: set (write-only)' : 'API key: none — no chat until one is pasted';
-    document.getElementById('v1TokenStatus').textContent = s.v1_token_set ? 'v1 token: set' : 'v1 token: none — /v1 accepts the owner session only';
+    document.getElementById('v1TokenStatus').textContent = s.v1_token_set ? (s.v1_token_weak ? 'v1 token: set (only ' + s.v1_token_len + ' chars - rotate it)' : 'v1 token: set') : 'v1 token: none — /v1 accepts the owner session only';
     onModelProviderChange();
     document.getElementById('custom_instructions').value = s.custom_instructions || '';
     document.getElementById('temperature').value = s.temperature || '';
@@ -13334,6 +13818,7 @@ async function loadTlsCard() {
     '<div class="row"><label>Extra names</label><input id="tlsSan" placeholder="hostnames / IPs your devices will use, e.g. myhome.local or a LAN address" style="max-width:420px"></div>' +
     '<div class="row"><button class="btn" onclick="tlsGenerate()">' + (s.ca_exists ? 'Reissue host cert (CA kept)' : 'Generate local CA + host cert') + '</button> <a class="btn" style="text-decoration:none' + (s.ca_exists ? '' : ';opacity:.5;pointer-events:none') + '" href="api/tls/ca.crt">Download CA certificate</a> <span id="tlsGenMsg" style="font-size:12px"></span></div>' +
     '<div class="hint" style="margin:8px 0">Install the CA once per device (Windows: certutil -addstore or double-click &rarr; install to Trusted Root; macOS/iOS: open the file and install the profile; Android & Linux: per-distro CA install). Then use <b>https://</b> with the names above.</div>' +
+    (s.ca_constrained === false ? '<div class="hint" style="margin:8px 0"><b>This CA predates name constraints.</b> If its key were stolen it could sign certs for ANY site, not just this box. Replacing it is deliberately never silent: delete state/tls/ca.key and ca.crt on the box, click Generate above, then install the new CA on every device.</div>' : '') +
     '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
     '<div class="row"><label>Cert path</label><input id="tlsCert" value="' + esc(s.cert_path) + '" style="max-width:420px" autocomplete="off" placeholder="/etc/ssl/... your fullchain.pem"></div>' +
     '<div class="row"><label>Key path</label><input id="tlsKey" style="max-width:420px" autocomplete="off" placeholder="' + (s.key_path_present ? 'stored (write-only) - retype to replace' : '/etc/ssl/... your privkey.pem') + '"></div>' +
@@ -14471,6 +14956,32 @@ self.addEventListener('fetch', (e) => {
 import threading as _h16_th
 MAX_WORKERS = max(4, int(os.environ.get("MARA_MAX_WORKERS", "64") or 64))
 _TLS_HANDSHAKE_TIMEOUT = 15.0  # T-A3: bound on one server-side TLS handshake
+HEADER_TIMEOUT_S = 15.0  # R9/B9/V12: request line + headers must arrive inside
+                         # this. The long P1-B/H16 guard starts only once a
+                         # full request exists (MaraHandler.parse_request),
+                         # and the header deadline re-arms for EVERY request
+                         # on a keep-alive connection (handle_one_request).
+PER_IP_MAX = max(4, MAX_WORKERS // 4)  # R9/B9: per-address live-socket cap.
+                         # Enforced only when CAIRN faces clients directly
+                         # (TLS mode != proxy): behind a reverse proxy every
+                         # client shares the proxy's address and the proxy
+                         # owns slowloris defence - /help/tls guidance stands.
+_ip_live = {}            # R9/B9: accepted sockets currently held, per peer IP
+_ip_lock = _h16_th.Lock()
+def _ip_admit(ip):
+    with _ip_lock:
+        n = _ip_live.get(ip, 0)
+        if n >= PER_IP_MAX:
+            return False
+        _ip_live[ip] = n + 1
+        return True
+def _ip_release(ip):
+    with _ip_lock:
+        n = _ip_live.get(ip, 1) - 1
+        if n <= 0:
+            _ip_live.pop(ip, None)
+        else:
+            _ip_live[ip] = n
 
 class _BoundedHTTPServer(ThreadingHTTPServer):
     daemon_threads = True  # the historical main() posture now lives with the class
@@ -14478,18 +14989,27 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self._worker_sem = _h16_th.BoundedSemaphore(MAX_WORKERS)
+    def _refuse(self, request):
+        # R9/B9: admission refusal (extracted from process_request, same bytes).
+        # T-A3: on a TLS server the peer is still waiting for a ServerHello;
+        # raw HTTP bytes would be garbage, so the honest 503 is plaintext-only.
+        if self._tls_ctx is None:
+            try:
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
+                                b"Connection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+        self.shutdown_request(request)
     def process_request(self, request, client_address):
         if not self._worker_sem.acquire(blocking=False):
-            # T-A3: on a TLS server the peer is still waiting for a ServerHello;
-            # raw HTTP bytes would be garbage, so the honest 503 is plaintext-only.
-            if self._tls_ctx is None:
-                try:
-                    request.sendall(b"HTTP/1.1 503 Service Unavailable\r\n"
-                                    b"Connection: close\r\nContent-Length: 0\r\n\r\n")
-                except OSError:
-                    pass
-            self.shutdown_request(request)
-            return
+            return self._refuse(request)
+        # R9/B9: per-IP cap AFTER the global slot; an IP refusal hands its
+        # global slot straight back. Skipped in proxy mode, where every
+        # client shares the proxy's address and the proxy owns slowloris
+        # defence (/help/tls guidance unchanged).
+        if _TLS_RUNTIME != "proxy" and not _ip_admit(client_address[0]):
+            self._worker_sem.release()
+            return self._refuse(request)
         _h16_th.Thread(target=self._worker, args=(request, client_address),
                        daemon=True).start()
     def _worker(self, request, client_address):
@@ -14509,14 +15029,40 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
             self.handle_error(request, client_address)
         finally:
             self.shutdown_request(request)
+            if _TLS_RUNTIME != "proxy":  # R9/B9: mirror of the admission
+                _ip_release(client_address[0])  # gate; _TLS_RUNTIME is fixed
+                                                # for the life of the process
             self._worker_sem.release()
 class MaraHandler(BaseHTTPRequestHandler):
     _ui_base = "/"  # T-A6: per-request UI base; _clean_route() owns it
-    timeout = 300  # P1-B/H16: per-connection socket guard. 300s sits exactly
-                   # at the worst legitimate single socket wait (the 300s
-                   # provider read; SSE heartbeats every 20s), so nothing real
-                   # needs more, and a hung socket no longer squanders a
-                   # worker for fifteen minutes. Admission is the semaphore.
+    timeout = HEADER_TIMEOUT_S  # R9/B9/V12: header deadline. The P1-B/H16
+                                # 300s guard (worst legitimate single socket
+                                # wait: the provider read; SSE heartbeats
+                                # every 20s) now starts only ONCE a full
+                                # request line + headers exist, and the
+                                # header deadline re-arms on every request.
+                                # Side effect by design: an idle keep-alive
+                                # connection dies after 15s, not 300 -
+                                # browsers reconnect transparently.
+    def handle_one_request(self):
+        # R9/B9: re-arm the header deadline before EVERY request line, so a
+        # client that sent one good request cannot dribble the next headers
+        # under the extended working timeout of a keep-alive connection.
+        try:
+            self.connection.settimeout(HEADER_TIMEOUT_S)
+        except (OSError, ValueError):
+            pass
+        BaseHTTPRequestHandler.handle_one_request(self)
+    def parse_request(self):
+        _tb9_ok = BaseHTTPRequestHandler.parse_request(self)
+        if _tb9_ok:
+            # R9/B9: headers are in - real work now, back to the P1-B/H16
+            # 300s ceiling (provider reads, SSE waits, body transfers).
+            try:
+                self.connection.settimeout(300)
+            except (OSError, ValueError):
+                pass
+        return _tb9_ok
     def log_message(self, fmt, *args):
         # P1-A/L7 (honesty-page reconciliation): request lines can carry
         # one-time credentials (?code=, oauth ?state=). Scrub values of
@@ -14573,7 +15119,11 @@ class MaraHandler(BaseHTTPRequestHandler):
             strip = own
         _b = strip or own or inst
         self._ui_base = "/" + _b + "/" if _b else "/"
-        return raw[len(strip) + 1:] if strip else raw
+        # T-B12: stash the A6-stripped route; end_headers reads it to put
+        # no-store on /api/* responses. self.path is raw on the wire, so
+        # end_headers cannot re-derive this itself.
+        self._route = raw[len(strip) + 1:] if strip else raw
+        return self._route
     def _html(self, code, content):
         # T-A6: ONE choke point for base injection. Templates keep the
         # historical absolute tokens; they become THIS request's base here.
@@ -14608,6 +15158,26 @@ class MaraHandler(BaseHTTPRequestHandler):
         # origin; a browser must never GUESS that someone's file is script.
         self._resp_started = True  # P1-C/F9: past this point a 500 would be a SECOND response
         self.send_header("X-Content-Type-Options", "nosniff")
+        # T-B12: frame-deny + CSP + Referrer-Policy on EVERY response. The
+        # Settings page is one-click approve / break / install-update - it
+        # must never render inside someone else's frame. The CSP lists only
+        # what this build can keep honestly: no default-src yet, because the
+        # UI still ships inline <script> blocks (script-src would fall back
+        # to default-src and break them) - tighten to nonces later.
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy",
+                         "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+        self.send_header("Referrer-Policy", "same-origin")
+        # T-B12: /api responses carry live state - never cached. _route is
+        # the A6-stripped route (self.path itself is never mutated); before
+        # _clean_route runs (door bounce, protocol errors) it is unset and
+        # the header is skipped - those responses are never /api/ JSON.
+        if getattr(self, "_route", "").startswith("/api/"):
+            self.send_header("Cache-Control", "no-store")
+        # T-B12: HSTS only when THIS socket serves TLS (same truth source as
+        # _cookie_secure; behind a TLS proxy the front end owns HSTS).
+        if TLS_SERVED:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         BaseHTTPRequestHandler.end_headers(self)
     def _read_body(self, cap=None):
         # P1-B (audit: unbounded read + negative Content-Length -> read(-1)
@@ -14650,9 +15220,14 @@ class MaraHandler(BaseHTTPRequestHandler):
             _share_route_get(self, path)
             return
         if path == "/setup":
-            # F19 first-boot wizard: served ONLY while the registry holds zero
-            # accounts. The weld is the registry itself, never a flag.
-            if _f19_empty_registry():
+            # F19 first-boot wizard: served while NO ACTIVE OWNER exists
+            # (R9-B4: a pending signup must never weld the front door shut).
+            # Non-loopback first boot also requires the one-time journal token
+            # (N1) so the first stranger on the wire cannot claim the box.
+            if _f19_no_owner():
+                if not _f19_setup_token_ok(_f19_token_from_req(self)):
+                    self._json(403, {"error": "setup token required - first boot on a non-loopback bind prints a one-time token to the daemon journal (open /setup?t=<token>)"})
+                    return
                 h_page = _f19_setup_page()
                 if h_page is None:
                     self._html(503, "<h1>Setup temporarily unavailable</h1>")
@@ -14667,9 +15242,9 @@ class MaraHandler(BaseHTTPRequestHandler):
         if path == "" or path == "/":
             # P3.3 S2: the house has a locked door now - no session, no room.
             if not self._auth_user():
-                # F19: an empty registry means nobody lives here yet - the
-                # first-boot wizard is the front door until the owner exists.
-                if _f19_empty_registry():
+                # F19/R9-B4: nobody lives here yet = no ACTIVE OWNER (a
+                # pending signup never moves the front door).
+                if _f19_no_owner():
                     self.send_response(302)
                     self.send_header("Location", self._ui_base + "setup")
                     self.end_headers()
@@ -14847,7 +15422,6 @@ class MaraHandler(BaseHTTPRequestHandler):
             with sqlite3.connect(DB_PATH) as db:
                 db.row_factory = sqlite3.Row
                 # F21: model_override rides along so the composer label renders.
-                rows = db.execute("SELECT id, title, created_at, updated_at, model_override, guest_id FROM conversations WHERE user_id=? ORDER BY updated_at DESC LIMIT 100", (u["username"],)).fetchall()
                 # S06 (0.6s): the history box. C03 (0.6v) replaced the old
                 # "most recent one" slice with REAL per-guest isolation:
                 # allow_history=0 (default) => a guest lists ONLY threads
@@ -14855,12 +15429,28 @@ class MaraHandler(BaseHTTPRequestHandler):
                 # sealed until the sharer opens the group room. history=1 =>
                 # full list, group-room consent (K80 ruling 2026-09-25).
                 # Threads stay in the DB either way (merge-back review canon).
-                # Fail closed: a share session with no mintable guest id lists
-                # nothing. Ordinary principals are untouched, byte-for-byte
-                # (guest_id now rides the row dicts; clients read named fields).
+                # V14 (0.6w): guest isolation happens IN SQL - filter by the
+                # session's visit stamp FIRST, LIMIT 100 after. The old shape
+                # took the principal's top-100 and filtered in Python, so 100
+                # newer threads from other guests evicted an older thread from
+                # its own list (availability/correctness; per-read authorization
+                # downstream was never the issue). Fail closed: a share session
+                # with no mintable guest id lists nothing.
+                # V25 (0.6w): guest_id is internal visit linkage - it is never
+                # selected and never serialized on this route (the old comment
+                # claimed clients read it; they never did).
                 if _is_share_principal(u["username"]) and not _share_history_allowed(u["username"]):
                     _g03 = self._sess_guest_id()
-                    rows = [r for r in rows if r["guest_id"] == _g03] if _g03 is not None else []
+                    rows = [] if _g03 is None else db.execute(
+                        "SELECT id, title, created_at, updated_at, model_override"
+                        " FROM conversations WHERE user_id=? AND guest_id=?"
+                        " ORDER BY updated_at DESC LIMIT 100",
+                        (u["username"], _g03)).fetchall()
+                else:
+                    rows = db.execute(
+                        "SELECT id, title, created_at, updated_at, model_override"
+                        " FROM conversations WHERE user_id=?"
+                        " ORDER BY updated_at DESC LIMIT 100", (u["username"],)).fetchall()
 
                 self._json(200, [dict(r) for r in rows])
         elif path.startswith("/api/stream/"):
@@ -14914,11 +15504,16 @@ class MaraHandler(BaseHTTPRequestHandler):
             sp = get_setting("search_provider", "duckduckgo_lite", u["username"]) or "duckduckgo_lite"
             # S4e: model BYOK state — keys are presence booleans, never values
             spm = get_setting("model_provider", "featherless", u["username"]) or "featherless"
+            _v1tok = (get_setting("v1_token", "", DAEMON_OWNER) or "").strip()
             self._json(200, {
                 "model": get_setting("model", DEFAULT_MODEL, u["username"]),
                 "model_provider": spm,
                 "model_key_set": bool(get_setting("model_key_" + spm, None, u["username"]) or ""),
-                "v1_token_set": bool(get_setting("v1_token", "", DAEMON_OWNER) or ""),  # P1-A/H1 presence (owner's lock)
+                "v1_token_set": bool(_v1tok or ""),  # P1-A/H1 presence (owner's lock)
+                # presence + strength ONLY, never the value: pre-0.6w tokens were
+                # stored with no length floor, so say whether to rotate one
+                "v1_token_len": len(_v1tok),
+                "v1_token_weak": bool(_v1tok) and len(_v1tok) < 32,
                 "model_custom": get_setting("model_custom", "", u["username"]) or "",
                 "custom_instructions": get_setting("custom_instructions", "", u["username"]) or "",
                 # S4f8: tool toggles (this tier's tool universe + this
@@ -15294,6 +15889,19 @@ class MaraHandler(BaseHTTPRequestHandler):
             return True
         gid = self._sess_guest_id()
         return gid is not None and conv_guest == gid
+    def _guest_can_destroy(self, username, conv_guest):
+        # R9/B6 (K80 ruling): the group room is a shared room, not a demolition
+        # derby. History ON grants guests visibility and join across the
+        # share's threads; DELETE and STOP stay fenced to the thread's own
+        # visit stamp. Legacy threads (guest_id NULL) belong to no visit - no
+        # guest destroys them. The sharer/owner acts through their OWN
+        # principal (the handlers route owners past the fence via
+        # _owns_share_principal), so this predicate never binds them.
+        # Fail closed: no session stamp, no destroy.
+        if not _is_share_principal(username):
+            return True
+        gid = self._sess_guest_id()
+        return gid is not None and conv_guest is not None and conv_guest == gid
     def _conv_owner(self, conv_id, username):
         # P3.3 S2: True only if the conversation exists and belongs to username.
         # C03 (0.6v): inside a share principal, per-guest isolation applies too.
@@ -15642,6 +16250,16 @@ class MaraHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._json(400, {"error": "invalid JSON body"})
                 return
+            # B11: compaction gates run BEFORE any settings write so a
+            # refusal can never leave a partial write behind. The checks
+            # inside the compaction block below stay as defense in depth.
+            if "compaction_prompt" in body or "compaction_threshold" in body:
+                if u["role"] not in ("admin", "owner") or u["status"] != "active":
+                    self._json(403, {"error": "compaction settings are admin/owner only (users do not edit their own amnesia)"})
+                    return
+                if not _instance_access(u, _instance_principal()):
+                    self._json(403, {"error": "forbidden - not your instance (the owner's instance is owner-only)"})
+                    return
             for k in ["model", "theme"]:
                 if k in body:
                     set_setting(k, body[k], u["username"])
@@ -15699,7 +16317,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                 # GET returns presence only, never the value.
                 if u["username"] != DAEMON_OWNER:
                     self._json(403, {"error": "v1_token is an owner setting - owner only"}); return
-                set_setting("v1_token", str(body["v1_token"] or "").strip(), u["username"])
+                _vt = str(body["v1_token"] or "").strip()
+                if _vt and (len(_vt) < 32 or not re.fullmatch(r"[\x21-\x7e]+", _vt)):
+                    # this token is owner-level access; a short or exotic-char
+                    # token is a liability, so refuse it at the door
+                    self._json(400, {"error": "v1_token must be at least 32 printable "
+                        "characters (ASCII, no spaces) - or send empty to clear it"}); return
+                set_setting("v1_token", _vt, u["username"])
             if "mediagen_max_mb" in body:
                 if u["username"] != DAEMON_OWNER:
                     self._json(403, {"error": "mediagen_max_mb is an owner setting - owner only"}); return
@@ -16021,6 +16645,50 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(200, {"conversation_id": cid_in, "model_override": payload})
         elif path == "/api/stop":
             self._handle_stop()
+        elif path == "/api/account/password":
+            # T-B15 (R9 B15): self-service change. Verify old -> set new ->
+            # sessions_delete_all (inside registry_set_password), then re-issue
+            # THIS device's session so changing your password does not log you
+            # out of the device you are typing on.
+            u = self._auth_user()
+            if not u:
+                self._json(401, {"error": "sign in first"})
+                return
+            if (u["role"] or "") == "guest" or str(u["slug"] or "").startswith("share-"):
+                # 0.6t N4 fence: share principals rotate via the shares surface.
+                self._json(403, {"error": "share principals rotate via the shares surface"})
+                return
+            if u["status"] != "active":
+                self._json(403, {"error": "account is " + str(u["status"])})
+                return
+            if not _rate_allow("pwchg|" + str(u["id"]), 5, 1):
+                self._json(429, {"error": "too many attempts - slow down"})
+                return
+            try:
+                body = self._read_body()
+                if body is None:
+                    return
+                body = json.loads(body) if isinstance(body, (str, bytes)) else body
+            except Exception:
+                self._json(400, {"error": "invalid JSON body"})
+                return
+            if not isinstance(body, dict):
+                self._json(400, {"error": "JSON body must be an object"})
+                return
+            old = str(body.get("old") or "")
+            new = str(body.get("new") or "")
+            if not hmac.compare_digest(_hash_pw(old, u["salt"]), u["pw_hash"]):
+                log_event(u["username"], "auth.password.change.failure", reason="bad_old_password")
+                self._json(403, {"error": "current password is wrong"})
+                return
+            err = _pw_policy(new)
+            if err:
+                self._json(400, {"error": err})
+                return
+            registry_set_password(u["id"], new)
+            tok = session_create(u["username"], u["slug"], u["id"])
+            log_event(u["username"], "auth.password.change")
+            self._json(200, {"ok": True}, cookie=_session_cookie(tok, self._cookie_secure()))
         elif path == "/api/login":
             # P1-B (audit M1): brute-force nozzle. 20 burst, refills 12/min
             # per source - far beyond a human retyping, under a script.
@@ -16089,6 +16757,13 @@ class MaraHandler(BaseHTTPRequestHandler):
             # P1-B: signup spam is how pending queues die. 6 burst, 2/min.
             if not _rate_allow("signup|" + _client_ip(self), 6, 2):
                 self._json(429, {"error": "too many signup attempts - slow down"})
+                return
+            if _f19_no_owner():
+                # R9-B4: signup cannot precede the owner. On a fresh box the
+                # ONLY account-creation path is /setup (one claim, token-gated
+                # on non-loopback binds). Pre-fix, one anonymous signup here
+                # welded the wizard shut and the box was unclaimable via UI.
+                self._json(409, {"error": "this instance has no owner yet - finish /setup first"})
                 return
             try:
                 body = self._read_body()
@@ -16668,6 +17343,32 @@ class MaraHandler(BaseHTTPRequestHandler):
                       shares_disabled=n, cancelled=cancelled)
             self._json(200, {"ok": True, "status": "suspended",
                              "shares_disabled": n, "cancelled_runs": cancelled})
+        elif path.startswith("/api/users/") and path.endswith("/password-reset"):
+            # T-B15 (R9 B15): owner reset - issues a one-time temporary
+            # password and wipes the target's sessions (logout-all inside
+            # registry_set_password). The owner row itself is UI-immutable
+            # (same canon as break/role); a locked-out owner recovers via the
+            # --reset-password CLI. No status precondition: resetting a
+            # suspended account is harmless (login still fences non-active).
+            u = self._auth_user()
+            if not u or u["role"] != "owner" or u["status"] != "active":
+                self._json(403, {"error": "owner only"})
+                return
+            m = re.fullmatch(r"/api/users/([a-f0-9-]{8,64})/password-reset", path)
+            if not m:
+                self._json(404, {"error": "not found"})
+                return
+            target = registry_get_by_id(m.group(1))
+            if not target or (target["role"] or "") == "guest":
+                self._json(404, {"error": "not found"})
+                return
+            if (target["role"] or "") == "owner":
+                self._json(400, {"error": "owner password is reset via --reset-password CLI"})
+                return
+            temp = os.urandom(12).hex()
+            registry_set_password(target["id"], temp)
+            log_event(u["username"], "user.password.reset", target=target["username"])
+            self._json(200, {"ok": True, "temp_password": temp, "username": target["username"]})
         elif path.startswith("/api/users/"):
             # S4f3 (K80 13:19 + 13:43): role change = logout of ALL
             # devices. Matrix: owner changes any active non-owner row;
@@ -16771,8 +17472,21 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "SELECT id, title, user_id, guest_id FROM conversations WHERE id=?",
                 (cid,)).fetchone()
             # C03 (0.6v): guests delete only their own visit's threads.
-            if not row or row["user_id"] != u["username"] or not self._guest_can_conv(u["username"], row["guest_id"]):
+            # R9/B6 (K80 ruling): owners may manage threads belonging to their
+            # OWN shares; guests destroy only threads stamped with their own
+            # visit - visibility and join stay open in the group room.
+            if not row:
                 self._json(404, {"error": "not found"})
+                return
+            if row["user_id"] != u["username"]:
+                if not _owns_share_principal(u["username"], row["user_id"]):
+                    self._json(404, {"error": "not found"})
+                    return
+            elif not self._guest_can_conv(u["username"], row["guest_id"]):
+                self._json(404, {"error": "not found"})
+                return
+            elif not self._guest_can_destroy(u["username"], row["guest_id"]):
+                self._json(403, {"error": "only the guest who started this thread (or the sharer) can delete it"})
                 return
             if cid in _STREAMS:
                 self._json(409, {"error": "conversation is still generating - stop it first"})
@@ -16854,6 +17568,15 @@ class MaraHandler(BaseHTTPRequestHandler):
             cid_in = "" if cid_in is None else str(cid_in)
         message = body.get("message", "")
         att_ids = body.get("attachments") or []
+        # R9-B3: type-gate the body BEFORE the recorder is born. A numeric
+        # message used to sail past the truthiness checks, die at
+        # message[:50], and strand the recorder -> 409 forever.
+        if not isinstance(message, str):
+            self._json(400, {"error": "message must be a string"})
+            return
+        if not isinstance(att_ids, list):
+            self._json(400, {"error": "attachments must be a list"})
+            return
         if not message and not att_ids:
             self._json(400, {"error": "message or attachments required"})
             return
@@ -16896,191 +17619,211 @@ class MaraHandler(BaseHTTPRequestHandler):
             # P3.6d single-flight: one generation per conversation at a time
             self._json(409, {"error": "generation in flight for this conversation"})
             return
-        # P3.2: resolve attachment ids for this conversation (unknown/foreign
-        # ids are ignored; the all-unknown case is rejected below)
-        atts = []
-        if att_ids:
-            if not isinstance(att_ids, list) or len(att_ids) > MAX_ATTACH_PER_MSG:
-                # F21/P1-J: release the reserved recorder on EVERY early exit
-                # (house pattern = context-build failure below). Pre-fix, an
-                # early 400/503 after _p1i_reserve_stream left the recorder in
-                # _STREAMS and the conversation 409'd forever (prod bug found
-                # by the F21 503 harness - reachable since 0.6e with any
-                # no-key 503).
-                _close_stream_rec(conv_id)
-                self._json(400, {"error": "attachments must be a list of at most " + str(MAX_ATTACH_PER_MSG) + " ids"})
+        try:
+            # P3.2: resolve attachment ids for this conversation (unknown/foreign
+            # ids are ignored; the all-unknown case is rejected below)
+            atts = []
+            if att_ids:
+                if not isinstance(att_ids, list) or len(att_ids) > MAX_ATTACH_PER_MSG:
+                    # F21/P1-J: release the reserved recorder on EVERY early exit
+                    # (house pattern = context-build failure below). Pre-fix, an
+                    # early 400/503 after _p1i_reserve_stream left the recorder in
+                    # _STREAMS and the conversation 409'd forever (prod bug found
+                    # by the F21 503 harness - reachable since 0.6e with any
+                    # no-key 503).
+                    _close_stream_rec(conv_id)
+                    self._json(400, {"error": "attachments must be a list of at most " + str(MAX_ATTACH_PER_MSG) + " ids"})
+                    return
+                with sqlite3.connect(DB_PATH) as db:
+                    for aid in att_ids:
+                        if not isinstance(aid, str):
+                            continue
+                        row = db.execute(
+                            "SELECT id, name, stored_name, mime, size, kind FROM attachments WHERE id=? AND conv_id=?",
+                            (aid, conv_id)).fetchone()
+                        if row:
+                            atts.append({"id": row[0], "name": row[1], "stored_name": row[2],
+                                         "mime": row[3], "size": row[4], "kind": row[5]})
+            if not atts and not message:
+                _close_stream_rec(conv_id)  # F21/P1-J
+                self._json(400, {"error": "attachments not found for this conversation"})
                 return
+            # S4e: BYOK — per-user provider + write-only key from settings.
+            # No key = clean 503 with a pointer to Settings (the chat page turns
+            # this into an error card; /v1 below keeps OAI-style JSON).
+            # F21: per-chat override beats user defaults (provider and/or model
+            # id). Keys still resolve from THIS user's write-only settings rows.
+            model_cfg, model_err = model_config(uname, override=_f21_conv_override(conv_id))
+            if model_cfg is None:
+                _close_stream_rec(conv_id)  # F21/P1-J: 503 must not strand the conversation
+                self._json(503, {"error": model_err, "settings": True})
+                return
+
+            # Ensure conversation exists
+            now = time.time()
             with sqlite3.connect(DB_PATH) as db:
-                for aid in att_ids:
-                    if not isinstance(aid, str):
-                        continue
-                    row = db.execute(
-                        "SELECT id, name, stored_name, mime, size, kind FROM attachments WHERE id=? AND conv_id=?",
-                        (aid, conv_id)).fetchone()
-                    if row:
-                        atts.append({"id": row[0], "name": row[1], "stored_name": row[2],
-                                     "mime": row[3], "size": row[4], "kind": row[5]})
-        if not atts and not message:
-            _close_stream_rec(conv_id)  # F21/P1-J
-            self._json(400, {"error": "attachments not found for this conversation"})
-            return
-        # S4e: BYOK — per-user provider + write-only key from settings.
-        # No key = clean 503 with a pointer to Settings (the chat page turns
-        # this into an error card; /v1 below keeps OAI-style JSON).
-        # F21: per-chat override beats user defaults (provider and/or model
-        # id). Keys still resolve from THIS user's write-only settings rows.
-        model_cfg, model_err = model_config(uname, override=_f21_conv_override(conv_id))
-        if model_cfg is None:
-            _close_stream_rec(conv_id)  # F21/P1-J: 503 must not strand the conversation
-            self._json(503, {"error": model_err, "settings": True})
-            return
+                db.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
+                           (conv_id, message[:50], now, now, uname))
+                # Store user message (P3.2: raw typed text; attachment metadata in
+                # the attachments column — the files on disk are the source of truth)
+                content_stored = message if message else "(attachment)"
+                att_meta = json.dumps(atts) if atts else None
+                db.execute("INSERT INTO messages (id, conv_id, role, content, attachments, ts) VALUES (?,?,?,?,?,?)",
+                           (str(uuid.uuid4()), conv_id, "user", content_stored, att_meta, now))
+                # Load history
+                db.row_factory = sqlite3.Row
+                history = db.execute(
+                    "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL ORDER BY ts",  # F28/C1
+                    (conv_id,)
+                ).fetchall()
+                db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
+                db.commit()
 
-        # Ensure conversation exists
-        now = time.time()
-        with sqlite3.connect(DB_PATH) as db:
-            db.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
-                       (conv_id, message[:50], now, now, uname))
-            # Store user message (P3.2: raw typed text; attachment metadata in
-            # the attachments column — the files on disk are the source of truth)
-            content_stored = message if message else "(attachment)"
-            att_meta = json.dumps(atts) if atts else None
-            db.execute("INSERT INTO messages (id, conv_id, role, content, attachments, ts) VALUES (?,?,?,?,?,?)",
-                       (str(uuid.uuid4()), conv_id, "user", content_stored, att_meta, now))
-            # Load history
-            db.row_factory = sqlite3.Row
-            history = db.execute(
-                "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL ORDER BY ts",  # F28/C1
-                (conv_id,)
-            ).fetchall()
-            db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
-            db.commit()
+            # SSE streaming (headers first, so compaction/status can be shown live)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
 
-        # SSE streaming (headers first, so compaction/status can be shown live)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
+            # P1-I/S05: `rec` was BORN registered at claim time above; a dead
+            # primary client no longer matters - /api/stream/{conv_id} re-attaches.
+            def send_event(event_type, data):
+                # H12: the recorder appends moved INSIDE _p1i_dispatch's critical
+                # section - record and fan-out are now one atomic act. Socket
+                # writes stay OUTSIDE the lock (P1-I/S05 invariant: a stalled
+                # client must never hold the global stream lock hostage).
+                _p1i_dispatch(rec, (event_type, data))
+                try:
+                    self.wfile.write(f"event: {event_type}\ndata: {json.dumps(data)}\n\n".encode())
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass  # client gone — work continues (P3.6d)
 
-        # P1-I/S05: `rec` was BORN registered at claim time above; a dead
-        # primary client no longer matters - /api/stream/{conv_id} re-attaches.
-        def send_event(event_type, data):
-            # H12: the recorder appends moved INSIDE _p1i_dispatch's critical
-            # section - record and fan-out are now one atomic act. Socket
-            # writes stay OUTSIDE the lock (P1-I/S05 invariant: a stalled
-            # client must never hold the global stream lock hostage).
-            _p1i_dispatch(rec, (event_type, data))
+            send_event("status", {"phase": "waking up"})
+            # V13 (0.6w): announce the claimed conversation id on the wire BEFORE
+            # any model work - the guest page adopts it (localStorage) on this
+            # event and on done, so a rotated/stale session recovers its new
+            # thread even when generation later errors. Fires only when the
+            # claimed id differs from what the client asked for (fresh mint or a
+            # rotation-replacement thread); ordinary turns keep their exact event
+            # stream. Console JS ignores unknown events by design (no else branch)
+            # and stream re-attach replay tolerates it.
+            if conv_id != cid_in:
+                send_event("conversation", {"conversation_id": conv_id})
+
+            # Build messages for API (P2: real compaction at 80% of budget,
+            # verbatim Agora prompt; falls back to safe trim if the model call fails)
+            _f4_t0 = time.time()
+            _f4_failed = False
             try:
-                self.wfile.write(f"event: {event_type}\ndata: {json.dumps(data)}\n\n".encode())
-                self.wfile.flush()
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                pass  # client gone — work continues (P3.6d)
+                messages = build_api_messages(conv_id, history, model_cfg,
+                                              status=lambda m: send_event("status", {"phase": m}),
+                                              username=uname, tool_names=eff_tools,
+                                              tools_allowed=allow_tools, gid=_g03)
+            except Exception as e:
+                log.exception("Chat context build failed")
+                log_event(uname, "chat.build.error", error_class=type(e).__name__)
+                send_event("error", {"message": f"Context build failed: {e}"})
+                _close_stream_rec(conv_id)
+                return
 
-        send_event("status", {"phase": "waking up"})
+            # Run agent loop (P3.6c kill switch: /api/stop sets this event)
+            turn_files = []  # F15: files the agent delivers into chat this turn
+            cancel = Event()
+            _CANCEL_EVENTS[conv_id] = cancel
+            rec["cancel"] = cancel
+            try:
+                assistant_text, assistant_reasoning, tool_log = agent_loop(messages, model_cfg, send_event, cancel,
+                                                                           username=uname, allow_tools=allow_tools,
+                                                                           tool_names=eff_tools,
+                                                                           conv_id=conv_id, files_sink=turn_files)
+            except Exception as e:
+                log.exception("Chat agent loop failed")
+                _f4_failed = True
+                log_event(uname, "chat.turn.error", error_class=type(e).__name__,
+                          duration_ms=int((time.time() - _f4_t0) * 1000))
+                send_event("error", {"message": f"Chat failed: {e}"})
+                assistant_text, assistant_reasoning, tool_log = "", "", []
+                turn_files = []
+            finally:
+                _CANCEL_EVENTS.pop(conv_id, None)
 
-        # Build messages for API (P2: real compaction at 80% of budget,
-        # verbatim Agora prompt; falls back to safe trim if the model call fails)
-        _f4_t0 = time.time()
-        _f4_failed = False
-        try:
-            messages = build_api_messages(conv_id, history, model_cfg,
-                                          status=lambda m: send_event("status", {"phase": m}),
-                                          username=uname, tool_names=eff_tools,
-                                          tools_allowed=allow_tools)
-        except Exception as e:
-            log.exception("Chat context build failed")
-            log_event(uname, "chat.build.error", error_class=type(e).__name__)
-            send_event("error", {"message": f"Context build failed: {e}"})
+            # P3.6e: the cancel event doubles as the "this answer was cut off" flag
+            stopped_flag = 1 if (cancel is not None and cancel.is_set()) else 0
+            # Store assistant reply (skip empty so history stays clean)
+            with sqlite3.connect(DB_PATH) as db:
+                if assistant_text:
+                    db.execute(
+                        "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, stopped, ts, attachments) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (str(uuid.uuid4()), conv_id, "assistant", assistant_text,
+                         assistant_reasoning or None,
+                         json.dumps(tool_log) if tool_log else None,
+                         stopped_flag,
+                         time.time(),
+                         json.dumps(turn_files) if turn_files else None))
+                db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
+                db.commit()
+
+            est = messages_token_count(messages)
+            # F16: first-exchange auto-title. The snippet title the conversation
+            # was BORN with is the floor and the fallback; one capped completion
+            # on the user's own model (model_cfg, resolved at the top of this
+            # handler) may upgrade it. Runs in a thread with a short join so a
+            # slow provider never stalls the done event; a late finisher still
+            # lands in the DB (next list load shows it). Never fatal.
+            _f16_new = ""
+            if (assistant_text and not stopped_flag and model_cfg
+                    and get_setting("title_gen", "on", uname) != "off"):
+                try:
+                    with sqlite3.connect(DB_PATH) as _f16_db:
+                        _f16_n = _f16_db.execute(
+                            "SELECT COUNT(*) FROM messages WHERE conv_id=? AND role='assistant'",
+                            (conv_id,)).fetchone()[0]
+                        _f16_utext = ""
+                        if _f16_n == 1:
+                            _f16_row = _f16_db.execute(
+                                "SELECT content FROM messages WHERE conv_id=? AND role='user'"
+                                " ORDER BY ts LIMIT 1", (conv_id,)).fetchone()
+                            _f16_utext = (_f16_row[0] or "") if _f16_row else ""
+                    if _f16_n == 1 and _f16_utext:
+                        _f16_box = {}
+                        _f16_thread = _f16_Thread(
+                            target=_f16_gen,
+                            args=(model_cfg, conv_id, _f16_utext, assistant_text, _f16_box),
+                            daemon=True)
+                        _f16_thread.start()
+                        _f16_thread.join(F16_JOIN)
+                        _f16_new = _f16_box.get("title", "")
+                except Exception as _f16_e:
+                    log.info("F16 skipped for conv %s: %s", conv_id, type(_f16_e).__name__)
+            # F4 turn events: done / stopped / empty-completion (14:51 ghost now
+            # a published WARNING). Metadata only: durations, counts, sizes.
+            _f4_ms = int((time.time() - _f4_t0) * 1000)
+            if stopped_flag:
+                log_event(uname, "chat.turn.stopped", duration_ms=_f4_ms,
+                          chars_out=len(assistant_text))
+            elif assistant_text:
+                log_event(uname, "chat.turn.done", duration_ms=_f4_ms,
+                          tool_calls=len(tool_log), est_tokens=est,
+                          chars_out=len(assistant_text))
+            elif not _f4_failed:
+                log_event(uname, "chat.turn.empty", duration_ms=_f4_ms)
+            _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname)}
+            if turn_files:
+                _done["attachments"] = turn_files
+            if _f16_new:
+                _done["title"] = _f16_new
+            send_event("done", _done)
             _close_stream_rec(conv_id)
-            return
-
-        # Run agent loop (P3.6c kill switch: /api/stop sets this event)
-        turn_files = []  # F15: files the agent delivers into chat this turn
-        cancel = Event()
-        _CANCEL_EVENTS[conv_id] = cancel
-        rec["cancel"] = cancel
-        try:
-            assistant_text, assistant_reasoning, tool_log = agent_loop(messages, model_cfg, send_event, cancel,
-                                                                       username=uname, allow_tools=allow_tools,
-                                                                       tool_names=eff_tools,
-                                                                       conv_id=conv_id, files_sink=turn_files)
-        except Exception as e:
-            log.exception("Chat agent loop failed")
-            _f4_failed = True
-            log_event(uname, "chat.turn.error", error_class=type(e).__name__,
-                      duration_ms=int((time.time() - _f4_t0) * 1000))
-            send_event("error", {"message": f"Chat failed: {e}"})
-            assistant_text, assistant_reasoning, tool_log = "", "", []
-            turn_files = []
         finally:
-            _CANCEL_EVENTS.pop(conv_id, None)
-
-        # P3.6e: the cancel event doubles as the "this answer was cut off" flag
-        stopped_flag = 1 if (cancel is not None and cancel.is_set()) else 0
-        # Store assistant reply (skip empty so history stays clean)
-        with sqlite3.connect(DB_PATH) as db:
-            if assistant_text:
-                db.execute(
-                    "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, stopped, ts, attachments) VALUES (?,?,?,?,?,?,?,?,?)",
-                    (str(uuid.uuid4()), conv_id, "assistant", assistant_text,
-                     assistant_reasoning or None,
-                     json.dumps(tool_log) if tool_log else None,
-                     stopped_flag,
-                     time.time(),
-                     json.dumps(turn_files) if turn_files else None))
-            db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
-            db.commit()
-
-        est = messages_token_count(messages)
-        # F16: first-exchange auto-title. The snippet title the conversation
-        # was BORN with is the floor and the fallback; one capped completion
-        # on the user's own model (model_cfg, resolved at the top of this
-        # handler) may upgrade it. Runs in a thread with a short join so a
-        # slow provider never stalls the done event; a late finisher still
-        # lands in the DB (next list load shows it). Never fatal.
-        _f16_new = ""
-        if (assistant_text and not stopped_flag and model_cfg
-                and get_setting("title_gen", "on", uname) != "off"):
-            try:
-                with sqlite3.connect(DB_PATH) as _f16_db:
-                    _f16_n = _f16_db.execute(
-                        "SELECT COUNT(*) FROM messages WHERE conv_id=? AND role='assistant'",
-                        (conv_id,)).fetchone()[0]
-                    _f16_utext = ""
-                    if _f16_n == 1:
-                        _f16_row = _f16_db.execute(
-                            "SELECT content FROM messages WHERE conv_id=? AND role='user'"
-                            " ORDER BY ts LIMIT 1", (conv_id,)).fetchone()
-                        _f16_utext = (_f16_row[0] or "") if _f16_row else ""
-                if _f16_n == 1 and _f16_utext:
-                    _f16_box = {}
-                    _f16_thread = _f16_Thread(
-                        target=_f16_gen,
-                        args=(model_cfg, conv_id, _f16_utext, assistant_text, _f16_box),
-                        daemon=True)
-                    _f16_thread.start()
-                    _f16_thread.join(F16_JOIN)
-                    _f16_new = _f16_box.get("title", "")
-            except Exception as _f16_e:
-                log.info("F16 skipped for conv %s: %s", conv_id, type(_f16_e).__name__)
-        # F4 turn events: done / stopped / empty-completion (14:51 ghost now
-        # a published WARNING). Metadata only: durations, counts, sizes.
-        _f4_ms = int((time.time() - _f4_t0) * 1000)
-        if stopped_flag:
-            log_event(uname, "chat.turn.stopped", duration_ms=_f4_ms,
-                      chars_out=len(assistant_text))
-        elif assistant_text:
-            log_event(uname, "chat.turn.done", duration_ms=_f4_ms,
-                      tool_calls=len(tool_log), est_tokens=est,
-                      chars_out=len(assistant_text))
-        elif not _f4_failed:
-            log_event(uname, "chat.turn.empty", duration_ms=_f4_ms)
-        _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname)}
-        if turn_files:
-            _done["attachments"] = turn_files
-        if _f16_new:
-            _done["title"] = _f16_new
-        send_event("done", _done)
-        _close_stream_rec(conv_id)
+            # R9-B3: generation runs INLINE here (no thread takes
+            # ownership), so the recorder must be dead at every exit
+            # from this handler. _close_stream_rec is an idempotent
+            # pop: a no-op after the guarded 400/503 closes and the
+            # done path, THE release for every escaping exception
+            # (TypeError from a malformed body, sqlite 'locked' in the
+            # persistence block, provider-config surprises).
+            _close_stream_rec(conv_id)
 
     def _handle_stream_reattach(self, conv_id, username=None):
         """P3.6d: re-attach a live viewport to an in-flight generation.
@@ -17187,9 +17930,24 @@ class MaraHandler(BaseHTTPRequestHandler):
             # and answer as if it meant something. It means nothing. 400.
             self._json(400, {"error": "conversation_id required"})
             return
-        if not self._conv_owner(cid, u["username"]):
+        # R9/B6 (K80 ruling): stop is a destructive op. Same fence as delete -
+        # guests stop only their own visit's runs; the sharer/owner reaches
+        # their own shares' threads through their own sessions. The old
+        # _conv_owner 404 shape is preserved for everything it refused.
+        with sqlite3.connect(DB_PATH) as db:
+            _b6c = db.execute("SELECT user_id, guest_id FROM conversations WHERE id=?", (cid,)).fetchone()
+        if not _b6c or (
+                _b6c[0] != u["username"]
+                and not _owns_share_principal(u["username"], _b6c[0])):
             self._json(404, {"error": "not found"})
             return
+        if _b6c[0] == u["username"]:
+            if not self._guest_can_conv(u["username"], _b6c[1]):
+                self._json(404, {"error": "not found"})
+                return
+            if not self._guest_can_destroy(u["username"], _b6c[1]):
+                self._json(403, {"error": "only the guest who started this run (or the sharer) can stop it"})
+                return
         ev = _CANCEL_EVENTS.get(cid)
         if ev is not None:
             ev.set()
@@ -17723,7 +18481,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                     except Exception:
                         pass
                 msgs_exp.append(d)
-            out = json.dumps({"conversation": dict(c), "messages": msgs_exp}, indent=2)
+            # V25 (0.6w): guest_id is internal visit linkage - the JSON export
+            # is a response too, so the conversation row is stripped to public
+            # columns before it leaves. The auth check above still reads
+            # c["guest_id"] from the untouched row.
+            _c_pub = dict(c)
+            _c_pub.pop("guest_id", None)
+            out = json.dumps({"conversation": _c_pub, "messages": msgs_exp}, indent=2)
             ct = "application/json"; ext = "json"
         else:
             lines = ["# " + (c["title"] or "Mara conversation"), "", "Exported " + time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), ""]
@@ -17765,9 +18529,22 @@ class MaraHandler(BaseHTTPRequestHandler):
         _vwant = (get_setting("v1_token", "", DAEMON_OWNER) or "").strip()
         _vhdr = self.headers.get("Authorization", "") or ""
         _vbear = _vhdr[7:].strip() if _vhdr.lower().startswith("bearer ") else ""
+        # The token is owner-level access, so its bucket is a first-class
+        # limiter: 10 guesses per IP per minute, refilling at 10/min. Checked
+        # before the compare (an exhausted bucket is not told whether its
+        # bearer was right) and charged on failures only, so a correct token
+        # and a logged-in owner never trip it.
+        _vbucket = "v1auth|" + _client_ip(self)
+        if not _vsess and _vwant and not _rate_allow(_vbucket, 10, 10, peek=True):
+            self._json(429, {"error": {"message": "Too many failed /v1 attempts from this "
+                "network. Try again in a minute.", "type": "rate_limit_error",
+                "code": "rate_limit_exceeded"}})
+            return
         if not (_vsess or (_vwant and _vbear and
                            hmac.compare_digest(str(_vwant).encode("utf-8", "ignore"),
                                                str(_vbear).encode("utf-8", "ignore")))):
+            if not _vsess:
+                _rate_allow(_vbucket, 10, 10)
             # P1-C/F9 (round-2 audit): compare_digest raises TypeError on
             # non-ASCII str and headers decode as latin-1 - an ANON bearer
             # header with one smart quote used to kill the handler thread
@@ -18928,19 +19705,42 @@ def _f20_boot_note():
 # register them here or the paper trail it promises does not exist.
 LOG_CATALOG["update.staged"] = ("basic", "info", "Update staged: manifest verified, files fetched and hashed", "version, kind, bytes")
 LOG_CATALOG["update.check"] = ("verbose", "info", "Update manifest fetched and verified", "version, kind, nonce")
-LOG_CATALOG["update.installed"] = ("basic", "warn", "Code swap executed after smoke pass (re-exec follows)", "from, to, stamp, old_sha, force")
-LOG_CATALOG["update.failed"] = ("basic", "warn", "Update install aborted at a gated stage; live files untouched", "stage, version, err")
-LOG_CATALOG["share.killswitch"] = ("basic", "warn", "Staff kill switch disabled ALL shares of a user (guests kicked, in-flight runs cancelled)", "target, disabled, cancelled")
-LOG_CATALOG["user.break"] = ("basic", "warn", "Staff broke an account: suspended status, all sessions killed, all shares disabled", "target, shares_disabled, cancelled")
-LOG_CATALOG["user.unsuspend"] = ("basic", "warn", "Owner restored a suspended account", "target")
-LOG_CATALOG["user.role"] = ("basic", "warn", "Owner changed a user's role (all sessions invalidated, in-flight runs cancelled)", "target, role, cancelled")
-LOG_CATALOG["update.rotated"] = ("basic", "warn", "Update verification key rotated via old-key-signed manifest", "nonce, manifest_nonce")
+LOG_CATALOG["update.installed"] = ("basic", "warning", "Code swap executed after smoke pass (re-exec follows)", "from, to, stamp, old_sha, force")
+LOG_CATALOG["update.failed"] = ("basic", "warning", "Update install aborted at a gated stage; live files untouched", "stage, version, err")
+LOG_CATALOG["share.killswitch"] = ("basic", "warning", "Staff kill switch disabled ALL shares of a user (guests kicked, in-flight runs cancelled)", "target, disabled, cancelled")
+LOG_CATALOG["user.break"] = ("basic", "warning", "Staff broke an account: suspended status, all sessions killed, all shares disabled", "target, shares_disabled, cancelled")
+LOG_CATALOG["user.unsuspend"] = ("basic", "warning", "Owner restored a suspended account", "target")
+LOG_CATALOG["user.password.reset"] = ("basic", "warning", "Owner reset an account password: temporary password issued once, all sessions killed", "target")
+LOG_CATALOG["user.role"] = ("basic", "warning", "Owner changed a user's role (all sessions invalidated, in-flight runs cancelled)", "target, role, cancelled")
+LOG_CATALOG["update.rotated"] = ("basic", "warning", "Update verification key rotated via old-key-signed manifest", "nonce, manifest_nonce")
 LOG_CATALOG["update.booted"] = ("basic", "info", "First boot after an update swap (release notes pending)", "from, to, stamp")
-LOG_CATALOG["update.reconciled"] = ("basic", "warn", "Boot reconcile of an interrupted update journal (completed or discarded)", "stage, stamp")
+LOG_CATALOG["update.reconciled"] = ("basic", "warning", "Boot reconcile of an interrupted update journal (completed or discarded)", "stage, stamp")
 LOG_CATALOG["update.config"] = ("basic", "info", "Updater settings changed by owner", "fields")
-LOG_CATALOG["update.rejected"] = ("basic", "warn", "Update route refused a request", "reason")
+LOG_CATALOG["update.rejected"] = ("basic", "warning", "Update route refused a request", "reason")
 LOG_CATALOG["tier0.save"] = ("basic", "info", "Tier-0 constitution saved (text never logged)", "chars")
 LOG_CATALOG["tier1.copy_write"] = ("basic", "info", "Tier-1 copy created or saved (text never logged)", "target, chars")
+# Closed-catalog backfill: codes emitted since 0.6q that never got registered,
+# so the paper trail they promise silently did not exist. The rule stands:
+# invent a code, register it here, or the honesty page is lying.
+LOG_CATALOG["backup.export"] = ("basic", "info", "A backup export bundle was produced (bundle contents never logged)", "bytes, parts, uploads, vault_sealed, vault_skipped, files_skipped, via")
+LOG_CATALOG["backup.import"] = ("basic", "warning", "A staged backup import replaced live trees (snapshot kept when asked)", "snapshot, users, conversations, vault_resealed, replaced, pruned")
+LOG_CATALOG["backup.stage"] = ("basic", "info", "A backup bundle was staged for review (nothing applied yet)", "bytes, parts, created, src_version, via")
+LOG_CATALOG["credshell.approval.requested"] = ("basic", "warning", "A cred-shell tool paused for owner approval (digest recorded, never the command)", "tool, approval, digest")
+LOG_CATALOG["credshell.approval.decided"] = ("basic", "warning", "An owner decided a pending cred-shell approval", "decision, approval, tool")
+LOG_CATALOG["credshell.approval.executed"] = ("basic", "warning", "An approved cred-shell tool was executed (digest matches the frozen request)", "tool, approval, digest")
+LOG_CATALOG["share.create"] = ("basic", "info", "A share was created (memories copied into it are counted, never read here)", "share_id, memories_copied")
+LOG_CATALOG["share.delete"] = ("basic", "warning", "A share was deleted with its conversations and learned memory (irreversible)", "share_id")
+LOG_CATALOG["share.enabled"] = ("basic", "info", "A share was re-enabled", "share_id")
+LOG_CATALOG["share.disabled"] = ("basic", "info", "A share was disabled (guests can no longer enter)", "share_id")
+LOG_CATALOG["share.expiry"] = ("basic", "info", "A share expiry window was changed", "share_id, days")
+LOG_CATALOG["share.grants"] = ("basic", "info", "A share's tool grants were changed", "share_id")
+LOG_CATALOG["share.login"] = ("basic", "info", "A guest entered through their share (no visitor identity is recorded)", "-")
+LOG_CATALOG["share.rotate"] = ("basic", "warning", "A share secret was rotated (old links and sessions stop working)", "share_id")
+LOG_CATALOG["share.memory.merged"] = ("basic", "warning", "Guest-taught memory was merged into the owner's memory files", "share_id, file")
+LOG_CATALOG["share.approval.requested"] = ("basic", "info", "A guest tool use paused for the share owner's approval", "share_id, tool")
+LOG_CATALOG["share.approval.decided"] = ("basic", "info", "The share owner decided a pending approval", "share_id, tool, decision")
+LOG_CATALOG["task.fire"] = ("verbose", "info", "A background task fired (activity, not integrity - records only at verbose level)", "task_id, name, ok, duration_ms")
+LOG_CATALOG["task.save"] = ("basic", "info", "A background task was created or edited", "task_id, name, cron")
 
 HELP_INDEX.append(("updates", "Updates", "how the signed updater works and what it will never do"))
 _HELP_TITLE.update({"updates": "Updates"})
@@ -19052,7 +19852,7 @@ HELP_BODIES["shares"] = """
 <h2>The one-minute presence switch</h2>
 <p>Tools in shares live only while <b>you are present</b>: keep the Shares page open and a quiet beacon tells the daemon you are home. Close the tab or step away for more than a minute and every share's tools pause - the clones become chat-only until you come back. Nothing else breaks; chat and your data are unaffected.</p>
 <h2>Memory boxes and merge-back</h2>
-<p>When the memory box is on, a clone writes to <b>its own private memory</b>. Nothing is ever copied into your memory automatically. The <b>Memories</b> button on the Shares page lists what a clone has learned; reading it there is review-only, and merging a file back into your own memory is deliberate, per-file, and marked with its provenance - "learned during a share, not lived experience." The include-memories box at creation copies your memory files into that clone's namespace as a starting point; after that the copies diverge and your originals are never touched by anything the clone does.</p><h2>Deleting</h2>
+<p>When the memory box is on, a clone writes to <b>its own private memory</b>. Nothing is ever copied into your memory automatically. The <b>Memories</b> button on the Shares page lists what a clone has learned; reading it there is review-only, and merging a file back into your own memory is deliberate, per-file, and marked with its provenance - "learned during a share, not lived experience." The include-memories box at creation copies your memory files into that clone's namespace as a starting point; after that the copies diverge and your originals are never touched by anything the clone does. The clone's memory is layered while it runs: each guest visit files into its own private partition while the history box is off, and a single shared room applies while it is on. Switch history back off and the room stays readable to every guest, read-only - it simply stops taking notes, because new facts then land in the per-visit partitions. The Memories review lists every layer, and merging a visit file back names it with its visit so you always know where a fact came from.</p><h2>Deleting</h2>
 <p>Disabling closes the door instantly (sessions die mid-conversation). Deleting removes the share, its conversations, and anything its private memory learned. Neither can be undone, and neither ever touches your own data.</p>
 """
 _HELP_TITLE.update({"shares": "Share clones"})
@@ -19166,6 +19966,58 @@ def _tls_validate_pair(cert, key):
     except Exception:
         pass  # expiry peek is a nicety; load_cert_chain above is the real gate
     return None
+def _r13_name_constraints(san_extra=""):
+    """T-B13: permitted-name set for the local CA's nameConstraints
+    extension (critical). This CA is installed as a trust root on user
+    devices, so a stolen CA key must not be able to mint certs for public
+    names. Permitted: the names the host cert carries (localhost, <host>,
+    <host>.local), the .local mDNS suffix, san_extra entries that pass the
+    same strict shape checks _tls_generate uses, and the loopback/RFC1918/
+    ULA IP ranges. Residual (documented): CAs minted before this fix are
+    unconstrained and are never silently rotated - _tls_status() reports
+    ca_constrained=false for them and the TLS page explains the manual
+    replacement. ca.key stays 0600 on disk; vault-wrapping it is future."""
+    import socket as _n13_sock
+    import re as _n13_re
+    import ipaddress as _n13_ip
+    # same strict hostname shape as the 0.6t Y SAN guard: anything odd in
+    # san_extra is DROPPED here rather than reaching the openssl ext value.
+    _N13_RE = _n13_re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+    try:
+        hn = (_n13_sock.gethostname() or "cairn").split(".")[0] or "cairn"
+    except Exception:
+        hn = "cairn"
+    if not _N13_RE.match(hn):
+        hn = "cairn"
+    names = {"localhost", hn, hn + ".local"}
+    extras = []
+    for part in (san_extra or "").split(","):
+        part = part.strip()
+        if part.startswith("DNS:"):
+            part = part[4:]
+        elif part.startswith("IP:"):
+            part = part[3:]
+        if not part or "/" in part:
+            continue
+        try:
+            ip = _n13_ip.ip_address(part)
+        except ValueError:
+            if _N13_RE.match(part):
+                names.add(part)
+            continue
+        if ip.version == 4:
+            extras.append("permitted;IP:" + str(ip) + "/255.255.255.255")
+        else:
+            g = ":".join(format(int(x, 16), "x") for x in ip.exploded.split(":"))
+            extras.append("permitted;IP:" + g + "/FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF")
+    perm = ["permitted;DNS:" + n for n in sorted(names)]
+    perm.append("permitted;DNS:.local")
+    perm += ["permitted;IP:127.0.0.0/255.0.0.0", "permitted;IP:10.0.0.0/255.0.0.0",
+             "permitted;IP:172.16.0.0/255.240.0.0", "permitted;IP:192.168.0.0/255.255.0.0",
+             "permitted;IP:0:0:0:0:0:0:0:1/FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF",
+             "permitted;IP:fc00:0:0:0:0:0:0:0/fe00:0:0:0:0:0:0:0"]
+    perm += sorted(set(extras))
+    return "critical," + ",".join(perm)
 def _tls_generate(san_extra=""):
     """Local CA (4096 RSA, 10y) + host cert (2048, ~2y) via openssl. Refuses to
     silently rotate an existing CA: reissue reuses it. Raises RuntimeError with
@@ -19194,7 +20046,9 @@ def _tls_generate(san_extra=""):
         _run(["req", "-x509", "-new", "-sha256", "-days", "3650", "-key", ca_key,
               "-subj", "/CN=CAIRN Local CA",
               "-addext", "basicConstraints=critical,CA:TRUE",
-              "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-out", ca_crt], "CA self-sign")
+              "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+              "-addext", "nameConstraints=" + _r13_name_constraints(san_extra),
+              "-out", ca_crt], "CA self-sign")
         ca_created = True
     _run(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", host_key], "host keygen")
     os.chmod(host_key, 0o600)
@@ -19252,8 +20106,20 @@ def _tls_status():
     restart_required = (_TLS_RUNTIME != m) or (TLS_SERVED != (apair[0] is not None)) or (apair[0] is not None and apair[0] != _TLS_SERVED_CERT)
     env_lock = os.environ.get("MARA_TLS_MODE", "").strip() or None
     cpath, kpath = _tls_ext_paths()
+    # T-B13: is the on-disk CA name-constrained? None = cannot tell (no CA
+    # or openssl unreadable); False = pre-T-B13 unconstrained CA - residual:
+    # replace it manually, the daemon never rotates the CA silently.
+    ca_constrained = None
+    _ca13 = str(TLS_DIR / "ca.crt")
+    if os.path.exists(_ca13):
+        try:
+            _r13x = _r4_openssl(["x509", "-in", _ca13, "-noout", "-ext", "nameConstraints"])
+            ca_constrained = "Name Constraints" in (_r13x.stdout or "")
+        except Exception:
+            ca_constrained = None
     return {"mode": m, "runtime_mode": _TLS_RUNTIME, "tls_served": bool(TLS_SERVED),
-            "ca_exists": os.path.exists(str(TLS_DIR / "ca.crt")), "cert": shown,
+            "ca_exists": os.path.exists(str(TLS_DIR / "ca.crt")), "ca_constrained": ca_constrained,
+            "cert": shown,
             "cert_valid": cert_valid, "cert_error": cert_error,
             "cert_path": cpath, "key_path_present": bool(kpath),
             "restart_required": bool(restart_required), "env_lock": env_lock}
@@ -19321,6 +20187,8 @@ def main():
         sys.exit(_f20_cli_check())
     if "--update-install" in sys.argv[1:]:
         sys.exit(_f20_cli_install(force=("--force" in sys.argv[1:])))
+    if "--reset-password" in sys.argv[1:]:  # T-B15 (R9 B15): locked-out recovery
+        sys.exit(_cli_reset_password(sys.argv[1:]))
     _p1i_file_mode_sweep()   # P1-I/S09/S20: state 0700, DBs 0600, uploads 0600
     _f26_seed_tier_files()   # F26: seed lore-free Tier-1 base where absent (no-op on CAIRN)
     _sp_history_migrate()    # T-A1 (0.6w): archive pre-buckets flat history entries (once)
@@ -19336,6 +20204,7 @@ def main():
         log.info("Identity reloaded via SIGHUP")
     signal.signal(signal.SIGHUP, _sighup)
 
+    _f19_setup_token_init()  # R9-B4/N1: one-time claim token when HOST is not loopback
     server = _BoundedHTTPServer((HOST, PORT), MaraHandler)
     # H08 (audit 2026-09-24, K80 "no half-backed fixes") supersedes the F29 R4
     # "never fatal" stance: recoverable-plain was only ever recoverable by
