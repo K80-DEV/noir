@@ -137,7 +137,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.6x"
+VERSION = "0.6y"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -13983,7 +13983,7 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
     </select>
   </div>
   <div class="row" id="modelCustomRow" style="display:none"><label>Base URL</label><input id="model_custom" value="" placeholder="http://127.0.0.1:11434/v1" autocomplete="off"></div>
-  <div class="hint" id="ollamaHint" style="display:none"><b>Ollama / LM Studio / llama.cpp — local models, no API key.</b> The Base URL above already points at Ollama on this machine; for a model server on another box use its LAN address, e.g. <i>http://192.168.1.20:11434/v1</i> (the /v1 is not optional), and make it listen on the LAN first — Ollama needs <i>OLLAMA_HOST=0.0.0.0</i>. Prove the wire before saving: from this box run <i>curl http://that-ip:11434/v1/models</i>; JSON back = wired. The API key box can stay empty (or type <i>none</i>; local servers ignore it either way). Then press <b>Load models</b> and pick from what you pulled. This door is owner-only by design — local URLs are refused for other accounts.</div>
+  <div class="hint" id="ollamaHint" style="display:none"><b>Ollama / LM Studio / llama.cpp — local models, no API key.</b> The Base URL above already points at Ollama on this machine; for a model server on another box use its LAN address, e.g. <i>http://192.0.2.10:11434/v1</i> (the /v1 is not optional), and make it listen on the LAN first — Ollama needs <i>OLLAMA_HOST=0.0.0.0</i>. Prove the wire before saving: from this box run <i>curl http://that-ip:11434/v1/models</i>; JSON back = wired. The API key box can stay empty (or type <i>none</i>; local servers ignore it either way). Then press <b>Load models</b> and pick from what you pulled. This door is owner-only by design — local URLs are refused for other accounts.</div>
   <div class="row"><label>Model</label><input id="model" value="" autocomplete="off" placeholder="type to search ALL provider models - or paste any model id" oninput="modelSearchInput()" onfocus="modelSearchInput()">
   <button class="btn" style="margin-top:0;padding:0 12px" onclick="loadModels()">Load models</button></div>
   <div class="model-drop" id="modelDrop" style="display:none"></div>
