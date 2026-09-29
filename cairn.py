@@ -59,13 +59,16 @@ from queue import Queue
 from html.parser import HTMLParser
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
-BASE = Path(os.environ.get("CAIRN_HOME", os.environ.get("MARA_HOME", "/var/lib/cairn")))
-# R1 GREAT RENAME (0.7a): CAIRN_* env names led; the MARA_* fallbacks were
-# DROPPED at 0.7b except the four the F20 smoke harness passes when it boots a
-# staged file (HOME/REGISTRY/HOST/PORT). That quartet is an upgrade-time
-# CONTRACT, not operator naming: an OLD daemon's harness always speaks MARA_*
-# to the NEW staged file, so the shim stays until no pre-0.7b daemon can ever
-# stage a new file again (0.7c at the earliest). New value wins when both set.
+BASE = Path(os.environ.get("CAIRN_HOME", "/var/lib/cairn"))
+# R1 GREAT RENAME (0.7a) CLOSED at 0.7c: CAIRN_* env names are the ONLY
+# spellings. The four HOME/REGISTRY/HOST/PORT fallbacks survived 0.7b on
+# purpose - they were the F20 smoke-harness upgrade contract (a pre-0.7b
+# daemon's harness spoke MARA_* to staged files). The 0.7b harness dual-sets
+# CAIRN_*+MARA_*, so updates INTO this era always speak CAIRN_*; a hypothetical
+# pre-0.7b daemon staging a 0.7c+ file smoke-boots it against the DEFAULT
+# home/port and fails closed (install aborted, live untouched). Upgrade path
+# to 0.7c+: auto-update from >=0.7b, or manual per INSTALL.md. Old spellings
+# set anywhere are now ignored, not consulted.
 # SELF_NAME/SERVICE_UNIT keep operator-facing instructions (usage lines, the
 # staged-import and self-update hints) true on BOTH old-name (marahome.py /
 # marahome.service) and renamed-era (cairn.py / cairn.service) boxes - the
@@ -104,7 +107,7 @@ def _r1_derive_owner():
         return _env
     try:
         import sqlite3 as _r1_sq
-        _reg = os.environ.get("CAIRN_REGISTRY", os.environ.get("MARA_REGISTRY", _default_registry_path()))
+        _reg = os.environ.get("CAIRN_REGISTRY", _default_registry_path())
         with _r1_sq.connect("file:" + _reg + "?mode=ro", uri=True, timeout=2) as _r1db:
             _row = _r1db.execute("SELECT username FROM users WHERE role='owner' "
                                  "AND status='active' ORDER BY created_at LIMIT 1").fetchone()
@@ -162,7 +165,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7b"
+VERSION = "0.7c"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -199,8 +202,8 @@ def _close_stream_rec(conv_id):
                 pass
 COMPACTION_THRESHOLD = 0.80
 MAX_TOOL_ITERATIONS = 10
-HOST = os.environ.get("CAIRN_HOST", os.environ.get("MARA_HOST", "127.0.0.1"))
-PORT = int(os.environ.get("CAIRN_PORT", os.environ.get("MARA_PORT", "8470")))
+HOST = os.environ.get("CAIRN_HOST", "127.0.0.1")
+PORT = int(os.environ.get("CAIRN_PORT", "8470"))
 # P3.3 S3: daemon-level tools kill switch (lite instance runs CAIRN_TOOLS=off
 # - chat only). 0.7b: the MARA_TOOLS spelling retired with the fallbacks.
 TOOLS_ENABLED = os.environ.get("CAIRN_TOOLS", "on").strip().lower() != "off"
@@ -2849,7 +2852,7 @@ def web_ui_auth(mode):
 
 
 # --- User registry & sessions (P3.3 S1) ------------------------------------
-REGISTRY_PATH = Path(os.environ.get("CAIRN_REGISTRY", os.environ.get("MARA_REGISTRY", _default_registry_path())))
+REGISTRY_PATH = Path(os.environ.get("CAIRN_REGISTRY", _default_registry_path()))
 PBKDF2_ITERS = 600000
 SESSION_MAX_AGE = 31536000  # P1-B: absolute session life 365d (idle kill below)
 SESSION_IDLE_MAX = 45 * 86400  # P1-B (K80 ruling 2026-09-22): 45 days idle = dead
@@ -21688,13 +21691,11 @@ def _f20_smoke(staged_file):
         f.write(_f20_os.urandom(4096))
     ps = _f20_socket.socket(); ps.bind(("127.0.0.1", 0)); port = ps.getsockname()[1]; ps.close()
     env = dict(_f20_os.environ,
-               # 0.7b dual-set: a NEW staged file reads CAIRN_*; an OLD (pre-0.7b)
-               # staged file reads only MARA_*. Both spellings always set, so this
-               # harness boots its predecessor AND its successor alike.
+               # 0.7c: CAIRN_* only. 0.7b's harness dual-set is what lets an update
+               # stage INTO this era; a pre-0.7b harness cannot (smoke fails closed,
+               # live untouched) - such boxes upgrade manually per INSTALL.md.
                CAIRN_HOME=_f20_os.path.join(root, "home"), CAIRN_REGISTRY=_f20_os.path.join(root, "reg.db"),
-               CAIRN_PORT=str(port), CAIRN_HOST="127.0.0.1",
-               MARA_HOME=_f20_os.path.join(root, "home"), MARA_REGISTRY=_f20_os.path.join(root, "reg.db"),
-               MARA_PORT=str(port), MARA_HOST="127.0.0.1", VAULT_KEY_PATH=keyf)
+               CAIRN_PORT=str(port), CAIRN_HOST="127.0.0.1", VAULT_KEY_PATH=keyf)
     logf = open(_f20_os.path.join(root, "smoke.log"), "wb")
     proc = None
     try:
