@@ -60,8 +60,12 @@ from html.parser import HTMLParser
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
 BASE = Path(os.environ.get("CAIRN_HOME", os.environ.get("MARA_HOME", "/var/lib/cairn")))
-# R1 GREAT RENAME (0.7a): CAIRN_* env names lead; MARA_* are still read for
-# ONE release as fallbacks (delete at 0.7b). New value wins when both are set.
+# R1 GREAT RENAME (0.7a): CAIRN_* env names led; the MARA_* fallbacks were
+# DROPPED at 0.7b except the four the F20 smoke harness passes when it boots a
+# staged file (HOME/REGISTRY/HOST/PORT). That quartet is an upgrade-time
+# CONTRACT, not operator naming: an OLD daemon's harness always speaks MARA_*
+# to the NEW staged file, so the shim stays until no pre-0.7b daemon can ever
+# stage a new file again (0.7c at the earliest). New value wins when both set.
 # SELF_NAME/SERVICE_UNIT keep operator-facing instructions (usage lines, the
 # staged-import and self-update hints) true on BOTH old-name (marahome.py /
 # marahome.service) and renamed-era (cairn.py / cairn.service) boxes - the
@@ -69,20 +73,18 @@ BASE = Path(os.environ.get("CAIRN_HOME", os.environ.get("MARA_HOME", "/var/lib/c
 SELF_NAME = os.path.basename(os.path.abspath(__file__))
 SERVICE_UNIT = os.environ.get("CAIRN_UNIT") or (SELF_NAME[:-3] if SELF_NAME.endswith(".py") else "marahome")
 def _default_registry_path():
-    # New default wins; if it is not there yet and the mara-era default file
-    # IS, keep using the old one (one release; the migration script moves it).
-    _new = "/var/lib/cairn/users.db"
-    _old = "/var/lib/mara/users.db"
-    if not os.path.exists(_new) and os.path.exists(_old):
-        return _old
-    return _new
+    # 0.7b: the mara-era default probe is gone - cairn-migrate (U16) moved the
+    # river and this box proves it (/etc/mara no longer exists). One bank only.
+    return "/var/lib/cairn/users.db"
 def _provision_script_path():
-    # Same one-release river: new home first, mara-era path still honored.
-    for _c in ("/etc/cairn/cairn-provision.py", "/etc/cairn/mara-provision.py",
-               "/etc/mara/mara-provision.py"):
+    # 0.7b: /etc/mara is a dead bank (cairn-migrate moved the directory).
+    # This box still keeps the OLD FILE NAME on the NEW bank
+    # (/etc/cairn/mara-provision.py) - cairn-provision.py first for
+    # renamed-era boxes; mara-provision.py stays a legal name on this one.
+    for _c in ("/etc/cairn/cairn-provision.py", "/etc/cairn/mara-provision.py"):
         if os.path.isfile(_c):
             return _c
-    return "/etc/mara/mara-provision.py"
+    return "/etc/cairn/cairn-provision.py"
 IDENTITY = BASE / "identity"
 MEMORY_DIR = IDENTITY / "memory"
 SKILLS_DIR = IDENTITY / "skills"  # B-15: per-principal instruction files (Agora-style skills)
@@ -92,12 +94,12 @@ LOGS = BASE / "logs"
 DB_PATH = STATE / "conversations.db"
 # P3.3 S2: daemon owner - backfill target + owner-scoped reads (/health, /v1, memory)
 # R1 (v0.6n, K80 ruling 2026-09-24 10:00): the instance owner is DERIVED, never baked
-# in. Order: env CAIRN_OWNER (MARA_OWNER legacy fallback; keeps long-lived machines byte-stable) ->
+# in. Order: env CAIRN_OWNER (the MARA_OWNER fallback died at 0.7b) ->
 # registry owner row (the answer the first-boot wizard already collects) -> neutral
 # "owner" placeholder (pre-wizard only; the wizard promotes the real name on creation).
 # Shipped artifacts carry zero personal defaults.
 def _r1_derive_owner():
-    _env = os.environ.get("CAIRN_OWNER", os.environ.get("MARA_OWNER", "")).strip()
+    _env = os.environ.get("CAIRN_OWNER", "").strip()
     if _env:
         return _env
     try:
@@ -160,7 +162,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7a"
+VERSION = "0.7b"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -199,14 +201,16 @@ COMPACTION_THRESHOLD = 0.80
 MAX_TOOL_ITERATIONS = 10
 HOST = os.environ.get("CAIRN_HOST", os.environ.get("MARA_HOST", "127.0.0.1"))
 PORT = int(os.environ.get("CAIRN_PORT", os.environ.get("MARA_PORT", "8470")))
-# P3.3 S3: daemon-level tools kill switch (lite instance runs MARA_TOOLS=off - chat only)
-TOOLS_ENABLED = os.environ.get("MARA_TOOLS", "on").strip().lower() != "off"
-# P3.3 S3p-v2: instance tier (env MARA_TIER, from /etc/mara/agents/<slug>.env).
+# P3.3 S3: daemon-level tools kill switch (lite instance runs CAIRN_TOOLS=off
+# - chat only). 0.7b: the MARA_TOOLS spelling retired with the fallbacks.
+TOOLS_ENABLED = os.environ.get("CAIRN_TOOLS", "on").strip().lower() != "off"
+# P3.3 S3p-v2: instance tier (env CAIRN_TIER, from /etc/cairn/agents/<slug>.env;
+# the MARA_TIER fallback died at 0.7b).
 # owner/admin tier: full tools, user role must be admin|owner.
 # user tier: web_search + web_fetch only (filtered below, enforced at dispatch).
 # Unknown tier fails closed to the web-only set. The hand-provisioned owner
 # instance has no env file -> defaults to "owner" (its historical behavior).
-TIER = os.environ.get("CAIRN_TIER", os.environ.get("MARA_TIER", "owner")).strip().lower()
+TIER = os.environ.get("CAIRN_TIER", "owner").strip().lower()
 TIER_TOOLS = {"owner": None, "admin": None, "user": frozenset(("web_search", "web_fetch", "memory", "recall"))}
 # ─── Uploads & attachments (P3.2) ─────────────────────────────────────────────
 UPLOAD_MAX_BYTES = 15 * 1024 * 1024   # 15 MB per file (decoded)
@@ -220,8 +224,8 @@ def _env_bytes(name, default):
         return v if v >= 0 else default
     except (ValueError, TypeError):
         return default
-USER_UPLOAD_QUOTA = _env_bytes("MARA_USER_UPLOAD_QUOTA_BYTES", 256 * 1024 * 1024)
-GLOBAL_UPLOAD_QUOTA = _env_bytes("MARA_GLOBAL_UPLOAD_QUOTA_BYTES", 2 * 1024 * 1024 * 1024)
+USER_UPLOAD_QUOTA = _env_bytes("CAIRN_USER_UPLOAD_QUOTA_BYTES", 256 * 1024 * 1024)
+GLOBAL_UPLOAD_QUOTA = _env_bytes("CAIRN_GLOBAL_UPLOAD_QUOTA_BYTES", 2 * 1024 * 1024 * 1024)
 UPLOAD_PENDING_SECS = 600   # V15: reserve expires if the file write never lands
 _QUOTA_GLOBAL = "*"         # sentinel user_quota row: instance-wide used_bytes
 TEXT_INLINE_MAX = 64 * 1024           # text files larger than this become tool pointers
@@ -3582,7 +3586,7 @@ except Exception:
 
 
 def _vault_saved_path():
-    # 0.7a ladder: optional single-line pointer file in MARA_HOME. A PATH is
+    # 0.7a ladder: optional single-line pointer file in BASE (CAIRN_HOME). A PATH is
     # not a secret; the key bytes never live here and are never logged.
     try:
         p = (BASE / "vault-key-path.conf").read_text(encoding="utf-8").strip()
@@ -3594,7 +3598,7 @@ def _vault_key_candidates():
     # 0.7a key ladder (K80 ruling 2026-09-28): env VAULT_KEY_PATH wins when
     # explicitly set (key-server staging, the F20 smoke harness, systemd
     # drop-ins), then the saved pointer file, then the canonical /run path,
-    # then the box-generated vault.key in MARA_HOME. Deduped, in order.
+    # then the box-generated vault.key in BASE. Deduped, in order.
     c = []
     if "VAULT_KEY_PATH" in os.environ:
         # U1b ENV-STRICT (0.7a pre-ship): when VAULT_KEY_PATH is set it IS
@@ -5666,11 +5670,12 @@ def _p1i_file_mode_sweep():
 
 # --- P1-I/S21: instance principal (server-side truth, header corroborates) --
 # The daemon learns WHOSE INSTANCE IT IS from local root-owned config, never
-# from a request header. X-Mara-Slug is the door Caddy tags; today its ABSENCE
+# from a request header. X-Cairn-Slug is the door tag (the legacy
+# X-Mara-Slug spelling retired at 0.7b); today its ABSENCE
 # passes (loopback + Caddy-overwrite makes absence the normal local shape) and
 # its presence only ever bounced the wrong visitor. That is the round-9
 # "resident identity from a request header" smell. From P1-I:
-#   /etc/mara/instance.conf -> "slug=<name>" (missing or unreadable = unset,
+#   /etc/cairn/instance.conf -> "slug=<name>" (missing or unreadable = unset,
 #   which preserves today's single-owner CAIRN behavior exactly).
 # When set, a header that disagrees with local truth is a LIE about which
 # instance this is: bounce it to its own door's login (which cannot serve it).
@@ -5680,9 +5685,8 @@ _instance_principal_cache = None
 _instance_principal_mtime = None
 def _instance_principal():
     global _instance_principal_cache, _instance_principal_mtime
+    # 0.7b: /etc/mara era fallback dropped - the config lives on one bank.
     cfg = _p1i_os.path.join(_p1i_os.sep + "etc", "cairn", "instance.conf")
-    if not _p1i_os.path.exists(cfg):
-        cfg = _p1i_os.path.join(_p1i_os.sep + "etc", "mara", "instance.conf")
     try:
         mtime = _p1i_os.stat(cfg).st_mtime
     except OSError:
@@ -15651,7 +15655,7 @@ async function loadTlsCard() {
   el.innerHTML =
     '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
     '<div class="row"><button class="btn" onclick="tlsSaveMode()">Apply mode</button> <span id="tlsModeMsg" style="font-size:12px"></span></div>' +
-    '<div class="hint" style="margin:8px 0">Right now this socket is ' + (s.tls_served ? '<b>HTTPS</b>' : 'plain HTTP (fine behind a TLS proxy)') + (s.env_lock ? ' &middot; <b>MARA_TLS_MODE env lock is active (' + esc(s.env_lock) + ') - the environment wins over this page until it is removed</b>' : '') + (s.restart_required ? ' &middot; <b>restart required</b> to apply the saved mode' : '') + '.</div>' +
+    '<div class="hint" style="margin:8px 0">Right now this socket is ' + (s.tls_served ? '<b>HTTPS</b>' : 'plain HTTP (fine behind a TLS proxy)') + (s.env_lock ? ' &middot; <b>CAIRN_TLS_MODE env lock is active (' + esc(s.env_lock) + ') - the environment wins over this page until it is removed</b>' : '') + (s.restart_required ? ' &middot; <b>restart required</b> to apply the saved mode' : '') + '.</div>' +
     '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
     '<div class="row"><label>Extra names</label><input id="tlsSan" placeholder="hostnames / IPs your devices will use, e.g. myhome.local or a LAN address" style="max-width:420px"></div>' +
     '<div class="row"><button class="btn" onclick="tlsGenerate()">' + (s.ca_exists ? 'Reissue host cert (CA kept)' : 'Generate local CA + host cert') + '</button> <a class="btn" style="text-decoration:none' + (s.ca_exists ? '' : ';opacity:.5;pointer-events:none') + '" href="api/tls/ca.crt">Download CA certificate</a> <span id="tlsGenMsg" style="font-size:12px"></span></div>' +
@@ -17035,10 +17039,10 @@ self.addEventListener('fetch', (e) => {
 # any client that can reach the port can park as many workers as it likes,
 # each held for the full socket timeout. The semaphore below is the budget
 # the server never had: over budget gets an immediate 503 + close, never a
-# queued thread. Env MARA_MAX_WORKERS (default 64) is the whole knob; the
+# queued thread. Env CAIRN_MAX_WORKERS (default 64) is the whole knob; the
 # reverse-proxy guidance in /help/tls still applies (limits there help too).
 import threading as _h16_th
-MAX_WORKERS = max(4, int(os.environ.get("MARA_MAX_WORKERS", "64") or 64))
+MAX_WORKERS = max(4, int(os.environ.get("CAIRN_MAX_WORKERS", "64") or 64))
 _TLS_HANDSHAKE_TIMEOUT = 15.0  # T-A3: bound on one server-side TLS handshake
 HEADER_TIMEOUT_S = 15.0  # R9/B9/V12: request line + headers must arrive inside
                          # this. The long P1-B/H16 guard starts only once a
@@ -17181,7 +17185,7 @@ class MaraHandler(BaseHTTPRequestHandler):
     _ui_base_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
     def _clean_route(self):
         """T-A6 (R9 A6): THE prefix choke point. Accepted prefixes: the
-        instance's own slug (/etc/mara/instance.conf, local truth) or the
+        instance's own slug (/etc/cairn/instance.conf, local truth) or the
         authenticated session's OWN registry slug. Never a header, never a
         guess - foreign/unknown prefixes stay unstripped and 404 on the
         router on purpose (negative control). No-prefix routes exactly as
@@ -18114,12 +18118,14 @@ class MaraHandler(BaseHTTPRequestHandler):
 
     def _door_bounce(self):
         # P3.3 S3: door identity (K80 2026-09-16, refined 08:26). Caddy tags
-        # each door with X-Cairn-Slug (legacy X-Mara-Slug accepted one release). Only the door's owner passes; anyone
+        # each door with X-Cairn-Slug (0.7b retired the X-Mara-Slug arm; prod Caddy
+# never actually SENT it - its line set a response header, see LEDGER R6). Only
+# the door's owner passes; anyone
         # else - anonymous or logged in as a different user - is 302'd to
         # the door's login page. The login/signup pages and their APIs stay
         # reachable by everyone: that is the landing page. /mara/ is a room;
         # the landing is the login page (K80).
-        door = self.headers.get("X-Cairn-Slug") or self.headers.get("X-Mara-Slug")
+        door = self.headers.get("X-Cairn-Slug")  # 0.7b: X-Mara-Slug arm dropped
         p = self._clean_route()  # T-A6: exclusions must see the STRIPPED path
         if p in ("/login", "/signup", "/api/login", "/api/signup", "/api/logout"):
             return False
@@ -18134,11 +18140,11 @@ class MaraHandler(BaseHTTPRequestHandler):
                 or p == "/setup" or p == "/help" or p.startswith("/help/")
                 or p.startswith("/static/")):
             return False
-        # P1-I/S21: whose instance is this? LOCAL truth (/etc/mara/instance.conf),
+        # P1-I/S21: whose instance is this? LOCAL truth (/etc/cairn/instance.conf),
         # never a request header.
         # H18 (audit 2026-09-24): the header-absence early return that used to
         # sit ABOVE this check was the bypass - a direct (loopback or
-        # proxy-misconfigured) request simply carried no X-Mara-Slug and walked
+        # proxy-misconfigured) request simply carried no slug header and walked
         # past the principal fence with any resident's cookie. Local truth now
         # governs EVERY private route; the header, when present, is only ever
         # corroboration (a disagreeing header is a lie about which door this
@@ -19515,7 +19521,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                     return
                 set_setting("tls_mode", m, DAEMON_OWNER)
                 self._json(200, {"ok": True, "mode": m, "restart_required": True,
-                                 "env_lock": os.environ.get("MARA_TLS_MODE", "").strip() or None})
+                                 "env_lock": os.environ.get("CAIRN_TLS_MODE", "").strip() or None})
             elif action == "generate":
                 try:
                     res = _tls_generate(str(body.get("san") or ""))
@@ -21682,6 +21688,11 @@ def _f20_smoke(staged_file):
         f.write(_f20_os.urandom(4096))
     ps = _f20_socket.socket(); ps.bind(("127.0.0.1", 0)); port = ps.getsockname()[1]; ps.close()
     env = dict(_f20_os.environ,
+               # 0.7b dual-set: a NEW staged file reads CAIRN_*; an OLD (pre-0.7b)
+               # staged file reads only MARA_*. Both spellings always set, so this
+               # harness boots its predecessor AND its successor alike.
+               CAIRN_HOME=_f20_os.path.join(root, "home"), CAIRN_REGISTRY=_f20_os.path.join(root, "reg.db"),
+               CAIRN_PORT=str(port), CAIRN_HOST="127.0.0.1",
                MARA_HOME=_f20_os.path.join(root, "home"), MARA_REGISTRY=_f20_os.path.join(root, "reg.db"),
                MARA_PORT=str(port), MARA_HOST="127.0.0.1", VAULT_KEY_PATH=keyf)
     logf = open(_f20_os.path.join(root, "smoke.log"), "wb")
@@ -22311,9 +22322,9 @@ TLS_SERVED = False            # True only when main() wrapped the live socket
 _TLS_RUNTIME = "proxy"        # mode actually in effect since boot
 _TLS_SERVED_CERT = None       # cert path the live socket serves (None = plain)
 def _tls_mode():
-    # env MARA_TLS_MODE is the operator lock (wins over the UI; keeps systemd
+    # env CAIRN_TLS_MODE is the operator lock (wins over the UI; keeps systemd
     # authority honest on managed boxes); the owner settings row is the UI path.
-    m = (os.environ.get("MARA_TLS_MODE", "").strip().lower()
+    m = (os.environ.get("CAIRN_TLS_MODE", "").strip().lower()
          or str(get_setting("tls_mode", "proxy", DAEMON_OWNER) or "").strip().lower())
     return m if m in TLS_MODES else "proxy"
 def _tls_ext_paths():
@@ -22620,7 +22631,7 @@ def _tls_status():
         else:
             cert_error = "key path not saved (write-only fields)"
     restart_required = (_TLS_RUNTIME != m) or (TLS_SERVED != (apair[0] is not None)) or (apair[0] is not None and apair[0] != _TLS_SERVED_CERT)
-    env_lock = os.environ.get("MARA_TLS_MODE", "").strip() or None
+    env_lock = os.environ.get("CAIRN_TLS_MODE", "").strip() or None
     cpath, kpath = _tls_ext_paths()
     # T-B13: is the on-disk CA name-constrained? None = cannot tell (no CA
     # or openssl unreadable); False = pre-T-B13 unconstrained CA - residual:
@@ -22660,14 +22671,14 @@ def _v18_transport_stance(bind_host, tls_served):
     None when the bind needs no warning."""
     if tls_served or _host_is_loopback(bind_host):
         return None
-    acked = (os.environ.get("MARA_ALLOW_INSECURE_LAN") or "").strip() == "1"
+    acked = (os.environ.get("CAIRN_ALLOW_INSECURE_LAN") or "").strip() == "1"
     return ("PLAINTEXT HTTP on %s - the session cookie cannot carry the Secure "
             "flag on this transport, so logins DO stick and tokens travel in "
             "the clear for anyone on the path.%s"
             % (bind_host,
-               " Acknowledged via MARA_ALLOW_INSECURE_LAN=1." if acked else
+               " Acknowledged via CAIRN_ALLOW_INSECURE_LAN=1." if acked else
                " Put TLS in front (/help/tls), bind CAIRN_HOST=127.0.0.1, or "
-               "set MARA_ALLOW_INSECURE_LAN=1 to run plain-on-LAN knowingly."))
+               "set CAIRN_ALLOW_INSECURE_LAN=1 to run plain-on-LAN knowingly."))
 def _tls_wire(server):
     """H08: TLS wiring with fail-closed semantics. Returns True when TLS will be
     served (T-A3: per-connection wrap - the listener itself stays plain and
