@@ -165,7 +165,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7c"
+VERSION = "0.7d"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -3583,7 +3583,9 @@ VAULT_TYPES = ("secret", "api_key", "ssh_key", "password", "note")
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _VAULT_AESGCM
     VAULT_CRYPTO_OK = True
-except Exception:
+except BaseException as _vce:  # R10-12: a broken cffi/pyo3 raises PanicException (BaseException)
+    if isinstance(_vce, (KeyboardInterrupt, SystemExit)):
+        raise
     _VAULT_AESGCM = None
     VAULT_CRYPTO_OK = False
 
@@ -3620,10 +3622,70 @@ def _vault_key_candidates():
             out.append(p)
     return out
 
+# R10-04: key-check value. HMAC(master, label) - proves WHICH key sealed the
+# vault without storing anything that helps recover it. A different 4096-byte
+# file on the ladder used to be adopted silently: old secrets stopped
+# decrypting, new ones sealed under the new key (split vault), and backups
+# dropped the unreadable ones without a word.
+_VAULT_KCV_PATH = STATE / "vault-kcv"
+_VAULT_KCV_NEG = {}
+def _vault_kcv(k):
+    return hmac.new(k, b"CAIRN-VAULT-KCV-v1", hashlib.sha256).hexdigest()[:32]
+def _vault_kcv_stored():
+    try:
+        v = _VAULT_KCV_PATH.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return v if re.fullmatch(r"[0-9a-f]{32}", v) else None
+def _vault_kcv_write(k):
+    tmp = str(_VAULT_KCV_PATH) + ".tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(_vault_kcv(k) + "\n")
+        os.replace(tmp, str(_VAULT_KCV_PATH))
+    except OSError:
+        pass
+def _vault_sealed_count():
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            return int(db.execute("SELECT COUNT(*) FROM vault").fetchone()[0])
+    except Exception:
+        return 0
+def _vault_key_mismatch(k):
+    """True when k is NOT the key the existing sealed rows were made with.
+    Empty vault: any key is fine (and becomes the recorded one)."""
+    if not _vault_sealed_count():
+        if _vault_kcv_stored() != _vault_kcv(k):
+            _vault_kcv_write(k)
+        return False
+    want = _vault_kcv_stored()
+    if want is not None:
+        return not hmac.compare_digest(want, _vault_kcv(k))
+    # upgrade path (vault predates the KCV): prove the key on real rows once
+    fp = hashlib.sha256(k).hexdigest()
+    if fp in _VAULT_KCV_NEG:
+        return True
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            rows = db.execute("SELECT username, name, blob FROM vault LIMIT 3").fetchall()
+    except Exception:
+        rows = []
+    for r in rows:
+        try:
+            vault_decrypt(k, r[0], r[1], r[2])
+        except Exception:
+            continue
+        _vault_kcv_write(k)
+        return False
+    _VAULT_KCV_NEG[fp] = True
+    return True
 def _vault_master_key():
     # Reads the staged master key. Returns bytes or None. NEVER logs key bytes.
     # 0.7a: walks the ladder (U1b: an explicit env VAULT_KEY_PATH is the
     # whole ladder). Re-read per use = unplugged USB fails closed.
+    # R10-04: the first ladder key found must also be the key the vault was
+    # sealed with - a wrong key is treated exactly like no key (fail closed).
     for _kp in _vault_key_candidates():
         try:
             with open(_kp, "rb") as f:
@@ -3631,7 +3693,26 @@ def _vault_master_key():
         except OSError:
             continue
         if len(k) == VAULT_KEY_BYTES:
-            return k
+            return None if _vault_key_mismatch(k) else k
+    return None
+def _lockbox_key_file_problem(path):
+    """R10-04: what a real key file passes and junk does not. Returns error or None."""
+    try:
+        st = os.stat(path)
+        with open(path, "rb") as f:
+            k = f.read(VAULT_KEY_BYTES + 1)
+    except OSError:
+        return "no readable file at that path (or permissions deny the daemon)"
+    if len(k) != VAULT_KEY_BYTES:
+        return "key file must be exactly " + str(VAULT_KEY_BYTES) + " bytes; found " + str(len(k))
+    if st.st_mode & 0o007:
+        return ("key file is readable/writable by every account on this box (mode %o) - "
+                "chmod 600 (or 0440 root:<daemon group>) first" % (st.st_mode & 0o777))
+    if len(set(k)) < 64:
+        return "that file is not random key material - make one with: head -c 4096 /dev/urandom"
+    if _vault_key_mismatch(k):
+        return ("that key does NOT match the key your existing sealed secrets use - adopting it "
+                "would lock them all. Stage the original key instead.")
     return None
 
 
@@ -3658,6 +3739,16 @@ def _vault_lockbox_state():
             except OSError:
                 pass
         out.append({"path": p, "exists": bool(exists), "valid": bool(valid)})
+    # R10-04: a live file that is the WRONG key is not "ready".
+    _mism = False
+    if live is not None:
+        try:
+            with open(live, "rb") as f:
+                _mism = _vault_key_mismatch(f.read())
+        except OSError:
+            _mism = True
+    if _mism:
+        live = None
     scope = None
     if live is not None:
         if "VAULT_KEY_PATH" in os.environ:
@@ -3669,7 +3760,8 @@ def _vault_lockbox_state():
         else:
             scope = "pointer"
     return {"ready": live is not None, "scope": scope, "path": live,
-            "candidates": out, "env_strict": "VAULT_KEY_PATH" in os.environ}
+            "candidates": out, "env_strict": "VAULT_KEY_PATH" in os.environ,
+            "key_mismatch": _mism, "sealed": _vault_sealed_count()}
 def _lockbox_env_blocked(h):
     # ENV-STRICT (U1b) honesty: if VAULT_KEY_PATH is set, that path IS the
     # ladder - a generated file elsewhere would be unreachable. Say so plainly.
@@ -3706,12 +3798,59 @@ def _lockbox_write_key(path, mode_dir_note=None):
             pass
         return (500, "key write failed; the partial file was removed")
     return None
+# R10-03: memory-backed / virtual filesystems are never a "USB tier".
+_LOCKBOX_VOLATILE_FS = frozenset(("tmpfs", "ramfs", "devtmpfs", "proc", "sysfs",
+                                  "devpts", "securityfs", "debugfs", "tracefs",
+                                  "hugetlbfs", "mqueue", "pstore", "bpf", "configfs",
+                                  "cgroup", "cgroup2", "autofs", "fusectl"))
+def _lockbox_fs_type(path):
+    best, fst = "", None
+    try:
+        with open("/proc/self/mounts", encoding="utf-8") as f:
+            for line in f:
+                p = line.split()
+                if len(p) < 3:
+                    continue
+                mp = p[1].replace("\\040", " ")
+                if (path == mp or path.startswith(mp.rstrip("/") + "/")) and len(mp) >= len(best):
+                    best, fst = mp, p[2]
+    except OSError:
+        return None
+    return fst
+def _lockbox_write_pointer(p):
+    # R10-03: atomic, 0600, never through a planted symlink.
+    tmp = str(BASE / "vault-key-path.conf.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(p + "\n")
+        os.replace(tmp, str(BASE / "vault-key-path.conf"))
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+def _lockbox_orphaned_vault(h):
+    # R10-04: sealed secrets exist but their key is not staged (stick
+    # unplugged, /run wiped by a reboot). Minting a NEW key here would split
+    # the vault across two keys - restage the old one instead.
+    n = _vault_sealed_count()
+    if n:
+        h._json(409, {"error": "%d secret(s) are sealed with a key that is not staged right now - "
+                      "plug the stick back in / restage that key instead of minting a new one "
+                      "(a new key would split the vault)" % n})
+        return True
+    return False
 def _lockbox_gen_box(h, u):
     if _lockbox_env_blocked(h):
         return
     st = _vault_lockbox_state()
     if st["ready"]:
         h._json(409, {"error": "a vault key is already live (scope " + str(st["scope"]) + "); this step never overwrites a key - rotate via the install docs instead"})
+        return
+    if _lockbox_orphaned_vault(h):
         return
     p = str(BASE / "vault.key")
     err = _lockbox_write_key(p)
@@ -3757,6 +3896,12 @@ def _lockbox_gen_usb(h, u):
     if same_dev:
         h._json(400, {"error": "that directory sits on the SAME filesystem as the data directory - use the real flash drive mount point, not a folder on this box"})
         return
+    _fst = _lockbox_fs_type(real)
+    if _fst in _LOCKBOX_VOLATILE_FS:
+        h._json(400, {"error": "that directory is on a " + _fst + " filesystem (memory-backed or virtual) - a key there dies at reboot and takes every secret with it; use the flash drive's own mount point"})
+        return
+    if _lockbox_orphaned_vault(h):
+        return
     kp = os.path.join(real, "cairn-vault.key")
     err = _lockbox_write_key(kp)
     if err is not None:
@@ -3774,16 +3919,20 @@ def _lockbox_gen_usb(h, u):
         "Path the daemon looks for: " + kp,
     ]
     try:
-        with os.fdopen(os.open(os.path.join(real, "READ-ME.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        # R10-03: O_NOFOLLOW - the stick is foreign media; a planted
+        # READ-ME.txt symlink used to aim this truncating write at any file
+        # the daemon can write (registry, conversations.db, ...).
+        with os.fdopen(os.open(os.path.join(real, "READ-ME.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
     except OSError:
         pass  # READ-ME is best-effort; the key is what matters and it wrote clean
-    try:
-        (BASE / "vault-key-path.conf").write_text(kp + "\n", encoding="utf-8")
-    except OSError:
-        pass  # key sits at /run default or will be found by check; never fail the gen on the pointer
+    if not _lockbox_write_pointer(kp):
+        # R10-03: the old reply said ready:true here while nothing on the
+        # ladder could find the key.
+        h._json(500, {"error": "key written to the stick, but the pointer file could not be saved - the daemon cannot find the key yet; fix permissions on the data directory, then adopt " + kp + " with the check step"})
+        return
     log_event(u["username"], "vault.key_created", scope="usb")
-    h._json(200, {"ok": True, "ready": True, "scope": "usb", "path": kp,
+    h._json(200, {"ok": True, "ready": _vault_lockbox_state()["ready"], "scope": "usb", "path": kp,
                   "reminder": "Copy this stick to a SECOND stick now. Lose it and the secrets are gone by design."})
 def _lockbox_check(h, u):
     # Bring-your-own: prove the file is real, adopt it via the pointer conf.
@@ -3798,20 +3947,9 @@ def _lockbox_check(h, u):
         h._json(400, {"error": "path must be absolute"})
         return
     real = os.path.realpath(p)
-    try:
-        size = os.path.getsize(real)
-    except OSError:
-        h._json(400, {"ready": False, "error": "no readable file at that path"})
-        return
-    if size != VAULT_KEY_BYTES:
-        h._json(400, {"ready": False, "error": "key file must be exactly " + str(VAULT_KEY_BYTES) + " bytes; found " + str(size)})
-        return
-    try:
-        with open(real, "rb") as f:
-            if len(f.read()) != VAULT_KEY_BYTES:
-                raise OSError
-    except OSError:
-        h._json(400, {"ready": False, "error": "file exists but could not be read fully (permissions?)"})
+    _kerr = _lockbox_key_file_problem(real)   # R10-04: size, perms, entropy, KCV
+    if _kerr:
+        h._json(400 if "does NOT match" not in _kerr else 409, {"ready": False, "error": _kerr})
         return
     if "VAULT_KEY_PATH" in os.environ:
         ep = os.environ["VAULT_KEY_PATH"]
@@ -3821,9 +3959,7 @@ def _lockbox_check(h, u):
             return
         h._json(409, {"error": "this daemon has VAULT_KEY_PATH set explicitly, and explicit means exact: only that path is ever read. Stage your key AT that path, or restart the daemon without the env var to use the pointer ladder"})
         return
-    try:
-        (BASE / "vault-key-path.conf").write_text(real + "\n", encoding="utf-8")
-    except OSError:
+    if not _lockbox_write_pointer(real):
         h._json(500, {"error": "key checks out but the pointer file could not be written (disk/permissions)"})
         return
     log_event(u["username"], "vault.key_adopted", path=real)
@@ -8063,6 +8199,11 @@ def _f22_api_export(h):
     except Exception as e:
         h._json(500, {"error": "export failed: " + type(e).__name__})
         return
+    if stats["vault_skipped"] and body.get("allow_vault_loss") is not True:
+        # R10-04: never hand out a "complete" backup that silently lacks
+        # secrets it could not unseal (wrong/missing key on the ladder).
+        h._json(409, {"error": "%d vault secret(s) could not be unsealed with the staged key and would be MISSING from this backup - restage the right key, or resend with allow_vault_loss:true" % stats["vault_skipped"], "vault_skipped": stats["vault_skipped"]})
+        return
     data = text.encode("utf-8")
     stamp = _f22_dt.now(_f22_tz.utc).strftime("%Y%m%dT%H%M%SZ")
     log_event(DAEMON_OWNER, "backup.export", bytes=len(data), parts=stats["parts"],
@@ -8072,6 +8213,7 @@ def _f22_api_export(h):
     h.send_response(200)
     h.send_header("Content-Type", "application/octet-stream")
     h.send_header("X-Cairn-Backup-Skipped", str(stats["files_skipped"]))
+    h.send_header("X-Cairn-Backup-Vault-Skipped", str(stats["vault_skipped"]))
     h.send_header("Content-Disposition",
                   'attachment; filename="' + _cd_filename("cairn-backup-" + stamp + ".cbk.json") + '"')
     h.send_header("Content-Length", str(len(data)))
@@ -8983,6 +9125,15 @@ understand the agent acts on its own once trusted, and you accept these
 consequences as the operator."""
 _F19_RISK_SHA = _f19_hashlib.sha256(_SETUP_RISK_TEXT.encode("utf-8")).hexdigest()
 _F19_LOCK = _f19_Lock()  # serializes the zero-registry weld check + insert
+# T-C13/R10-10: door slugs that collide with routes. Own-slug prefix stripping
+# (T-A6) turned a collision into a broken account (agent "Settings" can never
+# open /settings; agent "API" gets HTML for every absolute /api/ call).
+_RESERVED_SLUGS = frozenset(("api", "share", "shares", "help", "static", "setup",
+                             "login", "signup", "logout", "oauth", "update", "v1",
+                             "settings", "vault-key", "health", "sw-js", "mara",
+                             "cairn", "manifest-webmanifest"))
+def _slug_reserved(slug):
+    return slug in _RESERVED_SLUGS or slug.startswith("share-")
 
 _SETUP_TOKEN = None  # R9-B4/N1: one-time first-boot claim token (non-loopback bind only)
 def _f19_no_owner():
@@ -8997,18 +9148,49 @@ def _f19_no_owner():
             return db.execute("SELECT COUNT(*) FROM users WHERE role='owner' AND status='active'").fetchone()[0] == 0
     except Exception:
         return False
+_F19_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
+                      "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP",
+                      "X-Cairn-Slug")
+def _f19_direct_local(h):
+    """R10-01: the ONLY token-free claim is a browser on this box talking
+    straight to the socket: loopback peer, loopback Host, and none of the
+    headers a reverse proxy or tunnel adds. A loopback BIND proves nothing -
+    the documented Caddy front and every tunnel forward from loopback."""
+    try:
+        if h.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return False
+        if any(h.headers.get(k) for k in _F19_PROXY_HEADERS):
+            return False
+        host = (h.headers.get("Host") or "").strip().lower()
+        host = host[1:].split("]", 1)[0] if host.startswith("[") else host.rsplit(":", 1)[0]
+        return host in ("localhost", "127.0.0.1", "::1")
+    except Exception:
+        return False
 def _f19_setup_token_init():
-    """main(): mint once per boot while no owner exists AND HOST is not loopback
-    (N1). A box reachable from the wire BEFORE setup must not be claimable by
-    whoever gets there first - the claim needs the daemon journal."""
+    """main(): mint while no ACTIVE owner exists, on EVERY bind (R10-01).
+    Printed once to the journal and kept 0600 at STATE/setup-token."""
     global _SETUP_TOKEN
-    if _f19_no_owner() and not _host_is_loopback(HOST):
+    if _f19_no_owner():
         _SETUP_TOKEN = _f19_secrets.token_urlsafe(24)
-        log.warning("SETUP TOKEN (first boot, one use): %s - open /setup?t=<token>", _SETUP_TOKEN)
-def _f19_setup_token_ok(presented):
+        try:
+            _fd = os.open(str(STATE / "setup-token"),
+                          os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(_fd, "w") as _fh:
+                _fh.write(_SETUP_TOKEN + "\n")
+        except OSError:
+            pass
+        log.warning("SETUP TOKEN (first boot, one use): %s - open http://127.0.0.1:%d/setup "
+                    "on this machine (no token needed there), or <your front>/setup?t=<token>",
+                    _SETUP_TOKEN, PORT)
+def _f19_setup_token_ok(presented, h=None):
+    if h is not None and _f19_direct_local(h):
+        return True
     if _SETUP_TOKEN is None:
-        return True   # loopback bind, or token already spent: the console is the credential
-    return isinstance(presented, str) and hmac.compare_digest(presented.encode(), _SETUP_TOKEN.encode())
+        if not _f19_no_owner():
+            return False              # wizard closed: nothing to claim
+        _f19_setup_token_init()       # owner vanished at runtime: re-arm, never fail open
+    return (isinstance(presented, str) and _SETUP_TOKEN is not None
+            and hmac.compare_digest(presented.encode(), _SETUP_TOKEN.encode()))
 def _f19_token_from_req(h):
     # Accept ?t=<token> on setup requests (the wizard page forwards it; curl
     # can use it too). Malformed query = empty string = fail closed.
@@ -9045,10 +9227,10 @@ def _f19_setup_owner(h):
     if not isinstance(body, dict):
         h._json(400, {"error": "JSON body must be an object"})
         return
-    if not _f19_setup_token_ok(body.get("setup_token") or _f19_token_from_req(h)):
+    if not _f19_setup_token_ok(body.get("setup_token") or _f19_token_from_req(h), h):
         # N1 (R9-B4): on a non-loopback first boot the claim must come from
         # someone who can read the daemon journal. Loopback binds skip this.
-        h._json(403, {"error": "setup token missing or wrong - first boot on a non-loopback bind prints a one-time token to the daemon journal"})
+        h._json(403, {"error": "setup token missing or wrong - open /setup on the machine itself (http://127.0.0.1:<port>/setup), or pass the one-time token from the daemon journal / state/setup-token"})
         return
     if body.get("risk_ack") is not True or str(body.get("risk_sha") or "") != _F19_RISK_SHA:
         # The ack must reference THIS build's risk text. A stale wizard tab
@@ -9068,6 +9250,9 @@ def _f19_setup_owner(h):
     slug = re.sub(r"[^a-z0-9]+", "-", agent_name.lower()).strip("-")
     if not agent_name or len(agent_name) > 32 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,30}", slug):
         h._json(400, {"error": "agent name: 1-32 chars; door needs 2-31 chars, lowercase letters/digits/hyphen"})
+        return
+    if _slug_reserved(slug):
+        h._json(400, {"error": "agent name %r would take the reserved door /%s/ - pick another name" % (agent_name, slug)})
         return
     with _F19_LOCK:
         with _reg_db() as db:
@@ -9117,6 +9302,10 @@ def _f19_setup_owner(h):
         reload_identity()                 # SYSTEM_PROMPT + _SP_CACHE re-derived
         log.info("R1: DAEMON_OWNER promoted to wizard owner %r", username)
     _SETUP_TOKEN = None  # N1: one use - the claim is spent the moment an owner exists
+    try:
+        os.unlink(str(STATE / "setup-token"))
+    except OSError:
+        pass
     tok = session_create(username, slug, uid)
     h._json(200, {"ok": True, "username": username, "role": "owner",
                   "message": "owner created - the wizard is now closed"}, cookie=_session_cookie(tok, h._cookie_secure()))
@@ -11581,7 +11770,12 @@ def _provider_urlopen(cfg, req, timeout=300):
     There is deliberately NO fallback path to a bare urlopen - if the guard
     plumbing ever explodes, the call fails, it does not go out unguarded."""
     _check = None
-    if cfg.get("provider") == "custom" and cfg.get("username") != DAEMON_OWNER:
+    if cfg.get("username") != DAEMON_OWNER:
+        # R10-05: EVERY non-owner door gets the public wall and public DNS
+        # pinning - not only "custom". "ollama" takes the same user-typed base
+        # and was dialed under the owner's "any" policy, so DNS rebinding or a
+        # redirect landed a resident on loopback/LAN. Hosted providers are
+        # public, so this costs them nothing.
         _check = _custom_base_blocked
     # P1-J/H09: pinned connection (owner's intentional local door keeps its
     # key - policy "any" still vettes internal-RESERVED). The P1-A docstring's
@@ -12911,7 +13105,9 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 return "".join(full_content), "".join(reasoning_acc), tool_log
 
             # Check if model wants to call tools (P3.3 S2: never for non-admins)
-            if allow_tools and tool_calls_acc and finish_reason == "tool_calls":
+            # T-C4: some providers end a tool turn with "stop"/None; only a
+            # truncated or filtered turn is NOT a tool turn.
+            if allow_tools and tool_calls_acc and finish_reason not in ("length", "content_filter"):
                 # Execute each tool call
                 ordered = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
                 messages.append({"role": "assistant", "content": "".join(full_content) or None, "tool_calls": [
@@ -12927,12 +13123,17 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     if cancel is not None and cancel.is_set():
                         send_event("stopped", {})
                         return "".join(full_content), "".join(reasoning_acc), tool_log
+                    # R10-06: names that were never in this turn's set (model
+                    # hallucination, a disabled tool) get the ordinary DENIED
+                    # result below - they are not revocations and must not end
+                    # the turn or write a false "revoked-mid-turn" audit row.
                     # B19/H07: revocation is enforced LIVE at every side-effecting
                     # dispatch - the turn-start set above is only a snapshot. A
                     # break, role change, share disable, presence timeout or
                     # grant removal landing mid-turn stops the turn HERE, before
                     # the tool runs. _b19_still_allowed fails closed.
-                    if username and not _b19_still_allowed(username, tc["name"]):
+                    if (username and (tool_names is None or tc["name"] in tool_names)
+                            and not _b19_still_allowed(username, tc["name"])):
                         log_event(username, "tool.call.denied", tool=tc["name"],
                                   iteration=iteration, reason="revoked-mid-turn")
                         first_token["done"] = True
@@ -12954,8 +13155,21 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     log.info("  Tool: %s", tc["name"])
                     _f4_t0 = time.time()
                     _f24_pre = len(files_sink) if files_sink is not None else 0
+                    # T-C4/R10-07: malformed argument JSON is the MODEL's
+                    # mistake - answer it as a tool error it can correct,
+                    # never abort the whole turn with the parser's text.
                     try:
-                        result = execute_tool(tc["name"], json.loads(tc["arguments"]) if tc["arguments"] else {}, username, conv_id=conv_id, files_sink=files_sink)
+                        _r10_args = json.loads(tc["arguments"]) if tc["arguments"] else {}
+                    except ValueError:
+                        _r10_args = None
+                    if not isinstance(_r10_args, dict):
+                        result = "Error: the arguments for this call were not a valid JSON object - resend the call with well-formed JSON arguments."
+                        tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:500], "result": result})
+                        send_event("tool_result", {"name": tc["name"], "result": result})
+                        messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
+                        continue
+                    try:
+                        result = execute_tool(tc["name"], _r10_args, username, conv_id=conv_id, files_sink=files_sink)
                     except Exception as _f4e:
                         log_event(username, "tool.call.error", tool=tc["name"],
                                   error_class=type(_f4e).__name__,
@@ -17059,7 +17273,44 @@ PER_IP_MAX = max(4, MAX_WORKERS // 4)  # R9/B9: per-address live-socket cap.
                          # owns slowloris defence - /help/tls guidance stands.
 _ip_live = {}            # R9/B9: accepted sockets currently held, per peer IP
 _ip_lock = _h16_th.Lock()
+def _ip_key(ip):
+    # R10-02: an IPv6 host owns a whole /64 - count it as one peer.
+    try:
+        a = _nc_ip.ip_address(ip)
+        if a.version == 6 and a.ipv4_mapped is None:
+            return str(_nc_ip.ip_network(ip + "/64", strict=False))
+    except ValueError:
+        pass
+    return ip
+_DEADLINES = {}          # R10-02: socket -> monotonic wall-clock deadline
+_DEADLINE_LOCK = _h16_th.Lock()
+def _deadline_arm(sock, seconds):
+    with _DEADLINE_LOCK:
+        _DEADLINES[sock] = time.monotonic() + seconds
+def _deadline_disarm(sock):
+    with _DEADLINE_LOCK:
+        _DEADLINES.pop(sock, None)
+def _deadline_reaper():
+    # R10-02 (R9 B9/V12 residual): settimeout() is an IDLE timeout per recv, so
+    # one byte every 14 s held a worker forever. This is the real deadline: a
+    # socket still inside its header/body window when the clock runs out is
+    # shut down, which wakes the blocked recv with EOF and frees the worker.
+    import socket as _dl_sock
+    while True:
+        time.sleep(1.0)
+        now = time.monotonic()
+        with _DEADLINE_LOCK:
+            late = [s for s, d in _DEADLINES.items() if d <= now]
+            for s in late:
+                _DEADLINES.pop(s, None)
+        for s in late:
+            try:
+                s.shutdown(_dl_sock.SHUT_RDWR)
+            except (OSError, ValueError):
+                pass
+_h16_th.Thread(target=_deadline_reaper, name="r10-deadline", daemon=True).start()
 def _ip_admit(ip):
+    ip = _ip_key(ip)
     with _ip_lock:
         n = _ip_live.get(ip, 0)
         if n >= PER_IP_MAX:
@@ -17067,6 +17318,7 @@ def _ip_admit(ip):
         _ip_live[ip] = n + 1
         return True
 def _ip_release(ip):
+    ip = _ip_key(ip)
     with _ip_lock:
         n = _ip_live.get(ip, 1) - 1
         if n <= 0:
@@ -17143,9 +17395,14 @@ class MaraHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(HEADER_TIMEOUT_S)
         except (OSError, ValueError):
             pass
-        BaseHTTPRequestHandler.handle_one_request(self)
+        _deadline_arm(self.connection, HEADER_TIMEOUT_S)   # R10-02: wall clock, not idle
+        try:
+            BaseHTTPRequestHandler.handle_one_request(self)
+        finally:
+            _deadline_disarm(self.connection)
     def parse_request(self):
         _tb9_ok = BaseHTTPRequestHandler.parse_request(self)
+        _deadline_disarm(self.connection)  # R10-02: headers complete - header wall done
         if _tb9_ok:
             # R9/B9: headers are in - real work now, back to the P1-B/H16
             # 300s ceiling (provider reads, SSE waits, body transfers).
@@ -17295,7 +17552,12 @@ class MaraHandler(BaseHTTPRequestHandler):
         if length > cap:
             self._json(413, {"error": "body too large"})
             return None
-        return self.rfile.read(length)
+        # R10-02: the body gets a wall-clock budget too (30 s + 64 KiB/s floor).
+        _deadline_arm(self.connection, 30.0 + length / 65536.0)
+        try:
+            return self.rfile.read(length)
+        finally:
+            _deadline_disarm(self.connection)
     def _json_object_body(self, cap=None, err="invalid JSON body"):
         # T-V23 (round-9 C9): the shared JSON-object body reader. Parse
         # failure -> 400 err; valid JSON that is NOT an object -> 400
@@ -17343,8 +17605,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             # Non-loopback first boot also requires the one-time journal token
             # (N1) so the first stranger on the wire cannot claim the box.
             if _f19_no_owner():
-                if not _f19_setup_token_ok(_f19_token_from_req(self)):
-                    self._json(403, {"error": "setup token required - first boot on a non-loopback bind prints a one-time token to the daemon journal (open /setup?t=<token>)"})
+                if not _f19_setup_token_ok(_f19_token_from_req(self), self):
+                    self._json(403, {"error": "setup token required - open /setup on the machine itself, or use the one-time token from the daemon journal / state/setup-token (open /setup?t=<token>)"})
                     return
                 h_page = _f19_setup_page()
                 if h_page is None:
@@ -18201,7 +18463,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(503, {"error": "vault crypto library unavailable"})
             return False
         if _vault_master_key() is None:
-            self._json(503, {"error": "vault key not staged - run the lockbox step to create one, or stage a key file per the install docs"})
+            if _vault_lockbox_state().get("key_mismatch"):
+                self._json(503, {"error": "the staged vault key is NOT the key your sealed secrets use - restage the original key (lockbox page)"})
+            else:
+                self._json(503, {"error": "vault key not staged - run the lockbox step to create one, or stage a key file per the install docs"})
             return False
         return True
 
@@ -19250,6 +19515,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,30}", slug):
                 self._json(400, {"error": "agent name: door needs 2-31 chars, lowercase letters/digits/hyphen"})
                 return
+            if _slug_reserved(slug):
+                self._json(400, {"error": "agent name would take a reserved door (/%s/) - pick another name" % slug})
+                return
             if len(password) < 14:
                 # P1-B (K80 ruling 2026-09-22): 14 chars for new accounts.
                 # Existing accounts keep working - a mass password purge is
@@ -20189,7 +20457,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 log.exception("Chat context build failed")
                 log_event(uname, "chat.build.error", error_class=type(e).__name__)
-                send_event("error", {"message": f"Context build failed: {e}"})
+                send_event("error", {"message": ("Something went wrong preparing this reply - try again."
+                                                  if _is_share_principal(uname) else f"Context build failed: {e}")})
                 _close_stream_rec(conv_id)
                 return
 
@@ -20208,7 +20477,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 _f4_failed = True
                 log_event(uname, "chat.turn.error", error_class=type(e).__name__,
                           duration_ms=int((time.time() - _f4_t0) * 1000))
-                send_event("error", {"message": f"Chat failed: {e}"})
+                send_event("error", {"message": ("Something went wrong with this reply - try again."
+                                                  if _is_share_principal(uname) else f"Chat failed: {e}")})
                 assistant_text, assistant_reasoning, tool_log = "", "", []
                 turn_files = []
             finally:
@@ -21046,6 +21316,10 @@ class MaraHandler(BaseHTTPRequestHandler):
         if body is None:
             return
         messages = body.get("messages", [])
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            self._json(400, {"error": {"message": "messages must be a list of objects",
+                                       "type": "invalid_request_error"}})
+            return
         # S4e: /v1 has no user context - resolve the daemon owner's config.
         # No key = OAI-style 503 so phone apps can show their own error card.
         model_cfg, model_err = model_config(DAEMON_OWNER)
@@ -21166,7 +21440,12 @@ import urllib.error as _f20_uerr
 import urllib.request as _f20_url
 from urllib.parse import urlsplit as _f20_split
 from datetime import datetime as _f20_dt
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as _f20_VerifyKey
+try:  # R10-12: no crypto = no updater (fails closed in _f20_pub), not a dead daemon
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as _f20_VerifyKey
+except BaseException as _f20_ce:
+    if isinstance(_f20_ce, (KeyboardInterrupt, SystemExit)):
+        raise
+    _f20_VerifyKey = None
 
 # DEV-ERA TEST KEY - the ONLY line that changes at BETA (K80 offline master).
 _F20_PIN_B64 = "YhKNUUe5poamlv0DL7s33+pQVJfzKosG0KcRb/Ljdx8="  # CAIRN master key (ceremony 2026-09-24; FP a8d666d4...3497ca = sha256 hex of
@@ -21908,8 +22187,7 @@ def _f20_route_post(h, path):
         return
     raw = h._read_body(8192)
     if raw is None:
-        h._json(400, {"error": "body required"})
-        return
+        return  # T-C11: _read_body already answered - a 2nd reply desyncs the wire
     try:
         d = _f20_jloads(raw)
         if not isinstance(d, dict):
@@ -22542,6 +22820,8 @@ def _r13_name_constraints(san_extra=""):
     perm.append("permitted;DNS:.local")
     perm += ["permitted;IP:127.0.0.0/255.0.0.0", "permitted;IP:10.0.0.0/255.0.0.0",
              "permitted;IP:172.16.0.0/255.240.0.0", "permitted;IP:192.168.0.0/255.255.0.0",
+             "permitted;IP:100.64.0.0/255.192.0.0",  # R10-08: CGNAT / Tailscale
+             "permitted;DNS:.home.arpa", "permitted;DNS:.internal",
              "permitted;IP:0:0:0:0:0:0:0:1/FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF",
              "permitted;IP:fc00:0:0:0:0:0:0:0/fe00:0:0:0:0:0:0:0"]
     perm += sorted(set(extras))
@@ -22578,6 +22858,10 @@ def _tls_generate(san_extra=""):
               "-addext", "nameConstraints=" + _r13_name_constraints(san_extra),
               "-out", ca_crt], "CA self-sign")
         ca_created = True
+    # R10-08: build the new pair beside the live one; it replaces the live
+    # pair only after it validates against THIS CA's frozen name constraints.
+    host_key_live, host_crt_live = host_key, host_crt
+    host_key, host_crt = host_key + ".new", host_crt + ".new"
     _run(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", host_key], "host keygen")
     os.chmod(host_key, 0o600)
     hn = (_r4_sock.gethostname() or "cairn").split(".")[0]
@@ -22612,7 +22896,22 @@ def _tls_generate(san_extra=""):
     _run(["x509", "-req", "-in", host_csr, "-CA", ca_crt, "-CAkey", ca_key,
           "-days", "825", "-sha256", "-set_serial", str(int(time.time() * 1000)),
           "-extfile", ext, "-out", host_crt], "host cert signing")
-    return {"ca_created": ca_created, "sans": sans, "cert": host_crt, "ca": ca_crt}
+    _vr = _r4_openssl(["verify", "-CAfile", ca_crt, host_crt])
+    if _vr.returncode != 0:
+        for _p in (host_key, host_crt):
+            try:
+                os.unlink(_p)
+            except OSError:
+                pass
+        _vl = [l for l in ((_vr.stdout or "") + (_vr.stderr or "")).splitlines() if "lookup:" in l]
+        _why = (_vl[0].split("lookup:", 1)[1].strip() if _vl else "verification failed")[:120]
+        raise RuntimeError("the new host certificate would NOT validate against your local CA ("
+                           + _why + "). The CA's name constraints were fixed when it was created; to add these "
+                           "names, delete state/tls/ca.key + ca.crt, generate again with the full list, "
+                           "and reinstall the CA on your devices. Your current certificate is unchanged.")
+    os.replace(host_key, host_key_live)
+    os.replace(host_crt, host_crt_live)
+    return {"ca_created": ca_created, "sans": sans, "cert": host_crt_live, "ca": ca_crt}
 def _tls_status():
     m = _tls_mode()
     apair = _tls_active_pair()
