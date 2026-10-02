@@ -165,7 +165,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7d"
+VERSION = "0.7e"
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -463,6 +463,7 @@ def _share_tier_projected(username, key):
 _SKILLS_LOCK = Lock()
 SKILL_FILE_CAP = 64 * 1024      # per-file ceiling (memory files allow 256KB; skills ride every request too)
 SKILL_TOTAL_WARN = 48 * 1024    # soft "this eats your context" threshold across SELECTED skills
+SKILL_TOTAL_CAP = 2 * 1024 * 1024  # R11-03 (M26): hard per-principal total across ALL skill files
 def _user_skills_dir(username=None):
     """B-15: principal -> their private skills directory (NEVER created here).
     Same shape rules as _user_memory_dir; import strings re-validated too."""
@@ -2442,13 +2443,16 @@ def _share_login(h):
     if not _share_verify_pw(sh, pw):
         h._json(401, {"error": "wrong link or password"})
         return
-    if not _share_alive(sh):
-        sessions_delete_all(sh["principal"])
-        h._json(403, {"error": "this share is closed"})
-        return
+    # R11-04: a closed/expired/suspended share must NOT reveal that the
+    # password was correct - otherwise a guesser confirms it while the share
+    # is down and pounces the instant it reopens. Same 401 as a wrong
+    # password; only a LIVE share with the right password proceeds. Sessions
+    # are still swept. (A legitimate guest on a closed share sees "wrong link
+    # or password" - a closed share is indistinguishable from none, by design.)
     u = registry_get_user(sh["principal"])
-    if not u or u["status"] != "active":
-        h._json(403, {"error": "this share is closed"})
+    if not _share_alive(sh) or not u or u["status"] != "active":
+        sessions_delete_all(sh["principal"])
+        h._json(401, {"error": "wrong link or password"})
         return
     log_event(sh["principal"], "share.login")
     # C03 (0.6v): per-visit guest identity, minted server-side and riding the
@@ -4352,7 +4356,13 @@ def _google_redirect_uri():
     # App-level value: read from the daemon owner's settings (username=None reads
     # never resolve user rows by design). Falls back to the CAIRN front desk.
     owner = globals().get("DAEMON_OWNER") or None
-    base = (get_setting("oauth_redirect_base", "", owner) or "")  # community build: configure oauth_redirect_base in Settings (https, your own host).rstrip("/")
+    # R11-C1: the .rstrip("/") used to live inside this comment, so a stored
+    # trailing slash produced "//oauth/callback" and an unset base produced a
+    # relative "/oauth/callback". Strip for real; an unconfigured or non-https
+    # base yields "" (callers already treat a missing redirect URI as unset).
+    base = (get_setting("oauth_redirect_base", "", owner) or "").strip().rstrip("/")
+    if not base.startswith("https://"):
+        return ""
     return base + "/oauth/callback"
 def _g_token_post(form):
     """POST the OAuth form; returns parsed JSON. Error strings carry the HTTP
@@ -5548,8 +5558,8 @@ def _ssh_run(username, args):
                 % host[:40])
     if not command:
         return "Error: ssh_run needs a command to run on the host"
-    if user and not re.fullmatch(_CS_HOST_RE, user):
-        return "Error: ssh_run user looks invalid (letters/digits/dots/dashes only)"
+    if user and (not re.fullmatch(_CS_HOST_RE, user) or user.startswith("-")):
+        return "Error: ssh_run user looks invalid (letters/digits/dots/dashes only, no leading dash)"
     try:
         port = int(port)
         if not (1 <= port <= 65535):
@@ -5573,7 +5583,7 @@ def _ssh_run(username, args):
                     "-o", "BatchMode=yes",
                     "-o", "StrictHostKeyChecking=accept-new",
                     "-o", "ConnectTimeout=15",
-                    "-p", str(port), dest, command]
+                    "-p", str(port), "--", dest, command]  # R11-C2: -- fences the destination
             try:
                 r = _cs_sp.run(argv, capture_output=True, text=True, timeout=timeout,
                                stdin=_cs_sp.DEVNULL)
@@ -6939,7 +6949,7 @@ def execute_f17_tool(name, args, username, conv_id=None, files_sink=None):
     if name == "generate_speech":
         return _f17_gen_speech(username, args, conv_id, files_sink)
     return "Error: unknown media tool %r" % name
-# F17-END# F17-END
+# F17-END
 # F18-BEGIN
 # ─── F18 · Scheduled Tasks ─────────────────────────────────────────────
 # Cron for the daemon, because "check the logs every morning" should not
@@ -9182,8 +9192,17 @@ def _f19_setup_token_init():
         log.warning("SETUP TOKEN (first boot, one use): %s - open http://127.0.0.1:%d/setup "
                     "on this machine (no token needed there), or <your front>/setup?t=<token>",
                     _SETUP_TOKEN, PORT)
-def _f19_setup_token_ok(presented, h=None):
-    if h is not None and _f19_direct_local(h):
+def _f19_setup_token_ok(presented, h=None, claim=False):
+    # R11-01: a reverse proxy (stock nginx `proxy_pass` with no
+    # `proxy_set_header Host`) rewrites Host to the loopback upstream, so
+    # _f19_direct_local cannot tell a same-host browser from a same-host
+    # proxy - the loopback-Host "direct" signal is forgeable from the wire.
+    # The CLAIM therefore ALWAYS needs the token (claim=True); the on-box
+    # console prints it and the /setup?t=<token> link the console shows
+    # carries it into this POST automatically. The page GET (claim=False)
+    # may still render token-free on a direct-local hit - it exposes no
+    # secret, only the form.
+    if not claim and h is not None and _f19_direct_local(h):
         return True
     if _SETUP_TOKEN is None:
         if not _f19_no_owner():
@@ -9227,10 +9246,13 @@ def _f19_setup_owner(h):
     if not isinstance(body, dict):
         h._json(400, {"error": "JSON body must be an object"})
         return
-    if not _f19_setup_token_ok(body.get("setup_token") or _f19_token_from_req(h), h):
-        # N1 (R9-B4): on a non-loopback first boot the claim must come from
-        # someone who can read the daemon journal. Loopback binds skip this.
-        h._json(403, {"error": "setup token missing or wrong - open /setup on the machine itself (http://127.0.0.1:<port>/setup), or pass the one-time token from the daemon journal / state/setup-token"})
+    if not _f19_setup_token_ok(body.get("setup_token") or _f19_token_from_req(h), h, claim=True):
+        # R11-01: the claim always needs the token - a reverse proxy makes a
+        # remote request indistinguishable from an on-box browser at the HTTP
+        # layer, so "looks local" can never be trusted to mint the owner. The
+        # token is printed to the daemon console/journal on first boot and the
+        # /setup?t=<token> link shown there carries it into this request.
+        h._json(403, {"error": "setup token required - it was printed to the daemon console/journal on first boot (also in state/setup-token); open the /setup?t=<token> link shown there"})
         return
     if body.get("risk_ack") is not True or str(body.get("risk_sha") or "") != _F19_RISK_SHA:
         # The ack must reference THIS build's risk text. A stale wizard tab
@@ -11017,6 +11039,26 @@ TOOLS = [
 # editor's 8MB.
 MEMORY_FILE_WARN = 32768   # 32KB - warn with the consequence
 MEMORY_FILE_CAP = 262144   # 256KB per-file structural ceiling (reject)
+# R11-03 (M26): per-principal TOTAL ceiling across all of a principal's .md
+# files. Without it any resident (memory is a user-tier tool) can fill the
+# disk and inflate every future prompt without bound. 8 MB is already far
+# past any sane memory set; the whole set ships in the system prompt.
+MEMORY_TOTAL_CAP = 8 * 1024 * 1024
+def _store_total_bytes(d, exclude=None):
+    """Summed bytes of *.md directly in directory d (one principal's store),
+    optionally excluding one filename (the file being replaced)."""
+    total = 0
+    try:
+        for f in d.glob("*.md"):
+            if exclude is not None and f.name == exclude:
+                continue
+            try:
+                total += f.stat().st_size
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return total
 _MEMORY_LOCK = Lock()
 
 def _memory_file_path(name, username=None):
@@ -11100,6 +11142,11 @@ def _tool_memory(args: dict, username=None, conv_id=None) -> str:
                 return ("Error: append refused - %s would be %d bytes and the "
                         "per-file ceiling is %d bytes. Read it and trim what "
                         "no longer matters, then append the rest." % (name, size, MEMORY_FILE_CAP))
+            # R11-03 (M26): per-principal total ceiling across all memory files.
+            if _store_total_bytes(md, exclude=name) + size > MEMORY_TOTAL_CAP:
+                return ("Error: append refused - your memory store would top %d "
+                        "bytes total. Delete or trim other memory files first "
+                        "(use action=list to see them)." % MEMORY_TOTAL_CAP)
             md.mkdir(parents=True, exist_ok=True)
             md.chmod(0o700)
             p.write_text(merged)
@@ -17366,7 +17413,16 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
                 request = self._tls_ctx.wrap_socket(
                     request, server_side=True, do_handshake_on_connect=False)
                 request.settimeout(_TLS_HANDSHAKE_TIMEOUT)
-                request.do_handshake()
+                # R11-02: settimeout is a per-recv IDLE timeout; a ClientHello
+                # dribbled one byte at a time resets it forever and pins this
+                # worker. The R10-02 reaper is the real wall clock - arm it
+                # around the handshake too (it shuts the socket down, which
+                # unblocks do_handshake's recv).
+                _deadline_arm(request, _TLS_HANDSHAKE_TIMEOUT)
+                try:
+                    request.do_handshake()
+                finally:
+                    _deadline_disarm(request)
             self.finish_request(request, client_address)
         except Exception:
             self.handle_error(request, client_address)
@@ -18622,6 +18678,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             existed = p.exists()
             with _SKILLS_LOCK:
+                # R11-03 (M26): per-principal total ceiling across all skills.
+                if _store_total_bytes(p.parent, exclude=p.name) + size > SKILL_TOTAL_CAP:
+                    self._json(413, {"error": "skill store would exceed %d bytes total for this account - delete or trim other skills first" % SKILL_TOTAL_CAP})
+                    return
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.parent.chmod(0o700)
                 p.write_text(content)
@@ -18682,6 +18742,11 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(400, {"error": "memory files are capped at %d bytes per file (got %d) - trim and retry" % (MEMORY_FILE_CAP, size)})
             return
         with _MEMORY_LOCK:
+            # R11-03 (M26): enforce the per-principal total ceiling.
+            _mtot = _store_total_bytes(p.parent, exclude=p.name) + size
+            if _mtot > MEMORY_TOTAL_CAP:
+                self._json(413, {"error": "memory store would exceed %d bytes total for this account (%d) - delete or trim other memory files first" % (MEMORY_TOTAL_CAP, _mtot)})
+                return
             p.parent.mkdir(parents=True, exist_ok=True)
             p.parent.chmod(0o700)
             p.write_text(content)
