@@ -65,6 +65,24 @@ from html.parser import HTMLParser
 for _legacy_k in list(os.environ):
     if _legacy_k.startswith("CAIRN_"):
         os.environ.setdefault("NOIR_" + _legacy_k[6:], os.environ[_legacy_k])
+# Mara compat 0.7f (C2), second half: bridge the OTHER direction too, so one
+# unit file works whichever build is on disk. A pre-rename daemon (prod's
+# 97b648e1 build) reads CAIRN_* natively and knows NOIR_* by nothing; this
+# build reads NOIR_* natively. A drop-in written by an installer can therefore
+# name either spelling and both eras obey it.
+# Precedence if BOTH are set with different values: this build follows NOIR_*
+# (setdefault never overwrites) while an older build followed CAIRN_*. That
+# split-brain is operator error, so say it out loud instead of hiding it.
+for _compat_k in list(os.environ):
+    if _compat_k.startswith("NOIR_"):
+        _compat_v = os.environ[_compat_k]
+        _compat_old = "CAIRN_" + _compat_k[6:]
+        if _compat_old in os.environ and os.environ[_compat_old] != _compat_v:
+            print("noir: both %s=%r and %s=%r are set - this build follows %s; "
+                  "an older build followed %s. Set one." % (_compat_k, _compat_v, _compat_old,
+                                                            os.environ[_compat_old], _compat_k, _compat_old),
+                  file=sys.stderr)
+        os.environ.setdefault(_compat_old, _compat_v)
 
 BASE = Path(os.environ.get("NOIR_HOME", "/var/lib/cairn"))
 # R1 GREAT RENAME (0.7a) CLOSED at 0.7c: CAIRN_* env names are the ONLY
@@ -81,7 +99,29 @@ BASE = Path(os.environ.get("NOIR_HOME", "/var/lib/cairn"))
 # marahome.service) and renamed-era (cairn.py / cairn.service) boxes - the
 # live file's own name is the one thing that must never be hardcoded.
 SELF_NAME = os.path.basename(os.path.abspath(__file__))
-SERVICE_UNIT = os.environ.get("NOIR_UNIT") or (SELF_NAME[:-3] if SELF_NAME.endswith(".py") else "marahome")
+# Mara compat 0.7f (C3): the unit a human is told to restart must be the unit
+# that actually exists. Deriving it from the filename is right on a stock
+# install and wrong on a box that kept the old unit name (ours: the file is
+# cairn.py, the unit is marahome.service, and every printed rollback line
+# currently names a unit systemctl has never heard of). Explicit wins, and
+# either spelling of the pin is honoured so one drop-in works pre- and
+# post-rename. Last resort stays the historical default.
+SERVICE_UNIT = (os.environ.get("NOIR_UNIT") or os.environ.get("CAIRN_UNIT")
+                or (SELF_NAME[:-3] if SELF_NAME.endswith(".py") else "marahome"))
+def _hdr_any(h, *names):
+    """Mara compat 0.7f (C1): read the first request header present from a list
+    of spellings. The rename changed the custom headers (X-Cairn-Raw ->
+    X-Noir-Raw and friends) and the audited build reads ONLY the new spelling,
+    which silently breaks any external poster still sending the old one: a raw
+    archive without the recognised header falls into the JSON door and dies on
+    the body cap instead of streaming. That is exactly the Agora import path.
+    Both spellings are accepted, new first. Response headers are NOT dualled -
+    the shipped front-end is the only reader and it ships in this same file."""
+    for _n in names:
+        _v = h.get(_n)
+        if _v is not None:
+            return _v
+    return None
 def _default_registry_path():
     # 0.7b: the mara-era default probe is gone - cairn-migrate (U16) moved the
     # river and this box proves it (/etc/mara no longer exists). One bank only.
@@ -165,6 +205,41 @@ FEATHERLESS_URL = "https://api.featherless.ai/v1/chat/completions"
 DEFAULT_MODEL = "Qwen/Qwen3.8-27B"
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 16384
+
+# AUDIT/G9 - Mara behaviour change, K80 ruling 2026-11-11.
+# The /v1 door used to put the owner's FULL effective system prompt - persona,
+# memory files, selected skills - in front of every call from an app that sent
+# none. That door exists so a third-party phone app can chat through your box.
+# Making its token the key to "please recite the owner's memory files" turned a
+# spend credential into a data-exposure credential, and the help page for this
+# very door had originally promised "no memory ... no persona". So the promise
+# gets restored instead of the page getting a warning paragraph.
+# Opt-IN is explicit and root-scope only (the decision to let a token-holder
+# read your identity files is not one a setting written over HTTP should make):
+#   Environment=NOIR_V1_IDENTITY=full   in the service drop-in, then restart.
+# The legacy CAIRN_V1_IDENTITY spelling works too via the env bridge.
+# Token, model config, rate limiting and every other part of the door: unchanged.
+V1_MINIMAL_PROMPT = (
+    "You are NOIR answering through an OpenAI-compatible API endpoint on the "
+    "owner's own machine. This door is stateless: you have no conversation "
+    "history, no tools, and none of the owner's private persona, memory files "
+    "or skills. Do not imply that you do. Answer the question directly, be "
+    "concise, and be useful."
+)
+
+
+def _v1_system_prompt() -> str:
+    """AUDIT/G9: what the /v1 door supplies when the caller sent no system
+    message. Minimal unless the operator opted in at root scope. Split out into
+    a function so a probe can prove the default without dialling a provider -
+    a fix nobody can demonstrate is only a hypothesis."""
+    _ident = ""
+    try:
+        _ident = str(os.environ.get("NOIR_V1_IDENTITY", "") or
+                     os.environ.get("CAIRN_V1_IDENTITY", "") or "").strip().lower()
+    except Exception:
+        _ident = ""
+    return SYSTEM_PROMPT if _ident == "full" else V1_MINIMAL_PROMPT
 CONTEXT_BUDGET = 262144  # 256K
 # S4f2: version tag (K80 12:07/12:12; format locked 12:20).
 #   C.A.I.R.N.  v<version> // <series> // <build>
@@ -172,7 +247,11 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7e"
+VERSION = "0.7h"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
+                   # published, so this release takes 0.7g and nonce 24 rather than colliding with it:
+                   # installs accept either order, and anti-rollback makes a later 0.7f a no-op instead
+                   # of a downgrade error. BUILD_SERIES/BUILD_NAME stay BASALT/GHOSTLIGHT by ruling -
+                   # held for the whole 0.x run through 1.0.
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -212,9 +291,34 @@ COMPACTION_THRESHOLD = 0.80  # PATCH56/U39a marker
 # turns. Ceiling now = the P1-H/U whole-turn fuse (200 tool calls);
 # since each continuing iteration costs >=1 tool call, the loop stays
 # bounded regardless. Override via env NOIR_MAX_TOOL_ITERATIONS.
-MAX_TOOL_ITERATIONS = int(os.environ.get("NOIR_MAX_TOOL_ITERATIONS", "200"))
+def _env_int(name, default, lo=None, hi=None, strict=False):
+    # AUDIT/B13: a junk or out-of-range integer in the environment used to
+    # kill the daemon at import with a bare int() traceback (logging is not
+    # even configured this early). Say what was wrong and use the default.
+    # strict=True is for values where a silent default would be WORSE than
+    # not starting (the port: nobody who typed a bad NOIR_PORT wants the
+    # daemon quietly listening somewhere else) - one plain line, exit 2.
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        v = int(raw)
+    except ValueError:
+        if strict:
+            sys.stderr.write("noir: %s=%r is not an integer - refusing to start (unset it for the default, %d)\n" % (name, raw[:40], default))
+            raise SystemExit(2)
+        sys.stderr.write("noir: ignoring %s=%r (not an integer) - using %d\n" % (name, raw[:40], default))
+        return default
+    if (lo is not None and v < lo) or (hi is not None and v > hi):
+        if strict:
+            sys.stderr.write("noir: %s=%d is out of range - refusing to start (unset it for the default, %d)\n" % (name, v, default))
+            raise SystemExit(2)
+        sys.stderr.write("noir: ignoring %s=%d (out of range) - using %d\n" % (name, v, default))
+        return default
+    return v
+MAX_TOOL_ITERATIONS = _env_int("NOIR_MAX_TOOL_ITERATIONS", 200, 1, 100000)
 HOST = os.environ.get("NOIR_HOST", "127.0.0.1")
-PORT = int(os.environ.get("NOIR_PORT", "8470"))
+PORT = _env_int("NOIR_PORT", 8470, 1, 65535, strict=True)
 # P3.3 S3: daemon-level tools kill switch (lite instance runs NOIR_TOOLS=off
 # - chat only). 0.7b: the MARA_TOOLS spelling retired with the fallbacks.
 TOOLS_ENABLED = os.environ.get("NOIR_TOOLS", "on").strip().lower() != "off"
@@ -649,6 +753,7 @@ def load_system_prompt(username=None, gid=None) -> str:
 # (every memory/identity write path calls it), so an append is visible on the
 # very next request - the same freshness contract as the old global rebuild.
 _SP_CACHE = {}
+_SP_CACHE_MAX = 512   # AUDIT/F8: ceiling on cached projections (see system_prompt_for)
 def _sp_clear_principal(principal):
     """B5 (round-9): the cache key is (principal, guest-id-or-None) now, so
     eviction is principal-WIDE - a per-key pop would leak stale per-visit
@@ -672,6 +777,15 @@ def system_prompt_for(username=None, gid=None) -> str:
     hit = _SP_CACHE.get((who, gid))
     if hit is None:
         hit = load_system_prompt(who, gid=gid)
+        # AUDIT/F8: every guest LOGIN mints a fresh gid, and each (share, gid)
+        # key parked a full copy of the projected prompt here until the next
+        # identity write happened to clear the cache - an unbounded dict a
+        # password-holding guest could grow at login-rate. Hard ceiling:
+        # per-visit entries go first (oldest first), then the oldest of all.
+        if len(_SP_CACHE) >= _SP_CACHE_MAX:
+            _old8 = [k for k in list(_SP_CACHE) if k[1] is not None][:_SP_CACHE_MAX // 2]
+            for _k8 in (_old8 or list(_SP_CACHE)[:_SP_CACHE_MAX // 2]):
+                _SP_CACHE.pop(_k8, None)
         _SP_CACHE[(who, gid)] = hit
     return hit
 def migrate_memory_namespaces():
@@ -945,6 +1059,25 @@ def _sp_commit(new_text, note, who):
         raise
     reload_identity()
     log.info("system prompt %s by %s: %d chars", note, who, len(new_text))
+    # T9 E1: identity edits are recorded curation — the row carries the note
+    # (evidence), the actor, and a content-hash receipt of the new state.
+    # The pre-state already lives in the history push above (with its own sha).
+    try:
+        import sys as _s8
+        _ld8 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+        if _ld8 not in _s8.path:
+            _s8.path.insert(0, _ld8)
+        import ledger as _lg8
+        import hashlib as _hl8
+        _sha16 = _hl8.sha256(new_text.encode("utf-8")).hexdigest()[:16]
+        _lg8.record(who or "system", "identity.edit", frm="noir-daemon",
+                    to="system_prompt",
+                    detail={"note": note, "chars": len(new_text), "sha16": _sha16},
+                    mark={"verified": True,
+                          "artifact": "identity-sha16:%s" % _sha16,
+                          "verifier": "_sp_commit"})
+    except Exception:
+        pass
 
 # ─── S4f3 security gate (K80 13:43): who may manage THIS instance ──────────
 
@@ -1252,10 +1385,10 @@ def init_db():
 # ─── API Key ─────────────────────────────────────────────────────────────────
 WEB_UI_AUTH_TMPL = """
 <!doctype html>
-<html><head>
+<html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>C.A.I.R.N.</title>
+<title>NOIR</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="static/color.png">
 <link rel="apple-touch-icon" href="static/color.png">
@@ -1294,23 +1427,31 @@ button:hover{background:#ff5c76}
 <circle cx="50" cy="50" r="4" fill="#ff3b5c" stroke="none"/>
 </g>
 </svg>
-<p class="word">C<i>.</i>A<i>.</i>I<i>.</i>R<i>.</i>N<i>.</i></p>
-<p class="exp">Closed Artificial Intelligence, Restricted Network</p>
+<p class="word">N<i>.</i>O<i>.</i>I<i>.</i>R<i>.</i></p>
+<p class="exp">Network of Ongoing Intelligence and Recall</p>
+<!-- AUDIT/G1: the plain-HTTP warning lives INSIDE .wrap now. It used to sit
+     after </div> as a second child of the flex-row <body>, so when it showed
+     (exactly the phone-on-LAN case) it rendered BESIDE the form and shoved
+     the form off the left edge of a phone screen. -->
+<div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
+padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
+You are reaching NOIR over plain HTTP from a non-localhost address. Session cookies cannot be marked Secure over plain HTTP, so your login WILL stick here and your session token travels in the clear - readable by anyone on the network path. Open http://localhost:8470 (default port) on the machine itself, or put NOIR behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.
+</div>
 <h1>__TITLE__</h1>
 <form id="f">
 <div id="extra" style="__SHOW__">
-<label>Display name</label>
-<input name="display_name" maxlength="48" autocomplete="name">
-<label>Agent name</label>
-<input name="agent_name" maxlength="32" placeholder="What do you call your agent?">
+<label for="au_dn">Display name</label>
+<input id="au_dn" name="display_name" maxlength="48" autocomplete="name">
+<label for="au_an">Agent name</label>
+<input id="au_an" name="agent_name" maxlength="32" placeholder="What do you call your agent?">
 <div id="door" style="opacity:.65;font-size:.9em;margin-top:4px"></div>
-<label>Invite code (optional)</label>
-<input name="invite" maxlength="64" autocomplete="off" placeholder="only if the owner invited you">
+<label for="au_inv">Invite code (optional)</label>
+<input id="au_inv" name="invite" maxlength="64" autocomplete="off" placeholder="only if the owner invited you">
 </div>
-<label>Username</label>
-<input name="username" maxlength="32" autocomplete="username" required>
-<label>Password</label>
-<input name="password" type="password" autocomplete="__AUTOPW__" required>
+<label for="au_user">Username</label>
+<input id="au_user" name="username" maxlength="32" autocomplete="username" required>
+<label for="au_pw">Password</label>
+<input id="au_pw" name="password" type="password" autocomplete="__AUTOPW__" required>
 <button type="submit">__BTN__</button>
 <div class="msg" id="msg"></div>
 </form>
@@ -1352,10 +1493,6 @@ form.addEventListener("submit", async (e) => {
   }
 });
 </script>
-<div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
-padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
-You are reaching NOIR over plain HTTP from a non-localhost address. Session cookies cannot be marked Secure over plain HTTP, so your login WILL stick here and your session token travels in the clear - readable by anyone on the network path. Open http://localhost:8470 (default port) on the machine itself, or put NOIR behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.
-</div>
 <script>
 /* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
    so isSecureContext covers exactly the transports where the Secure cookie sticks. */
@@ -2722,7 +2859,20 @@ _SHARE_CSS = ("*{box-sizing:border-box}body{margin:0;font-family:system-ui,-appl
               "border-radius:8px;padding:10px;font:inherit;width:100%}button{background:#2c624f;color:#eaf6ef;"
               "border:0;border-radius:8px;padding:10px 14px;font:inherit;cursor:pointer}"
               "button.warn{background:#5d2a2a;color:#ffd9d9}.hint{color:#7f8ea3;font-size:12px}"
-              ".card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}")
+              ".card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}"
+              # AUDIT/G4: the guest chat page used header/.row/#log/.me/.ag with
+              # NO rules behind them - both speakers rendered as identical
+              # unstyled lines and Send sat under a full-width box. Bubbles,
+              # a header bar, and a composer row; nothing else changes.
+              "header{display:flex;align-items:center;justify-content:space-between;gap:12px;"
+              "padding:2px 0 12px;margin-bottom:12px;border-bottom:1px solid #2a3646}"
+              "header button{flex:none}#log{display:flex;flex-direction:column;gap:8px;min-height:38vh;padding:4px 0 12px}"
+              ".me,.ag{max-width:86%;padding:9px 13px;border-radius:14px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}"
+              ".me{align-self:flex-end;background:#1d3a4a;border-bottom-right-radius:4px}"
+              ".ag{align-self:flex-start;background:#121a26;border:1px solid #2a3646;border-bottom-left-radius:4px}"
+              ".row{display:flex;gap:8px;align-items:flex-end}.row textarea{flex:1;min-width:0;resize:vertical}"
+              "input:focus,textarea:focus{outline:none;border-color:#49c98a}"
+              "button:focus-visible{outline:2px solid #49c98a;outline-offset:2px}:root{color-scheme:dark}")
 def _share_shell(title, body):
     return ("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
@@ -2734,7 +2884,7 @@ def _share_msg_page(title, msg, signout=False):
     return _share_shell(title, "<h1>" + html_mod.escape(title) + "</h1><p>" + html_mod.escape(msg) + "</p>" + extra)
 def _share_pw_page(sh):
     body = ("<h1>Shared agent</h1>"
-            "<div class='card'><p>You have been invited to chat with a private copy of someone's C.A.I.R.N. agent. "
+            "<div class='card'><p>You have been invited to chat with a private copy of someone's NOIR agent. "
             "Enter the password they sent you.</p>"
             "<input id='pw' type='password' placeholder='share password' autocomplete='current-password'>"
             "<p><button id='go'>Enter</button> <span id='err' class='hint'></span></p></div>"
@@ -2759,18 +2909,27 @@ def _share_chat_page(sh):
     hdr = html_mod.escape(sh["label"]) + " <span class='hint'>shared by " + html_mod.escape(an) + "</span>"
     body = ("<header><b>" + hdr + "</b><button id='out'>Sign out</button></header>"
             "<div id='log'></div><div id='stat' class='hint'></div>"
-            "<div class='row'><textarea id='in' rows='2' placeholder='Type a message'></textarea>"
+            "<div class='row'><textarea id='in' rows='2' placeholder='Type a message' aria-label='Message'></textarea>"
             "<button id='send'>Send</button></div>"
-            "<p class='hint'>Shared chat - no tools. Memories from this chat stay in the share. "
-            "The sharer can close it at any time.</p>"
+            # AUDIT/G4: the old line said "no tools" unconditionally - false the
+            # moment the sharer grants one. Say what is always true instead.
+            "<p class='hint'>Shared chat. Anything this agent remembers here stays inside the share. "
+            "Tools are the sharer's choice and pause while the sharer is away. "
+            "The sharer can close this share at any time.</p>"
+            # AUDIT/G4: a first visit minted a conversation id, STORED it, and
+            # immediately asked the server for its messages - a guaranteed 404
+            # (and a red console line) on every new guest. The id is now kept
+            # only once the server has confirmed the thread (the conversation
+            # / done events below already store it), and a just-minted id is
+            # not looked up.
             "<script>const SID='__SID__';const KEY='share-conv-'+SID;"
-            "let conv=localStorage.getItem(KEY)||'';if(!conv){conv=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"
-            "('c'+Date.now().toString(36)+Math.random().toString(36).slice(2));localStorage.setItem(KEY,conv)}"
+            "let fresh=false;let conv=localStorage.getItem(KEY)||'';if(!conv){fresh=true;conv=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():"
+            "('c'+Date.now().toString(36)+Math.random().toString(36).slice(2))}"
             "const log=document.getElementById('log'),tin=document.getElementById('in'),"
             "sb=document.getElementById('send'),st=document.getElementById('stat');"
             "function div(c,t){const d=document.createElement('div');d.className=c;d.textContent=t;log.appendChild(d);return d}"
             "function esc(s){return String(s).replace(/&/g,String.fromCharCode(38)+'amp;').replace(/</g,String.fromCharCode(60)+'lt;').replace(/>/g,String.fromCharCode(62)+'gt;')}"
-            "async function load(){if(!conv)return;try{const r=await fetch('/api/conversations/'+conv+'/messages',{credentials:'same-origin'});"
+            "async function load(){if(!conv||fresh)return;try{const r=await fetch('/api/conversations/'+conv+'/messages',{credentials:'same-origin'});"
             "if(!r.ok)return;const ms=await r.json();for(const m of ms){if(m.role==='user')div('me',m.content);"
             "else if(m.content)div('ag',m.content)}}catch(e){}}"
             "async function send(){const t=tin.value.trim();if(!t||sb.disabled)return;tin.value='';sb.disabled=true;"
@@ -2798,7 +2957,8 @@ def _share_chat_page(sh):
 WEB_UI_SHARES = r'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>C.A.I.R.N. // Shares</title><style>
+<base href="/mara/">
+<title>NOIR // Shares</title><style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b0f16;color:#d8e2ee}
 main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px}h2{font-size:16px;margin:8px 0}a{color:#7fd1ae}
 input,textarea{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;border-radius:8px;padding:10px;font:inherit}
@@ -2815,10 +2975,10 @@ input[type=checkbox]{accent-color:#49c98a;width:16px;height:16px}
 select{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;border-radius:8px;padding:9px;font:inherit}
 input:focus,select:focus,textarea:focus{outline:none;border-color:#49c98a;box-shadow:0 0 0 2px rgba(73,201,138,.35)}
 button:focus-visible,input[type=checkbox]:focus-visible{outline:2px solid #49c98a;outline-offset:2px}
-table{display:block;max-width:100%;overflow-x:auto}
+.tblwrap{max-width:100%;overflow-x:auto}
 @media (max-width:560px){.newshare{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.newshare #label{flex:1 1 100%}.newshare #days{flex:0 0 90px}.newshare label{flex:1 1 auto}.newshare #createBtn{flex:0 0 auto}}
 :root{color-scheme:dark}</style></head><body><main>
-<h1><a href="/" style="text-decoration:none;color:inherit">C.A.I.R.N.</a> // Shares
+<h1><a href="." style="text-decoration:none;color:inherit" title="Back to chat">NOIR</a> // Shares
 <span id="pres" class="hint" style="margin-left:12px"><span class="dot"></span>presence: ...</span></h1>
 <p class="hint">A share is a snapshot copy of your agent that a guest can chat with. It rides YOUR provider keys and starts
 as pure chat; you open boxes for it - tools, its own memory, history - and it can never be stronger than you are right now.
@@ -2829,8 +2989,8 @@ Keeping THIS tab open is also what keeps granted tools alive - step away over a 
 <div class="card"><b>Approval inbox <span id="inboxcount" class="badge" style="display:none">0</span></b>
 <div id="inbox"><p class="hint">Nothing waiting. When a share clone asks you for a tool, the request lands here - never in your own chat.</p></div></div>
 <div class="card"><b>New share</b><p class="newshare">
-<input id="label" maxlength="64" placeholder="label (what the guest sees)" style="width:320px">
-<input id="days" type="number" min="0" style="width:90px" placeholder="days">
+<input id="label" maxlength="64" placeholder="label (what the guest sees)" aria-label="Share label" style="width:320px;max-width:100%">
+<input id="days" type="number" min="0" style="width:90px" placeholder="days" aria-label="Days until the share expires (0 or blank = never)">
 <label><input type="checkbox" id="inc_mem"> include a copy of my memories</label>
 <button id="createBtn">Create</button></p>
 <p class="hint">days = 0 or blank means the share never expires by itself. Capability boxes start OFF; the two projection switches start ON (shares always projected rules + persona) - tune every box per share below. Include-memories copies your memory files into THIS clone's private namespace (one-way; your originals stay untouched, and the clone only projects them if you also turn its memory box on).</p></div>
@@ -2849,8 +3009,8 @@ Keeping THIS tab open is also what keeps granted tools alive - step away over a 
 <p><button id="g_save">Save grants</button> <button id="g_cancel">Cancel</button>
 <span class="hint" id="g_status"></span></p>
 <p class="hint">Tools are live only while this page stays open (one-minute presence switch). Guests can request other tools via their clone - those requests arrive in the inbox above.</p></div>
-<table><thead><tr><th>Label</th><th>Owner</th><th>Link</th><th>Status</th><th>Grants</th><th>Expires</th><th>Actions</th></tr></thead>
-<tbody id="rows"></tbody></table>
+<div class="tblwrap"><table><thead><tr><th>Label</th><th>Owner</th><th>Link</th><th>Status</th><th>Grants</th><th>Expires</th><th>Actions</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
 <script>
 var esc=function(s){return String(s==null?"":s).replace(/&/g,String.fromCharCode(38)+"amp;").replace(/</g,String.fromCharCode(60)+"lt;").replace(/>/g,String.fromCharCode(62)+"gt;").replace(/"/g,String.fromCharCode(38)+"quot;")};
 var rows=document.getElementById("rows"), curGrants=null;
@@ -2859,9 +3019,9 @@ function ago(ts){var s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<60)return
 function post(path,body){return fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body),credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return {}}).then(function(d){if(!r.ok){alert((d&&d.error)||("HTTP "+r.status));return null}return d})})}
 function showPw(pw,url){document.getElementById("pwtext").textContent=pw;document.getElementById("pwurl").textContent=url;var c=document.getElementById("pwcard");c.style.display="block";c.scrollIntoView()}
 document.getElementById("pwcopy").addEventListener("click",function(){try{navigator.clipboard.writeText(document.getElementById("pwtext").textContent)}catch(e){alert("copy failed - select it by hand")}});
-function beacon(){fetch("/api/shares/presence",{method:"POST",credentials:"same-origin"}).then(function(r){
- var el=document.getElementById("pres");el.innerHTML=r.ok?'<span class="dot on"></span>presence: home (tools may run)':'<span class="dot off"></span>presence: not signing'})}
-function loadInbox(){fetch("/api/share-approvals",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(list){
+function beacon(){fetch("api/shares/presence",{method:"POST",credentials:"same-origin"}).then(function(r){
+ var el=document.getElementById("pres");el.innerHTML=r.ok?'<span class="dot on"></span>presence: home (tools may run)':'<span class="dot off"></span>presence: not signed in'})}
+function loadInbox(){fetch("api/share-approvals",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(list){
  var pend=(list||[]).filter(function(a){return a.status==="pending"});
  var b=document.getElementById("inboxcount");b.style.display=pend.length?"":"none";b.textContent=String(pend.length);
  var box=document.getElementById("inbox");
@@ -2870,7 +3030,7 @@ function loadInbox(){fetch("/api/share-approvals",{credentials:"same-origin"}).t
  h+='<p><b>'+esc(a.tool_name)+'</b> for share "'+esc(a.share_label||a.share_id)+'" <span class="hint">'+ago(a.created_at)+
  (a.note?' - '+esc(a.note):'')+'</span> <button data-aid="'+a.id+'" data-act="approve">Approve</button> <button data-aid="'+a.id+'" data-act="deny" class="warn">Deny</button></p>'}
  box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
-  post("/api/share-approvals",{action:this.getAttribute("data-act"),id:parseInt(this.getAttribute("data-aid"),10)}).then(function(d){if(d)loadInbox()})})}})}
+  post("api/share-approvals",{action:this.getAttribute("data-act"),id:parseInt(this.getAttribute("data-aid"),10)}).then(function(d){if(d)loadInbox()})})}})}
 function grantSummary(s){var g=[];if(s.allow_tools){g.push(s.tools&&s.tools.length?("tools("+s.tools.length+")"):"tools(on,no tools yet)")}
  if(s.allow_memory)g.push("memory");if(s.allow_history)g.push("history");
  if(s.project_tier0===0)g.push("no rules");if(s.project_tier2===0)g.push("no persona");
@@ -2893,7 +3053,7 @@ document.getElementById("g_cancel").addEventListener("click",function(){document
 document.getElementById("g_save").addEventListener("click",function(){if(!curGrants)return;var tools=[];
  var cbs=document.getElementById("g_toolslist").querySelectorAll("input:checked");
  for(var i=0;i<cbs.length;i++)tools.push(cbs[i].value);
- post("/api/shares",{action:"grants",id:curGrants.id,allow_tools:document.getElementById("g_tools").checked,
+ post("api/shares",{action:"grants",id:curGrants.id,allow_tools:document.getElementById("g_tools").checked,
   allow_memory:document.getElementById("g_memory").checked,allow_history:document.getElementById("g_history").checked,
   project_tier0:document.getElementById("g_t0").checked,project_tier2:document.getElementById("g_t2").checked,tools:tools})
  .then(function(d){if(!d)return;document.getElementById("g_status").textContent="saved";
@@ -2903,17 +3063,17 @@ function loadMem(s){curMem=s;document.getElementById("memcard").style.display="b
  document.getElementById("mlabel").textContent=s.label;
  document.getElementById("mpane").style.display="none";
  var box=document.getElementById("mfiles");box.innerHTML='<p class="hint">loading...</p>';
- fetch("/api/share-memories?id="+encodeURIComponent(s.id),{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return {}})}).then(function(d){
+ fetch("api/share-memories?id="+encodeURIComponent(s.id),{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return {}})}).then(function(d){
   var fs=(d&&d.files)||[];
   if(!fs.length){box.innerHTML='<p class="hint">No memory files in this share yet.</p>';return}
   var h="";for(var i=0;i<fs.length;i++){var f=fs[i];
    h+='<p><button data-n="'+esc(f.name)+'" data-act="read">Read</button> <button data-n="'+esc(f.name)+'" data-act="merge">Merge back</button> <span class="mono">'+esc(f.name)+'</span> <span class="hint">'+f.size+' bytes, '+ago(f.mtime)+'</span></p>'}
   box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
    var n=this.getAttribute("data-n"),a=this.getAttribute("data-act");
-   if(a==="read"){post("/api/share-memories",{action:"read",id:curMem.id,name:n}).then(function(r){if(!r)return;memD[n]=r.digest;
+   if(a==="read"){post("api/share-memories",{action:"read",id:curMem.id,name:n}).then(function(r){if(!r)return;memD[n]=r.digest;
      var p=document.getElementById("mpane");p.textContent=r.content;p.style.display="block";})}
    else{if(!confirm("Copy this file INTO your own memory? It will be marked as learned during a share - and the clone keeps its own copy."))return;
-    post("/api/share-memories",{action:"merge",id:curMem.id,name:n,digest:(memD[n]||"")}).then(function(r){if(r){alert("Merged as "+r.merged_as);loadMem(curMem)}})}})}})}function load(){fetch("/api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
+    post("api/share-memories",{action:"merge",id:curMem.id,name:n,digest:(memD[n]||"")}).then(function(r){if(r){alert("Merged as "+r.merged_as);loadMem(curMem)}})}})}})}function load(){fetch("api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
  rows.innerHTML="";for(var k=0;k<(r||[]).length;k++){(function(s){var tr=document.createElement("tr");
  tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+
  (s.alive?(s.enabled?"open":"disabled"):"closed")+"</td><td>"+esc(grantSummary(s))+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
@@ -2921,16 +3081,16 @@ function loadMem(s){curMem=s;document.getElementById("memcard").style.display="b
  var mk=function(t,fn,cls){var b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.addEventListener("click",fn);td.appendChild(b);td.appendChild(document.createTextNode(" "));return b};
  mk("Grants",function(){openGrants(s)});
  mk("Memories",function(){loadMem(s)});
- mk(s.enabled?"Disable":"Enable",function(){post("/api/shares",{action:s.enabled?"disable":"enable",id:s.id}).then(load)});
- mk("Rotate password",function(){post("/api/shares",{action:"rotate",id:s.id}).then(function(d){if(d)showPw(d.password,"password rotated - older guests were signed out")})});
- mk("Expiry",function(){var v=prompt("Days from now (0 = never):","30");if(v===null)return;post("/api/shares",{action:"expiry",id:s.id,days:parseInt(v,10)}).then(load)});
- mk("Delete",function(){if(!confirm("Delete this share, its conversations, and everything it learned? This cannot be undone."))return;post("/api/shares",{action:"delete",id:s.id}).then(load)},"warn");
+ mk(s.enabled?"Disable":"Enable",function(){post("api/shares",{action:s.enabled?"disable":"enable",id:s.id}).then(load)});
+ mk("Rotate password",function(){post("api/shares",{action:"rotate",id:s.id}).then(function(d){if(d)showPw(d.password,"password rotated - older guests were signed out")})});
+ mk("Expiry",function(){var v=prompt("Days from now (0 = never):","30");if(v===null)return;post("api/shares",{action:"expiry",id:s.id,days:parseInt(v,10)}).then(load)});
+ mk("Delete",function(){if(!confirm("Delete this share, its conversations, and everything it learned? This cannot be undone."))return;post("api/shares",{action:"delete",id:s.id}).then(load)},"warn");
  rows.appendChild(tr)})(r[k])}if(!(r&&r.length)){rows.innerHTML='<tr><td colspan="7" class="hint">No shares yet. Create one above - then open the link in a private window to see what a guest sees.</td></tr>'}})}
 document.getElementById("createBtn").addEventListener("click",function(){var label=document.getElementById("label").value.trim();
  if(!label){alert("a label is required");return}
  var days=parseInt(document.getElementById("days").value||"0",10)||0;
  var inc=document.getElementById("inc_mem").checked;
- post("/api/shares",{action:"create",label:label,days:days,include_memories:inc}).then(function(d){if(!d)return;
+ post("api/shares",{action:"create",label:label,days:days,include_memories:inc}).then(function(d){if(!d)return;
   document.getElementById("inc_mem").checked=false;
   document.getElementById("label").value="";document.getElementById("days").value="";showPw(d.password,location.origin+d.share.url);load()})});
 load();loadInbox();beacon();setInterval(function(){beacon();loadInbox()},20000);
@@ -2945,7 +3105,7 @@ def web_ui_auth(mode):
     return (WEB_UI_AUTH_TMPL.replace("__TITLE__", "Sign in")
         .replace("__SHOW__", "display:none").replace("__AUTOPW__", "current-password")
         .replace("__BTN__", "Sign in")
-        .replace("__ALT__", '<a href="signup">Request C.A.I.R.N. Access</a>')
+        .replace("__ALT__", '<a href="signup">Request NOIR access</a>')
         .replace("__MODE__", "login"))
 
 
@@ -3373,7 +3533,14 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
             if status and len(_chunks26) > 1:
                 status("Compacting long conversation into a continuity handoff - part %d of %d..." % (_i26 + 1, len(_chunks26)))
             payload = {
-                "model": get_setting("model", DEFAULT_MODEL, username),
+                # AUDIT/B3: model_cfg["model"] is the single source of truth
+                # (same rule agent_loop documents for F21). Re-reading the
+                # caller's own "model" row sent the WRONG id whenever the
+                # provider in model_cfg was not that row's provider: per-chat
+                # overrides, family accounts and share clones (no row at all
+                # -> DEFAULT_MODEL against the sharer's provider). The fold
+                # then 4xx'd and every over-budget turn silently hard-trimmed.
+                "model": (model_cfg or {}).get("model") or get_setting("model", DEFAULT_MODEL, username),
                 "messages": [
                     {"role": "user", "content": compaction_prompt_for(username) + "\n\n" +
                      # F28/C2: chain the handoff. When an earlier compaction
@@ -3686,6 +3853,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
 
     # Tag rows with their ids so run_compaction can mark them
     msgs = []
+    _b14_ok = _inline_image_allow(history_rows)   # AUDIT/B14: None unless over budget
     for h in history_rows:
         content = h["content"]
         if content:  # skip tool-only / empty assistant rows
@@ -3697,7 +3865,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
                 msg["content"] = content + "\n\n" + STOPPED_SCAR
             att_json = h["attachments"]
             if h["role"] == "user" and att_json:
-                parts, text_repr = expand_attachment_parts(conv_id, att_json, content)
+                parts, text_repr = expand_attachment_parts(conv_id, att_json, content, inline_ok=_b14_ok)
                 if parts is not None:
                     msg["content"] = parts
                     if isinstance(parts, list):
@@ -4307,8 +4475,15 @@ def vault_use(username, name, use_fn):
                          (username, name)).fetchone()
     if not row:
         raise RuntimeError("vault entry %r not found for this user" % name)
+    # AUDIT/F5: "no key staged" used to surface as "wrong key or tampered
+    # blob" (vault_decrypt(None, ...) raising inside the except below) - a
+    # misleading diagnosis for a reboot that simply wiped /run. Say which.
+    _vu_master = _vault_master_key()
+    if _vu_master is None:
+        raise RuntimeError("the vault is sealed - no usable master key is staged right now "
+                           "(owner: lockbox page / vault-key); entry %r is safe but cannot be used" % name)
     try:
-        secret = vault_decrypt(_vault_master_key(), username, name, row[0]).decode("utf-8")
+        secret = vault_decrypt(_vu_master, username, name, row[0]).decode("utf-8")
     except Exception:
         # IntegrityError or bad encoding - deliberately no detail beyond this.
         raise RuntimeError("vault entry %r could not be decrypted (wrong key or tampered blob)" % name)
@@ -4609,7 +4784,18 @@ def _vault_seal(username, name, vtype, value_text):
     """Seal a string into the vault as this user (INSERT OR REPLACE).
     Shared helper: connector callbacks use it to store issued tokens.
     The plaintext never leaves this function."""
-    blob = vault_encrypt(_vault_master_key(), username, name, value_text.encode("utf-8"))
+    # AUDIT/F5: with no key staged _vault_master_key() is None, and
+    # vault_encrypt(None, ...) died as a bare TypeError inside scrypt - a 500
+    # "internal error" for a Settings token save, and (worse) for the Google
+    # OAuth callback AFTER the one-time code was already spent. RuntimeError
+    # is the contract every connector caller already catches.
+    if not VAULT_CRYPTO_OK:
+        raise RuntimeError("vault crypto library unavailable - nothing was stored")
+    _vs_master = _vault_master_key()
+    if _vs_master is None:
+        raise RuntimeError("vault key not staged - open the lockbox page (vault-key) and "
+                           "create or stage a key first; nothing was stored")
+    blob = vault_encrypt(_vs_master, username, name, value_text.encode("utf-8"))
     with sqlite3.connect(DB_PATH) as db:
         db.execute("INSERT OR REPLACE INTO vault (username, name, vtype, blob, bytes, updated)"
                    " VALUES (?,?,?,?,?,?)", (username, name, vtype, blob, len(value_text.encode("utf-8")), time.time()))
@@ -4669,6 +4855,21 @@ def google_connect_url(username):
         return None, ("Error: google_client_id is not set for this user - the OAuth app client id goes "
                       "in Settings (or set_setting), and an optional client secret as vault entry "
                       "%r. See the F12.2 setup guide." % GOOGLE_SECRET_NAME)
+    # AUDIT/B8: R11-C1 made _google_redirect_uri() return "" when the owner
+    # has not configured an https base - but this caller never looked, so the
+    # consent URL shipped redirect_uri= (empty) and Google answered with an
+    # opaque redirect_uri_mismatch page. Refuse here, in words.
+    _ruri = _google_redirect_uri()
+    if not _ruri:
+        return None, ("Error: the OAuth redirect base is not configured. The instance owner sets "
+                      "oauth_redirect_base (Settings, connectors card) to this instance's public "
+                      "https:// address; <that base>/oauth/callback must also be registered as a "
+                      "redirect URI on the Google OAuth client.")
+    # AUDIT/F5: the refresh token is sealed in the callback. With no vault key
+    # staged that seal can only fail AFTER consent - stop before the trip.
+    if not VAULT_CRYPTO_OK or _vault_master_key() is None:
+        return None, ("Error: the vault is sealed (no master key staged), so the Google token "
+                      "could not be stored. Owner: open the lockbox page (vault-key) first.")
     verifier = _g_b64url(os.urandom(32))
     challenge = _g_b64url(hashlib.sha256(verifier.encode("ascii")).digest())
     state = os.urandom(24).hex()
@@ -4676,9 +4877,14 @@ def google_connect_url(username):
         now = time.time()
         for k in [k for k, v in _oauth_states.items() if now - v["ts"] > GOOGLE_STATE_TTL]:
             _oauth_states.pop(k, None)
+        # AUDIT: hard ceiling - TTL pruning alone let one account mint
+        # unlimited live states inside the 10-minute window.
+        if len(_oauth_states) >= 256:
+            for k, _v in sorted(_oauth_states.items(), key=lambda kv: kv[1]["ts"])[:64]:
+                _oauth_states.pop(k, None)
         _oauth_states[state] = {"user": username, "verifier": verifier, "ts": now}
     q = _nc_up.urlencode({
-        "client_id": cid, "redirect_uri": _google_redirect_uri(), "response_type": "code",
+        "client_id": cid, "redirect_uri": _ruri, "response_type": "code",
         "scope": GOOGLE_SCOPES, "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
     return GOOGLE_AUTH_URL + "?" + q, None
@@ -5919,11 +6125,13 @@ def _run_with_secret(username, args):
         full_env = dict(os.environ)
         full_env.update(env)
         try:
-            r = _cs_sp.run(command, shell=True, capture_output=True, text=True,
-                           timeout=timeout, stdin=_cs_sp.DEVNULL, env=full_env)
+            # AUDIT/F11: same real-timeout runner as execute_shell (the old
+            # run() killed only the shell: the command's children ran on past
+            # the timeout with the secret still in their environment).
+            _rc, _so, _se = _shell_run_bounded(command, timeout, env=full_env)
         except _cs_sp.TimeoutExpired:
             return "Error: run_with_secret timed out after %d s" % timeout
-        return _cs_render(r)
+        return "exit_code: %s\nstdout: %s\nstderr: %s" % (_rc, (_so or "")[:CS_OUT_CAP], (_se or "")[:CS_ERR_CAP])
     try:
         return run_chain(0, {})
     except RuntimeError as e:
@@ -6748,7 +6956,9 @@ def _f14_input(user, args, max_bytes):
     elif raw:
         if not _f14_privileged(user):
             return None, None, "Error: path mode requires owner/admin role"
-        fp = Path(str(raw))
+        # AUDIT/F15: absolute path, so a model-supplied relative name that
+        # starts with "-" can never be read as an option by tesseract/ffmpeg.
+        fp = Path(os.path.abspath(str(raw)))
         name = fp.name
     else:
         return None, None, "Error: need attachment_id or path"
@@ -7022,7 +7232,17 @@ class _F17NoRedirect(_f17_ur.HTTPRedirectHandler):
         raise ValueError("redirects are refused for provider image URLs")
 
 
-_f17_dl_opener = _f17_ur.build_opener(_F17NoRedirect())
+_f17_dl_opener = _f17_ur.build_opener(_F17NoRedirect())   # kept for importers of the block; no longer dialed
+_F17_DL_PINNED = [None]
+def _f17_dl_pinned_opener():
+    """AUDIT/F16: the provider-named image URL is vetted by _f17_guard_base and
+    was then fetched through a plain opener that resolved the host AGAIN - the
+    DNS-rebinding window P1-J/H09 closed on every other door. Same pinned
+    public-only connection class as the media POST; redirects still refused.
+    Lazy: _p1j_build_opener is defined further down the file."""
+    if _F17_DL_PINNED[0] is None:
+        _F17_DL_PINNED[0] = _p1j_build_opener(_F17NoRedirect(), "public")
+    return _F17_DL_PINNED[0]
 
 
 def _f17_guard_base(base):
@@ -7197,7 +7417,7 @@ def _f17_gen_image(username, args, conv_id, files_sink):
                 return "Error: provider image URL refused: %s" % _dlg
             dl = _f17_ur.Request(_dlu, headers={"User-Agent": F17_UA})
             try:
-                with _f17_dl_opener.open(dl, timeout=F17_DL_TIMEOUT) as r:
+                with _f17_dl_pinned_opener().open(dl, timeout=F17_DL_TIMEOUT) as r:  # AUDIT/F16
                     raw = r.read(cap + 1)
             except Exception as e:
                 return "Error: image URL download failed: %s" % type(e).__name__
@@ -8017,7 +8237,11 @@ def _u47_list_core(u):
     sel = _skills_selected(who)
     files = _skills_list(who)
     names = set(f["name"] for f in files)
-    sel = files if sel is None else [n for n in sel if n in names]
+    # AUDIT/B9: "selected" is a list of NAMES. With no selection file yet
+    # (= everything selected) this returned the file DICTS, so the Settings
+    # card's selected.indexOf(name) matched nothing and drew every box
+    # unticked while every skill was in fact riding the prompt.
+    sel = [f["name"] for f in files] if sel is None else [n for n in sel if n in names]
     return 200, {"files": files, "selected": sel}
 
 
@@ -9369,6 +9593,13 @@ def _f22_api_export(h):
     h.send_header("Content-Type", "application/octet-stream")
     h.send_header("X-Noir-Backup-Skipped", str(stats["files_skipped"]))
     h.send_header("X-Noir-Backup-Vault-Skipped", str(stats["vault_skipped"]))
+    # Mara compat 0.7f (C1b): the OLD spelling goes out too. The PWA caches the
+    # app shell, so a browser can still be running pre-rename JS that reads
+    # X-Cairn-Backup-Skipped; without this its "N files were SKIPPED" warning
+    # silently reads zero on the first backup after an update. A lost warning is
+    # exactly the kind of quiet failure this house does not ship.
+    h.send_header("X-Cairn-Backup-Skipped", str(stats["files_skipped"]))
+    h.send_header("X-Cairn-Backup-Vault-Skipped", str(stats["vault_skipped"]))
     h.send_header("Content-Disposition",
                   'attachment; filename="' + _cd_filename("cairn-backup-" + stamp + ".cbk.json") + '"')
     h.send_header("Content-Length", str(len(data)))
@@ -9570,7 +9801,9 @@ import re as _f16_re
 import urllib.request as _f16_url
 from threading import Thread as _f16_Thread
 
-F16_MAX_TOKENS = 24
+F16_MAX_TOKENS = 64  # NOTHINK-20261022: was 24 - Flash-Next spent all 24 on
+# reasoning and returned content=null (live repro 22:40Z, finish=length). 64
+# fits a real title AND a short think-tax on engines that ignore the flag.
 F16_TIMEOUT = 15
 F16_JOIN = 2.5
 F16_MAXLEN = 60
@@ -9619,6 +9852,8 @@ def _f16_title(cfg, user_text, asst_text):
                              + "\nASSISTANT: " + str(asst_text or "")[:500])},
             ],
         }
+        if not cfg.get("native"):
+            payload["reasoning_effort"] = "none"
         req = build_model_request(cfg, payload)
         with _provider_urlopen(cfg, req, timeout=F16_TIMEOUT) as resp:  # P1-C/F2
             result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "title-gen"))  # P1-H/W
@@ -9636,6 +9871,11 @@ def _f16_gen(cfg, conv_id, user_text, asst_text, box):
     box["title"]. Never raises; a late finisher still lands in the DB."""
     try:
         t = _f16_title(cfg, user_text, asst_text)
+        if not t:
+            # FALLBACK-20261022 (K80 GO): empty completion must never mean
+            # "New chat" forever. Snippet of the user's own first message,
+            # same cleaner/limit as model output; still empty -> give up.
+            t = _f16_clean(user_text)
         if not t:
             return
         with sqlite3.connect(DB_PATH) as db:
@@ -9740,6 +9980,23 @@ def log_event(username, code, **meta):
         if not ent:
             log.warning("log_event: code %r is not in LOG_CATALOG - dropped (register it where the catalog is extended)", code)
             return
+        # ── NOIR ledger (SPEC.md T3, Site A, 2026-12-22) ───────────────────
+        # Mirror cataloged events into the append-only movement ledger,
+        # regardless of the user's log level: the ledger is the record that
+        # survives; log_event is the noise filter. kind = catalog code (the
+        # closed catalog IS the kind taxonomy). Fail-open: record() never raises.
+        try:
+            import sys as _sys
+            _ldir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+            if _ldir not in _sys.path:
+                _sys.path.insert(0, _ldir)
+            import ledger as _ledger
+            if code not in ("tool.call.ok", "tool.call.error"):  # Site B owns the tool lane (T4)
+                _ledger.record(username or "system", code, frm="noir-daemon",
+                               to="ledger", detail=dict(meta),
+                               trace=meta.get("trace"))
+        except Exception:
+            pass
         if not username:
             return
         lvl = _logs_level(username)
@@ -9966,6 +10223,9 @@ table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border-bottom:1px 
 .tag{font-size:10.5px;border:1px solid var(--border);border-radius:6px;padding:0 6px;color:var(--dim)}
 .tag.plan{color:var(--accent2);border-color:var(--accent2)}
 dt{font-weight:600;margin-top:12px;color:var(--accent)}dd{margin-left:0;font-size:13.5px;color:var(--text)}
+/* AUDIT/G2: wide tables (the event catalog) scrolled the whole PAGE sideways on a phone */
+.wrap{overflow-wrap:break-word}td code,li code,p code{overflow-wrap:anywhere}
+@media (max-width:640px){table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}.wrap{padding:16px 14px 64px}}
 </style>"""
 
 HELP_BODIES = {
@@ -10090,7 +10350,7 @@ HELP_BODIES = {
 <h2>What actually answers when an app knocks</h2>
 <ul>
 <li>The door is exactly one endpoint: <code>POST /v1/chat/completions</code>. It answers with <b>the owner's</b> configured model, provider key and context settings - always the owner's, whoever knocks.</li>
-<li>It is <b>stateless plumbing, not your agent</b>: no memory of your conversations, no tools, no persona. Each call is fresh; if the app sends its own system message, it rides along untouched.</li>
+<li>It is <b>stateless plumbing, not your full agent</b>: no conversation history, no tools, no memory, no persona, and nothing it says is saved. Each call is fresh. When the app sends no system message of its own, the door supplies two sentences saying that this is NOIR answering over an API - <b>not</b> your rules, persona, memory files or selected skills. That is deliberate: a leaked token costs you model spend, not your identity files. An app that sends its own system message replaces even that. If you genuinely want your full agent behind this door (your own first-party app, say), opt in on purpose: on the box, add <code>Environment=NOIR_V1_IDENTITY=full</code> to the service drop-in as root and restart. Root-scope and opt-in because that choice turns the token into a reader of your memory files - treat it like the secret it then becomes.</li>
 <li>The app's "model" field is decorative - the door always uses the model you saved in Settings. There is also <b>no model listing</b> on this door (no <code>/v1/models</code>), so if an app insists on fetching a list, type any name into it by hand; it will be ignored in favor of your saved model.</li>
 <li>Your provider key <b>never travels back out</b>. The app gets answers, not your wallet's PIN.</li>
 </ul>
@@ -10156,7 +10416,8 @@ def _help_name(u):
 
 
 def _help_body_index(u):
-    links = "".join('<a class="topic" href="help/%s"><b>%s</b><span>%s</span></a>' % (s, t, d)
+    links = "".join('<a class="topic" href="help/%s"><b>%s</b><span>%s</span></a>'
+                    % (s, html_mod.escape(t), html_mod.escape(d))   # AUDIT/G5: titles carry a bare "&"
                     for s, t, d in HELP_INDEX)
     return """
 <p>Welcome to the machine, %s. Every page here describes <b>how this build actually behaves</b> - written as translation from the instance's own datasheets and decision documents, not marketing copy. Where a limit exists, the page says so; a privacy page that hides no doors is a lie.</p>
@@ -10174,7 +10435,7 @@ def _help_page(slug, title, body, u=None):  # F19: u None = anon visitor, build 
             _bn = u["agent_name"] or ''
     except (IndexError, KeyError, TypeError):
         _bn = ''
-    _bn = _bn or 'C.A.I.R.N.'
+    _bn = _bn or 'NOIR'
     return ('<!DOCTYPE html>\n<html lang="en" data-theme="neon">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
             '<base href="/mara/">\n<title>' + html_mod.escape(_bn) + ' // Help - ' + html_mod.escape(title) + '</title>\n'
@@ -10183,7 +10444,7 @@ def _help_page(slug, title, body, u=None):  # F19: u None = anon visitor, build 
             '<div class="top"><a class="brand" href="."><b>' + html_mod.escape(_bn) + '</b><span class="slash">//</span>Help</a>'
             '<nav><a href=".">Chat</a><a href="settings">Settings</a><a href="help">Index</a></nav></div>\n'
             + '<h1>' + html_mod.escape(title) + '</h1>\n' + body +
-            '\n<p class="foot">cairn' + (' v' + VERSION if u else '') + ' // ' + BUILD_SERIES + ' // ' + BUILD_NAME +
+            '\n<p class="foot">NOIR' + (' v' + VERSION if u else '') + ' // ' + BUILD_SERIES + ' // ' + BUILD_NAME +
             ' - these pages describe the build you are running.</p>\n</div>\n</body>\n</html>\n')
 
 
@@ -10345,9 +10606,13 @@ def _f19_setup_token_init():
                 _fh.write(_SETUP_TOKEN + "\n")
         except OSError:
             pass
-        log.warning("SETUP TOKEN (first boot, one use): %s - open http://127.0.0.1:%d/setup "
-                    "on this machine (no token needed there), or <your front>/setup?t=<token>",
-                    _SETUP_TOKEN, PORT)
+        # AUDIT/B2: the old line said "no token needed there" - true for
+        # RENDERING the page on-box, false for the claim since R11-01. Print
+        # the full link so the token rides into the claim by itself.
+        log.warning("SETUP TOKEN (first boot, one use): %s - open http://127.0.0.1:%d/setup?t=%s "
+                    "on this machine, or <your front>/setup?t=<token> (the owner claim always "
+                    "needs the token; the wizard also offers a field to paste it)",
+                    _SETUP_TOKEN, PORT, _SETUP_TOKEN)
 def _f19_setup_token_ok(presented, h=None, claim=False):
     # R11-01: a reverse proxy (stock nginx `proxy_pass` with no
     # `proxy_set_header Host`) rewrites Host to the loopback upstream, so
@@ -10498,7 +10763,7 @@ LOG_CATALOG["vault.key_adopted"] = ("basic", "info", "Owner adopted an existing 
 
 # ---- F19 public help: two new static topics (generic, no topology) --------
 HELP_INDEX.append(("hardening", "Hardening", "the reference hardening checklist - mirror it, line by line, on your box"))
-HELP_INDEX.append(("ha", "Home Assistant", "connect C.A.I.R.N. to Home Assistant: a long-lived token, read-only by design"))
+HELP_INDEX.append(("ha", "Home Assistant", "connect NOIR to Home Assistant: a long-lived token, read-only by design"))
 _HELP_TITLE.update({"hardening": "Hardening", "ha": "Home Assistant"})
 HELP_BODIES["hardening"] = """
 <p>This page is the generic version of how the reference installation is set up. Nothing here is specific to any one network - it is written so you can mirror it line by line.</p>
@@ -10517,11 +10782,11 @@ HELP_BODIES["hardening"] = """
 <p>Brute-force rate limits on login/signup/setup, hashed sessions with absolute and idle expiry, same-origin CSRF latch, wildcard CORS deleted, bounded request bodies, SSRF guards on every URL an unprivileged user can point at, write-only secrets, redirect fences that strip credentials across origins, and a boot-time file-permission sweep. The <a href="limits">Honest Limits</a> page lists what is <i>not</i> protected.</p>
 """
 HELP_BODIES["ha"] = """
-<p>C.A.I.R.N. can <b>look at</b> a Home Assistant instance: which entities exist, what state they are in. It cannot turn your lights on. Every connector in this build is read-only by design, and this one enforces it by simply not containing a service-call code path.</p>
+<p>NOIR can <b>look at</b> a Home Assistant instance: which entities exist, what state they are in. It cannot turn your lights on. Every connector in this build is read-only by design, and this one enforces it by simply not containing a service-call code path.</p>
 <h2>Setup</h2>
 <ol>
-<li>In Home Assistant: your profile &rarr; Long-lived access token &rarr; Create. Copy it once - HA will not show it again, and neither will C.A.I.R.N. (write-only vault).</li>
-<li>In C.A.I.R.N. Settings &rarr; Connectors: paste the HA base URL (https, or a loopback http URL if HA lives on the same machine) and paste the token into the Home Assistant token field. The token is sealed into the vault the moment you press save; it never appears in the UI, logs, exports, or chat again.</li>
+<li>In Home Assistant: your profile &rarr; Long-lived access token &rarr; Create. Copy it once - HA will not show it again, and neither will NOIR (write-only vault).</li>
+<li>In NOIR Settings &rarr; Connectors: paste the HA base URL (https, or a loopback http URL if HA lives on the same machine) and paste the token into the Home Assistant token field. The token is sealed into the vault the moment you press save; it never appears in the UI, logs, exports, or chat again.</li>
 <li>Test: ask the agent &ldquo;what states does my HA have for weather?&rdquo; - <code>ha_connect</code>, <code>ha_states</code> and <code>ha_state</code> are the entire vocabulary.</li>
 </ol>
 <h2>What the agent can see</h2>
@@ -10555,7 +10820,7 @@ def _f19_help_md():
     # build. Bodies are authored HTML-lite; markdown readers render it fine.
     # The per-user Instance Logs page is intentionally absent: it is data,
     # not documentation.
-    parts = ["# C.A.I.R.N. - Help Center", "",
+    parts = ["# NOIR - Help Center", "",
              "> Generated live from build v" + VERSION + " // " + BUILD_SERIES + " // " + BUILD_NAME + ".",
              "> This file and the built-in Help Center pages are generated from the same text; they cannot disagree.",
              "> The Instance Logs page is not here: it shows one account's own data, not documentation.",
@@ -10574,7 +10839,7 @@ WEB_UI_SETUP = """<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <base href="/">
-<title>C.A.I.R.N. // First Boot</title>
+<title>NOIR // First Boot</title>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
 <style>
 :root{--bg:#0b0b12;--panel:#15151f;--ink:#e8e8f0;--mut:#8a8a9a;--accent:#ff5c76;--line:#26263a;--ok:#4ade80;--warn:#fbbf24}
@@ -10614,7 +10879,7 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,button:focus-
 </head>
 <body>
 <div class="wrap">
-<div class="brand"><b>C.A.I.R.N.</b><span class="slash">//</span>first boot</div>
+<div class="brand"><b>NOIR</b><span class="slash">//</span>first boot</div>
 <h1 id="hdr">Welcome to the machine.</h1>
 <p class="sub">Nobody lives here yet. Whoever finishes this wizard becomes the <b>owner</b> - the account this instance was built around - and the wizard welds itself shut behind them. One shot; if you walk away, no one else gets in either.</p>
 <div class="steps">
@@ -10657,10 +10922,12 @@ var host = (location.hostname || "").toLowerCase();
     <div><label>Username</label><input id="uname" autocomplete="username" maxlength="32"></div>
     <div><label>Your display name (optional)</label><input id="dname" maxlength="64" placeholder="defaults to username"></div>
   </div>
-  <label>Agent name (what you will call your agent)</label><input id="aname" maxlength="32" value="cairn">
+  <!-- AUDIT/B1: this default used to be "cairn" - a reserved door slug - so a wizard submitted with its own defaults was refused -->
+  <label for="aname">Agent name (what you will call your agent)</label><input id="aname" maxlength="32" value="Noir">
   <label>Password (minimum 14 characters)</label><input id="pw1" type="password" autocomplete="new-password">
   <label>Confirm password</label><input id="pw2" type="password" autocomplete="new-password">
   <p class="note">The agent name also becomes this account's door slug (lowercased, hyphenated). Everything else about account lifecycle - signups, approvals, tiers - lives in Settings after the wizard closes.</p>
+  <div id="tokwrap" class="hidden"><label for="stok">Setup token (printed once in the daemon console/journal at first boot; also kept in state/setup-token)</label><input id="stok" autocomplete="off" spellcheck="false" placeholder="paste the one-time setup token"></div>
   <button id="b2">Create owner</button>
   <div class="err" id="e2"></div>
 </div>
@@ -10725,8 +10992,8 @@ chmod 600 /run/cairn-vault.key</div>
 <div class="card hidden" id="s4">
   <p style="margin-top:0" class="ok"><b>The wizard is closed.</b> The owner exists, the door is welded, and your session is live.</p>
   <p>Worth doing next, in Settings: timezone (so scheduled tasks fire on <i>your</i> clock), connectors, backup export (store one copy off this machine), and the Help Center - every page there describes how this build actually behaves.</p>
-  <p>Want HTTPS or to reach this box from outside? Start at <a href="/help/tls">TLS & Certificates</a> and <a href="/help/remote">Remote access & Firewall</a> - both readable without an account.</p>
-  <a href="/"><button>Enter C.A.I.R.N. &rarr;</button></a>
+  <p>Want HTTPS or to reach this box from outside? Start at <a href="/help/tls">TLS &amp; Certificates</a> and <a href="/help/remote">Remote access &amp; Firewall</a> - both readable without an account.</p>
+  <button type="button" onclick="location.href='/'">Enter NOIR &rarr;</button>
 </div>
 
 <p class="foot">Questions with no account yet? The <a href="/help">Help Center</a> is readable without logging in - it is documentation, not data. <span id="ver" style="float:right"></span></p>
@@ -10735,6 +11002,11 @@ chmod 600 /run/cairn-vault.key</div>
 (function(){
 var RISK_SHA="__RISK_SHA__",owner=null;
 function $(i){return document.getElementById(i)}
+/* AUDIT/B2: the claim ALWAYS needs the setup token (R11-01) but the wizard only
+   read it from ?t= - opening /setup on the box without it let you fill the whole
+   form and then 403. No token in the URL -> show a paste field instead. */
+var URL_TOK=((location.search.match(/[?&]t=([^&]*)/)||[])[1]||"");
+if(!URL_TOK){$("tokwrap").className="";}
 function step(n){[1,2,3,"35","36",4].forEach(function(k){$("s"+k).className="card"+(k===n?"":" hidden");$("st"+k).className=(k===n?"on":"")});}
 $("ack").addEventListener("change",function(){$("b1").disabled=!this.checked});
 $("b1").onclick=function(){step(2)};
@@ -10746,10 +11018,11 @@ $("b2").onclick=function(){
   if($("pw1").value!==$("pw2").value){e.textContent="Passwords do not match.";return}
   if($("pw1").value.length<14){e.textContent="Password needs at least 14 characters.";return}
   $("b2").disabled=true;
-  post("/api/setup/owner",{risk_ack:true,risk_sha:RISK_SHA,setup_token:((location.search.match(/[?&]t=([^&]*)/)||[])[1]||""),username:
+  post("/api/setup/owner",{risk_ack:true,risk_sha:RISK_SHA,setup_token:(URL_TOK||$("stok").value.trim()),username:
 $("uname").value.trim(),password:$("pw1").value,display_name:$("dname").value.trim(),agent_name:$("aname").value.trim()}).then(function(r){
     $("b2").disabled=false;
     if(r.code===409&&r.j.reload){e.textContent=r.j.error;return}
+    if(r.code===403&&String(r.j.error||"").indexOf("setup token")===0){$("tokwrap").className="";e.textContent="The owner claim needs the one-time setup token. Paste it in the field above (daemon console/journal, or state/setup-token) and press Create owner again - nothing you typed is lost.";try{$("stok").focus()}catch(x){}return}
     if(r.code===403&&String(r.j.error||"").indexOf("already initialized")===0){e.className="err ok";e.innerHTML='This instance is already initialized - the owner account exists. If an earlier submit seemed to fail, it very likely <b>worked</b>. <a href=".">Go to the login page and sign in &rarr;</a>';return}
     if(r.code!==200||!r.j.ok){e.textContent=r.j.error||("failed (HTTP "+r.code+")");return}
     owner=r.j.username;$("pw1").value="";$("pw2").value="";step(3);
@@ -11414,7 +11687,21 @@ def _imp21_identity_extras(zf, username, stats):
             if p is None:
                 st["skills_refused"] += 1
                 continue
+            # AUDIT/F12: R11-03 promised the skill ceilings "at every write
+            # site"; this one was missed. Size is checked on the DECLARED
+            # member size first, so an oversized member is never inflated.
+            try:
+                if zf.getinfo(n).file_size > SKILL_FILE_CAP:
+                    st["skills_refused"] += 1
+                    continue
+            except KeyError:
+                st["skills_refused"] += 1
+                continue
             data = zf.read(n)
+            if len(data) > SKILL_FILE_CAP or (
+                    not p.exists() and _store_total_bytes(p.parent) + len(data) > SKILL_TOTAL_CAP):
+                st["skills_refused"] += 1
+                continue
             if p.exists():
                 try:
                     same = (p.read_bytes() == data)
@@ -11454,6 +11741,14 @@ def _imp21_identity_extras(zf, username, stats):
                     nm = str(p21.get("title") or "untitled")[:120]
                     if not pid:
                         st["prompts"].append({"name": nm, "state": "no-id-skip"})
+                        continue
+                    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid):
+                        # AUDIT/F4: archive ids are FOREIGN text and became the
+                        # primary key verbatim; the Settings prompt library
+                        # then built HTML attributes from them. Native ids are
+                        # uuid4 and Agora's are UUIDs - anything else is not a
+                        # prompt id (the client escapes them too now).
+                        st["prompts"].append({"name": nm, "state": "bad-id-skip"})
                         continue
                     if db.execute("SELECT 1 FROM prompts WHERE id=?", (pid,)).fetchone():
                         st["prompts"].append({"id": pid[:8], "name": nm, "state": "exists-skip"})
@@ -11909,10 +12204,25 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     _r7_refused += 1
                     log.warning("import: refused memory entry %s (unsafe namespace or name)", n3)
                     continue
+                # AUDIT/F12: declared size first (never inflate an oversized
+                # member), and the R11-03 per-principal TOTAL ceiling this
+                # write site was missing.
+                try:
+                    if zf.getinfo(n3).file_size > MEMORY_FILE_CAP:
+                        _r7_refused += 1
+                        log.warning("import: refused memory entry %s (declared size over cap)", n3)
+                        continue
+                except KeyError:
+                    _r7_refused += 1
+                    continue
                 data = zf.read(n3)
                 if len(data) > MEMORY_FILE_CAP:
                     _r7_refused += 1
                     log.warning("import: refused memory entry %s (%d bytes over cap)", n3, len(data))
+                    continue
+                if _store_total_bytes(p.parent, exclude=p.name) + len(data) > MEMORY_TOTAL_CAP:
+                    _r7_refused += 1
+                    log.warning("import: refused memory entry %s (namespace would exceed the %d-byte total ceiling)", n3, MEMORY_TOTAL_CAP)
                     continue
                 with _MEMORY_LOCK:
                     p.parent.mkdir(parents=True, exist_ok=True)
@@ -11996,10 +12306,11 @@ def _import_chatgpt(convs, username):
     """S4f7: import ChatGPT-export conversations (mapping tree flattened root->leaf)."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0}
     now = time.time()
+    _plan = []
     for conv in convs:
         if not isinstance(conv, dict) or "mapping" not in conv:
             continue
-        mapping = conv.get("mapping") or {}
+        mapping = conv.get("mapping") if isinstance(conv.get("mapping"), dict) else {}
         path = []
         seen = set()
         nid = conv.get("current_node")
@@ -12019,31 +12330,60 @@ def _import_chatgpt(convs, username):
             role = (msg.get("author") or {}).get("role") or ""
             if role not in ("user", "assistant"):
                 continue
+            # AUDIT/B6: three crashes lived in these six lines. (1) a string
+            # content fell through to content_obj.get() below; (2) multimodal
+            # parts are dicts with NO "text" key (image_asset_pointer...), so
+            # the join saw None and raised TypeError - any ChatGPT export with
+            # one image in it died as a 500 "import failed"; (3) a non-string
+            # "content"/"thoughts" value reached the sqlite bind. Text-bearing
+            # parts are kept, everything else is skipped, nothing raises.
             content_obj = msg.get("content") or {}
             if isinstance(content_obj, str):
                 text = content_obj
+                content_obj = {}
+            elif not isinstance(content_obj, dict):
+                text = ""
+                content_obj = {}
             else:
-                parts = content_obj.get("parts") or []
-                texts = [p if isinstance(p, str) else (p.get("text") if isinstance(p, dict) else "") for p in parts]
-                text = content_obj.get("text") or "".join(texts) or ""
-            thoughts = [(t.get("content") or t.get("summary") or "") for t in (content_obj.get("thoughts") or []) if isinstance(t, dict)]
-            reasoning = content_obj.get("content") or ("".join(thoughts) if any(thoughts) else None)
-            md = msg.get("metadata") or {}
-            ts = float(msg.get("create_time") or conv.get("create_time") or now)
+                parts = content_obj.get("parts")
+                texts = []
+                for p in (parts if isinstance(parts, list) else []):
+                    if isinstance(p, str):
+                        texts.append(p)
+                    elif isinstance(p, dict) and isinstance(p.get("text"), str):
+                        texts.append(p["text"])
+                _ct = content_obj.get("text")
+                text = (_ct if isinstance(_ct, str) and _ct else "".join(texts)) or ""
+            _th = content_obj.get("thoughts")
+            thoughts = [str(t.get("content") or t.get("summary") or "")
+                        for t in (_th if isinstance(_th, list) else []) if isinstance(t, dict)]
+            _rc = content_obj.get("content")
+            reasoning = (_rc if isinstance(_rc, str) and _rc else None) or ("".join(thoughts) if any(thoughts) else None)
+            md = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+            try:
+                ts = float(msg.get("create_time") or conv.get("create_time") or now)
+            except (TypeError, ValueError):
+                ts = now   # AUDIT/B6: junk timestamps degrade to "now", not a 500
             stopped = 1 if md.get("is_complete") is False else 0
             rows.append((role, text, reasoning, ts, stopped))
         if not rows:
             continue
-        new_cid = str(uuid.uuid4())
         title = str(conv.get("title") or rows[0][1][:50] or "Imported conversation")[:200]
-        with sqlite3.connect(DB_PATH) as db:
+        _plan.append((title, rows))
+    # AUDIT/B6: ONE transaction for the whole archive (the .cairn door already
+    # works this way, A5/V10). The old per-conversation commit meant a crash
+    # on conversation #40 left #1-39 imported behind a 500 - and the natural
+    # retry duplicated them.
+    with sqlite3.connect(DB_PATH) as db:
+        for title, rows in _plan:
+            new_cid = str(uuid.uuid4())
             db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                        (new_cid, title, rows[0][3], rows[-1][3], username))
             for role, text, reasoning, ts, stopped in rows:
                 db.execute("INSERT INTO messages (id, conv_id, role, content, ts, reasoning, stopped) VALUES (?,?,?,?,?,?,?)",
                            (str(uuid.uuid4()), new_cid, role, text if text else "(attachment)", ts, reasoning, stopped))
                 stats["messages"] += 1
-        stats["conversations"] += 1
+            stats["conversations"] += 1
     return stats
 
 def _import_claude(convs, username):
@@ -12051,6 +12391,7 @@ def _import_claude(convs, username):
     metadata-only in Claude exports - a note is appended so nothing vanishes silently)."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0}
     now = time.time()
+    _plan = []
     for conv in convs:
         if not isinstance(conv, dict) or "chat_messages" not in conv:
             continue
@@ -12061,10 +12402,13 @@ def _import_claude(convs, username):
             sender = str(m.get("sender") or "").lower()
             if sender not in ("user", "assistant"):
                 continue
-            text = m.get("text") or ""
+            # AUDIT/B6: same type discipline as the ChatGPT door - a non-list
+            # "content" or a non-string "text" must not reach iteration/sqlite.
+            _cl = m.get("content") if isinstance(m.get("content"), list) else []
+            text = m.get("text") if isinstance(m.get("text"), str) else ""
             if not text:
-                text = "".join(str(c.get("text")) for c in (m.get("content") or []) if isinstance(c, dict) and c.get("text"))
-            thinking = "".join(str(c.get("thinking")) for c in (m.get("content") or []) if isinstance(c, dict) and c.get("thinking")) or None
+                text = "".join(str(c.get("text")) for c in _cl if isinstance(c, dict) and c.get("text"))
+            thinking = "".join(str(c.get("thinking")) for c in _cl if isinstance(c, dict) and c.get("thinking")) or None
             anames = [str(a.get("file_name") or "") for a in (m.get("attachments") or []) if isinstance(a, dict) and a.get("file_name")]
             anames += [str(f.get("file_name") or "") for f in (m.get("files") or []) if isinstance(f, dict) and f.get("file_name")]
             anames = [x for x in anames if x]
@@ -12081,23 +12425,66 @@ def _import_claude(convs, username):
             rows.append((sender, text, thinking, ts))
         if not rows:
             continue
-        new_cid = str(uuid.uuid4())
         title = str(conv.get("name") or conv.get("summary") or "Imported conversation")[:200]
-        with sqlite3.connect(DB_PATH) as db:
+        _plan.append((title, rows))
+    # AUDIT/B6: one transaction for the whole archive (see _import_chatgpt).
+    with sqlite3.connect(DB_PATH) as db:
+        for title, rows in _plan:
+            new_cid = str(uuid.uuid4())
             db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                        (new_cid, title, rows[0][3], rows[-1][3], username))
             for role, text, reasoning, ts in rows:
                 db.execute("INSERT INTO messages (id, conv_id, role, content, ts, reasoning, stopped) VALUES (?,?,?,?,?,?,?)",
                            (str(uuid.uuid4()), new_cid, role, text if text else "(attachment)", ts, reasoning, 0))
                 stats["messages"] += 1
-        stats["conversations"] += 1
+            stats["conversations"] += 1
     return stats
 
 
 def _att_path(conv_id: str, stored_name: str) -> Path:
     return UPLOADS_DIR / conv_id / stored_name
 
-def expand_attachment_parts(conv_id: str, att_json: str, user_text: str):
+# AUDIT/B14: every image attached anywhere in the uncompacted history is
+# re-read from disk and base64-inlined into EVERY request. The token estimator
+# counts an image as a flat 1,000 tokens whatever its size, so image bytes
+# never trip compaction: a chat that accumulated a few video-frame sets (64
+# frames a message, 15 MB a frame, 256 MB of quota) asked the daemon to build
+# a several-hundred-megabyte JSON body on each turn - which no provider
+# accepts and which a small box cannot even hold. This is a safety valve, not
+# policy: 48 MB of raw image bytes per request by default (env-tunable, 0 =
+# unlimited). The NEWEST images win; older ones degrade to an honest text
+# note. Conversations under the budget build byte-identical requests.
+INLINE_IMAGE_BUDGET = _env_bytes("NOIR_INLINE_IMAGE_BUDGET_BYTES", 48 * 1024 * 1024)
+def _inline_image_allow(history_rows):
+    """None = no limit applies (everything fits, or the valve is off); else
+    the set of attachment ids that may ride inline this request."""
+    if INLINE_IMAGE_BUDGET <= 0:
+        return None
+    allow, used, over = set(), 0, False
+    for h in reversed(list(history_rows)):
+        try:
+            if h["role"] != "user" or not h["attachments"]:
+                continue
+            atts = json.loads(h["attachments"])
+        except Exception:
+            continue
+        if not isinstance(atts, list):
+            continue
+        for a in atts:
+            if not isinstance(a, dict) or a.get("kind") != "image":
+                continue
+            try:
+                sz = max(0, int(a.get("size") or 0))
+            except (TypeError, ValueError):
+                sz = 0
+            if used + sz <= INLINE_IMAGE_BUDGET:
+                used += sz
+                allow.add(a.get("id"))
+            else:
+                over = True
+    return allow if over else None
+
+def expand_attachment_parts(conv_id: str, att_json: str, user_text: str, inline_ok=None):
     """Rebuild model-facing content for a user message with attachments.
     Returns (content, text_repr). content is a plain string when there are
     no images, or an OpenAI multimodal parts list when there are. Missing
@@ -12122,7 +12509,8 @@ def expand_attachment_parts(conv_id: str, att_json: str, user_text: str):
         kind = a.get("kind", "binary")
         fpath = _att_path(conv_id, a.get("stored_name", ""))
         handled = False
-        if kind == "image" and fpath.is_file():
+        _b14_skip = (kind == "image" and inline_ok is not None and a.get("id") not in inline_ok)
+        if kind == "image" and fpath.is_file() and not _b14_skip:
             b64 = base64.b64encode(fpath.read_bytes()).decode("ascii")
             parts.append({"type": "image_url",
                           "image_url": {"url": "data:%s;base64,%s" % (mime, b64)}})
@@ -12140,7 +12528,11 @@ def expand_attachment_parts(conv_id: str, att_json: str, user_text: str):
                 text_bits.append("[attached file: %s, inlined]" % name)
                 handled = True
         if not handled:
-            if kind == "image":
+            if _b14_skip:
+                note = ("\n[image: %s (%s, %s B) — shown to you earlier in this conversation; not re-sent "
+                        "this turn (inline image budget). Ask the user to attach it again if you need "
+                        "to look at it once more.]" % (name, mime, size))
+            elif kind == "image":
                 note = "\n[image: %s (%s, %s B) — file missing on disk, could not be shown]" % (name, mime, size)
             elif kind == "text" and size > TEXT_INLINE_MAX:
                 note = "\n[attachment: %s (%s, %s B) — text too large to inline; stored at %s; use read_file]" % (name, mime, size, fpath)
@@ -12162,8 +12554,9 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            # SHELLDASH-20261022 (Mara, K80 go): dash is the house shell - say so.
             "name": "execute_shell",
-            "description": "Execute a shell command on NOIR (Linux, Pi 4B). Returns stdout/stderr. Set background=true for a durable detached job that survives the turn and even a daemon restart - it returns a job id to check with get_shell_job/wait_for_job.",
+            "description": "Execute a shell command on NOIR (Linux VM) under /bin/sh (dash): POSIX syntax only - no [[, no brace expansion, no bashisms; prefer write_file over heredocs for multi-line content. Returns stdout/stderr. Set background=true for a durable detached job that survives the turn and even a daemon restart - it returns a job id to check with get_shell_job/wait_for_job.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -13035,6 +13428,78 @@ def _mem_layer_bytes(d, exclude=None):
                 pass
     return used
 def _tool_memory(args: dict, username=None, conv_id=None) -> str:
+    """Execute a memory operation and return the result as a string.
+
+    NOIR ledger wrapper (T9 E1, 2026-12-22): recorded curation — every memory
+    state change lands as a memory.edit row with before/after content-hash
+    receipts (sha256[:16]) and, when the caller supplied one, the description
+    as evidence. Fail-open. Only ACTUAL state changes are recorded (identical
+    before/after = nothing moved = no row). The original implementation is
+    untouched below as _tool_memory_impl.
+    """
+    _action9 = str(args.get("action") or "list").strip().lower()
+    _name9 = str(args.get("name") or "").strip()
+    _writes9 = {"append", "create", "replace", "prepend", "patch", "rename", "delete"}
+    _before9 = None
+    if _action9 in _writes9 and _name9:
+        try:
+            _pp9 = _memory_file_path(_name9, username)
+            if _pp9 is not None and _pp9.exists():
+                import hashlib as _h9
+                _before9 = _h9.sha256(_pp9.read_bytes()).hexdigest()[:16]
+        except Exception:
+            _before9 = None
+    _result9 = _tool_memory_impl(args, username=username, conv_id=conv_id)
+    if _action9 not in _writes9 or not _result9 or _result9.startswith("Error"):
+        return _result9
+    try:
+        import hashlib as _h10
+        _after_name9 = _name9
+        if _action9 == "rename":
+            _after_name9 = str(args.get("new_name") or "").strip() or _name9
+        _ppA9 = _memory_file_path(_after_name9, username) if _after_name9 else None
+        _after9 = None
+        _bytesA9 = None
+        if _ppA9 is not None and _ppA9.exists():
+            _after9 = _h10.sha256(_ppA9.read_bytes()).hexdigest()[:16]
+            _bytesA9 = _ppA9.stat().st_size
+        if _action9 == "rename":
+            _moved9 = _before9 is not None and _after9 is not None and _name9 != _after_name9
+        elif _action9 == "create":
+            _moved9 = _before9 is None and _after9 is not None
+        elif _action9 == "delete":
+            _moved9 = _before9 is not None and _after9 is None
+        else:
+            _moved9 = _before9 != _after9
+        if not _moved9:
+            return _result9
+        _detail9 = {"action": _action9, "name": _name9,
+                    "before_sha16": _before9, "after_sha16": _after9,
+                    "bytes_after": _bytesA9}
+        if _action9 == "rename":
+            _detail9["new_name"] = _after_name9
+        _desc9 = str(args.get("description") or "").strip()
+        if _desc9:
+            _detail9["description"] = _desc9[:DESC_MAX]
+        import sys as _s10
+        _ld10 = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+        if _ld10 not in _s10.path:
+            _s10.path.insert(0, _ld10)
+        import ledger as _lg10
+        _lg10.record(username or "system", "memory.edit", frm="noir-daemon",
+                     to="memory", detail=_detail9, trace=conv_id,
+                     mark={"verified": (_after9 is None) if _action9 == "delete" else (_after9 is not None),
+                           "artifact": "memory-file-sha16:%s" % (_after9 or "absent"),
+                           "verifier": "_tool_memory"})
+        # scar 2026-12-22 (T9 E2E): delete originally marked verified=False
+        # because after=None; a successful delete read as unverified. Fixed:
+        # delete verified <=> absence observed; writes verified <=> receipt exists.
+    except Exception:
+        pass
+    return _result9
+
+
+def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
     """S4f5 + R7a: the agent's own memory files, NAMESPACED PER PRINCIPAL.
     list | read | append | create | replace | prepend | patch | rename |
     describe | delete (U50, Agora MemoryToolProvider parity - NOIR keeps its
@@ -13534,7 +13999,10 @@ def _embed_conf(username):
     if not cfg:
         return None
     return {"base": cfg["base"], "key": cfg["key"], "model": m,
-            "native": bool(cfg.get("native"))}
+            "native": bool(cfg.get("native")),
+            # AUDIT/F1: the provider door needs to know whose endpoint this is
+            # (owner keeps the local door; everyone else gets the public wall).
+            "username": cfg.get("username"), "provider": cfg.get("provider")}
 EMB_MIN_DIM = 8   # sanity floor: a "vector" smaller than this is a bad response
 def _embed_norm(v):
     import math
@@ -13550,8 +14018,15 @@ def _embed_post(conf, texts):
     req = urllib.request.Request(conf["base"] + "/embeddings", data=payload,
                                  headers=model_headers({"native": conf["native"], "key": conf["key"]}),
                                  method="POST")
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8", "replace"))
+    # AUDIT/F1: this was the one provider call still on a BARE urlopen - the
+    # exact shape P1-C/F2 and P1-J/H09 removed everywhere else ("there is
+    # deliberately NO fallback path to a bare urlopen"). A resident's custom
+    # base passed model_config's config-time check and was then dialed with a
+    # second, unvetted DNS answer; redirects were followed anywhere (loopback,
+    # LAN, metadata) with Authorization aboard; the body read had no cap.
+    # Same door, same pinning, same redirect fence, same body cap as chat.
+    with _provider_urlopen(conf, req, timeout=60) as resp:
+        data = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "embeddings").decode("utf-8", "replace"))
     rows = data.get("data") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("embeddings response had no data list")
@@ -14166,6 +14641,58 @@ def _mcp_execute(name, args, username, conv_id=None, files_sink=None):
         return "Error: mcp server '" + srv + "' " + err
     return out
 def execute_tool(name: str, args: dict, username=None, conv_id=None, files_sink=None) -> str:
+    """Execute a tool and return the result as a string.
+
+    NOIR ledger Site B wrapper (T4, 2026-12-22): records tool.call on entry and
+    tool.result + observation mark on return; fail-open (a broken ledger must not
+    take down a tool call). The original dispatcher is untouched below as
+    _execute_tool_impl. Mark semantics v0: verified=True means the dispatcher
+    OBSERVED a return (artifact = tool-returned:<name>:<bytes>), NOT that the
+    tool semantically succeeded; verified=False means an exception escaped.
+    """
+    import time as _t
+    _t0 = _t.time()
+    try:
+        import sys as _s
+        _ld = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+        if _ld not in _s.path:
+            _s.path.insert(0, _ld)
+        import ledger as _lg
+    except Exception:
+        _lg = None
+    if _lg is not None:
+        _lg.record(username or "system", "tool.call", frm="noir-daemon",
+                   to=name,
+                   detail={"arg_keys": sorted(args)[:20] if isinstance(args, dict) else []},
+                   trace=conv_id)
+    try:
+        _result = _execute_tool_impl(name, args, username=username,
+                                     conv_id=conv_id, files_sink=files_sink)
+    except Exception as _e:
+        if _lg is not None:
+            _lg.record(username or "system", "tool.result", frm=name,
+                       to="noir-daemon",
+                       detail={"error_class": type(_e).__name__,
+                               "duration_ms": int((_t.time() - _t0) * 1000)},
+                       mark={"verified": False,
+                             "artifact": "tool-exception:%s" % type(_e).__name__,
+                             "verifier": "execute_tool"},
+                       trace=conv_id)
+        raise
+    if _lg is not None:
+        _n = len(_result) if isinstance(_result, str) else -1
+        _lg.record(username or "system", "tool.result", frm=name,
+                   to="noir-daemon",
+                   detail={"result_bytes": _n,
+                           "duration_ms": int((_t.time() - _t0) * 1000)},
+                   mark={"verified": True,
+                         "artifact": "tool-returned:%s:%d" % (name, _n),
+                         "verifier": "execute_tool"},
+                   trace=conv_id)
+    return _result
+
+
+def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files_sink=None) -> str:
     """Execute a tool and return the result as a string."""
     # P1-A/L7: the honesty page promises tool ARGUMENTS are never logged -
     # this used to log 200 chars of them. Now: name + arg key-names only
@@ -14270,11 +14797,48 @@ def _tool_shell(args: dict, username=None) -> str:
     if bg:
         return _sjob_start(cmd, wd, username)
     timeout = _p1i_bint(args.get("timeout"), 1, 120, 30)   # P1-I/B02
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
-                       timeout=timeout, cwd=wd)
-    out = r.stdout[:50000] if r.stdout else ""
-    err = r.stderr[:10000] if r.stderr else ""
-    return f"exit_code: {r.returncode}\nstdout: {out}\nstderr: {err}"
+    try:
+        _rc, _so, _se = _shell_run_bounded(cmd, timeout, cwd=wd)   # AUDIT/F11
+    except subprocess.TimeoutExpired:
+        return ("Error: command timed out after %d s - its whole process group was killed. "
+                "For long-running work start it with background=true." % timeout)
+    out = _so[:50000] if _so else ""
+    err = _se[:10000] if _se else ""
+    return f"exit_code: {_rc}\nstdout: {out}\nstderr: {err}"
+
+def _shell_run_bounded(cmd, timeout, cwd=None, env=None):
+    """AUDIT/F11: a foreground shell command whose timeout is REAL.
+    subprocess.run(shell=True, timeout=N) kills only the /bin/sh it started.
+    Whatever sh had forked (`sleep 600; echo x`, a pipeline, a build) was
+    left running with nobody watching it - measured on 3.13: the call came
+    back at the timeout as a raw TimeoutExpired while the child ran on,
+    orphaned (a model that retries a slow command stacks one runaway per
+    try; on older Pythons the same shape instead blocked until the child
+    exited). The command now runs in its own session and a timeout kills the
+    whole process GROUP. stdin is /dev/null (a command that reads stdin gets
+    EOF instead of the daemon's own stdin) and undecodable output bytes are
+    replaced instead of raising.
+    Returns (returncode, stdout, stderr); raises subprocess.TimeoutExpired."""
+    import subprocess
+    p = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                         cwd=cwd, env=env, start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)   # p is the session/group leader
+        except (ProcessLookupError, PermissionError, OSError):
+            try:
+                p.kill()
+            except Exception:
+                pass
+        try:
+            p.communicate(timeout=5)   # reap; pipes are closed now
+        except Exception:
+            pass
+        raise
+    return p.returncode, out, err
 
 def _tool_read_file(args: dict) -> str:
     path = args["path"]
@@ -14437,12 +15001,33 @@ def _sjob_save(m):
         _p1i_owner_only_file(d / "meta.json")
     except Exception:
         pass
-def _sjob_pid_alive(pid):
+def _sjob_pstart(pid):
+    """AUDIT/F10: kernel start time of pid (clock ticks since boot; field 22
+    of /proc/<pid>/stat, parsed after the ')' that ends the comm field so a
+    hostile process name cannot shift it). None when unreadable. A (pid,
+    start time) pair names ONE process for the life of the boot - a bare pid
+    names whoever holds it today."""
+    try:
+        with open("/proc/%d/stat" % int(pid), "rb") as f:
+            return int(f.read().rsplit(b")", 1)[-1].split()[19])
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
+def _sjob_pid_alive(pid, pstart=None):
+    # AUDIT/F10: jobs outlive the daemon by design, so after a restart the
+    # recorded pid may belong to a stranger. kill(pid, 0) alone then reported
+    # the dead job "running" forever (it also held one of the 16 live slots),
+    # and stop_shell_job sent SIGTERM/SIGKILL to that stranger's process
+    # GROUP - on a busy box eventually the daemon's own. When the launch
+    # start time is on record it must still match.
     try:
         os.kill(int(pid), 0)
-        return True
     except (OSError, ValueError, TypeError):
         return False
+    if pstart is not None:
+        _cur = _sjob_pstart(pid)
+        if _cur is not None and _cur != pstart:
+            return False
+    return True
 def _sjob_is_zombie(pid):
     # kill(zombie,0) succeeds; /proc state 'Z' is the honest answer. Unreadable
     # is treated as not-zombie and the waitpid path decides.
@@ -14451,17 +15036,44 @@ def _sjob_is_zombie(pid):
             return f.read().rsplit(b")", 1)[-1].split()[0] == b"Z"
     except (OSError, ValueError, TypeError, IndexError):
         return False
+def _sj_ledger(kind, actor, detail, trace, mark=None):
+    """NOIR ledger hook, job lane (T5, 2026-12-22). Fail-open: never raises
+    into the job path. job.checkpoint rows are fsync'd by ledger.record itself.
+    Terminal-row convention: a job is covered by job.checkpoint (natural end)
+    OR job.stop (user stop); started-without-either = open gap, visible."""
+    try:
+        import sys as _s
+        _ld = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+        if _ld not in _s.path:
+            _s.path.insert(0, _ld)
+        import ledger as _lg
+        _lg.record(actor or "system", kind, frm="noir-daemon", to="shell-jobs",
+                   detail=detail, trace=trace, mark=mark)
+    except Exception:
+        pass
+
+
 def _sjob_refresh(m):
     # Derive live state; persist terminal state when first observed.
     if m.get("ended") is not None:
         m["_st"] = "finished"
         return m
     _pid52 = m.get("pid")
-    if _sjob_pid_alive(_pid52) and not _sjob_is_zombie(_pid52):
+    if _sjob_pid_alive(_pid52, m.get("pstart")) and not _sjob_is_zombie(_pid52):  # AUDIT/F10
         m["_st"] = "running"
         return m
     code = None
+    # AUDIT/F10: when the recorded start time no longer matches, the pid now
+    # belongs to a DIFFERENT process. Do not waitpid() it: if that stranger
+    # happens to be another child of this daemon (a later job that drew the
+    # recycled pid), waitpid would answer 0 = "still running" and this dead
+    # job would stay live - and stoppable - under someone else's pid.
+    _rec52 = m.get("pstart")
+    _cur52 = _sjob_pstart(_pid52) if _rec52 is not None else None
+    _stranger52 = _rec52 is not None and _cur52 is not None and _cur52 != _rec52
     try:
+        if _stranger52:
+            raise ChildProcessError("pid recycled")
         _p52, _st52 = os.waitpid(int(m["pid"]), os.WNOHANG)
         if _p52 == 0:
             m["_st"] = "running"  # zombie: dead but still our child to reap
@@ -14477,6 +15089,14 @@ def _sjob_refresh(m):
     if code is None:
         m["note"] = "exit code unknown (daemon restarted since launch)"
     _sjob_save(m)
+    _sj_ledger("job.checkpoint", m.get("username") or "-",
+               {"exit": code,
+                "duration_s": round(m["ended"] - float(m.get("started") or 0), 1),
+                "note": m.get("note", "")},
+               m.get("id"),
+               mark={"verified": code == 0,
+                     "artifact": "job-exit:%s" % (code if code is not None else "unknown"),
+                     "verifier": "_sjob_refresh"})
     m["_st"] = "finished"
     return m
 def _sjob_sweep(live_check=True):
@@ -14536,8 +15156,10 @@ def _sjob_start(cmd, wd, username):
             return "Error: could not start job: %.200s" % str(e)
         m = {"id": jid, "username": username or "-", "cmd": str(cmd)[:400],
              "workdir": wd or "", "pid": p.pid, "started": time.time(),
+             "pstart": _sjob_pstart(p.pid),   # AUDIT/F10: identity, not just a number
              "ended": None, "exit": None}
         _sjob_save(m)
+        _sj_ledger("job.start", username or "-", {"pid": p.pid, "workdir": wd or ""}, jid)
     return ("Job %s started (background, detached; pid %s). Output and status: "
             "get_shell_job / wait_for_job; stop with stop_shell_job. The job "
             "survives this turn; foreground output caps do not apply to it on disk."
@@ -14644,10 +15266,10 @@ def _tool_stop_shell_job(args: dict, username=None) -> str:
     except (ProcessLookupError, PermissionError, OSError):
         pass
     for _i52 in range(20):
-        if not _sjob_pid_alive(m["pid"]) or _sjob_is_zombie(m["pid"]):
+        if not _sjob_pid_alive(m["pid"], m.get("pstart")) or _sjob_is_zombie(m["pid"]):
             break
         time.sleep(0.1)
-    if _sjob_pid_alive(m["pid"]) and not _sjob_is_zombie(m["pid"]):
+    if _sjob_pid_alive(m["pid"], m.get("pstart")) and not _sjob_is_zombie(m["pid"]):  # AUDIT/F10
         try:
             os.killpg(int(m["pid"]), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):
@@ -14666,6 +15288,10 @@ def _tool_stop_shell_job(args: dict, username=None) -> str:
     except (ChildProcessError, OSError):
         pass
     _sjob_save(m)
+    _sj_ledger("job.stop", username or "-",
+               {"exit": m.get("exit"), "note": m.get("note", "")}, jid,
+               mark={"verified": True, "artifact": "job-stopped:signal",
+                     "verifier": "stop_shell_job"})
     return "Job %s stopped (process group signalled)." % jid
 # ─── S4e: model provider BYOK (staged 2026-09-17) ───────────────────────────
 # ONE resolver, ONE OpenAI-compat adapter, ONE small Anthropic-native adapter.
@@ -14834,6 +15460,34 @@ def _p1j_vet(host, port, policy):
             raise urllib.error.URLError("pinned connect: non-public DNS answer")
     return ans  # R9/B10: every vetted answer, resolver order (list)
 _P1J_CONN_CACHE = {}
+# AUDIT/B7: the socket each thread's in-flight provider call is riding, so a
+# cancel can actually interrupt it. The P3.6c kill switch used to call
+# resp.close() from the watchdog thread - but the response's BufferedReader
+# holds its lock for as long as the agent thread is blocked in a read, so
+# that close() simply WAITED for the read it was meant to interrupt. Measured
+# on the stub provider: Stop during a silent 20 s prefill took effect at
+# second 20, on the first turn and on every later one. (Stop mid-answer
+# worked only because the chunk loop re-checks the event between tokens.)
+# shutdown() on the socket is the one cross-thread call that wakes a blocked
+# recv. Weak values: an entry disappears with its socket, nothing to sweep.
+import weakref as _b7_weakref
+_P1J_LIVE = _b7_weakref.WeakValueDictionary()   # thread ident -> live provider socket
+def _p1j_abort_thread_call(tid):
+    """Wake thread `tid` out of a blocked provider connect/read by shutting
+    its socket down at the TCP layer. True when a live socket was signalled.
+    The base-class shutdown is used on purpose: SSLSocket.shutdown() first
+    drops its SSL object, which the blocked reader is still standing on."""
+    try:
+        _s = _P1J_LIVE.get(tid)
+    except Exception:
+        _s = None
+    if _s is None:
+        return False
+    try:
+        _p1j_sock.socket.shutdown(_s, _p1j_sock.SHUT_RDWR)
+    except Exception:
+        return False   # already closed - nothing was blocked on it
+    return True
 def _p1j_conn_class(base_cls, policy):
     key = (base_cls, policy)
     cls = _P1J_CONN_CACHE.get(key)
@@ -14873,6 +15527,10 @@ def _p1j_conn_class(base_cls, policy):
                 self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
             else:
                 self.sock = sock
+            try:
+                _P1J_LIVE[_p1b_threading.get_ident()] = self.sock   # AUDIT/B7
+            except Exception:
+                pass
     _P1J_CONN_CACHE[key] = _P1JPinned
     return _P1JPinned
 class _P1J_HTTPHandler(urllib.request.HTTPHandler):
@@ -15211,10 +15869,20 @@ def _p1c_install_dispatch_safety():
             self._resp_started = False
             try:
                 _f(self)
-            except Exception:
+            except Exception as _b15_e:
                 try:
-                    log.exception("%s unhandled exception (%s)", _n,
-                                  str(getattr(self, "requestline", ""))[:120])
+                    if isinstance(_b15_e, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                        # AUDIT/B15: the peer hung up while we were writing to
+                        # it (closed tab, phone left wifi, curl ^C). That is
+                        # weather, not a crash - it used to be logged as an
+                        # "unhandled exception" with a 20-line traceback, which
+                        # buries the real ones. One INFO line; the 500 attempt
+                        # and the close below are unchanged.
+                        log.info("%s: connection dropped mid-request (%s) - %s", _n,
+                                 str(getattr(self, "requestline", ""))[:120], type(_b15_e).__name__)
+                    else:
+                        log.exception("%s unhandled exception (%s)", _n,
+                                      str(getattr(self, "requestline", ""))[:120])
                 except Exception:
                     pass
                 if not getattr(self, "_resp_started", False):
@@ -15437,6 +16105,41 @@ def build_model_request(cfg, payload):
 
 # ── Anthropic native adapter (the only non-conformist) ──────────────────────
 
+def _anthropic_parts(parts):
+    """AUDIT/B4: OpenAI multimodal content parts -> Anthropic content blocks.
+    expand_attachment_parts builds OpenAI-shaped parts ({"type": "image_url",
+    "image_url": {"url": "data:<mime>;base64,..."}}) and the adapter used to
+    forward that list untouched. The Messages API has no "image_url" block
+    type, so ONE image attachment anywhere in the uncompacted history made
+    every later turn of that chat answer HTTP 400 on the Anthropic provider.
+    text stays text; data: URLs become base64 image sources; http(s) URLs
+    become url sources; blocks that are already Anthropic-shaped pass through."""
+    out = []
+    for p in parts:
+        if isinstance(p, str):
+            if p:
+                out.append({"type": "text", "text": p})
+            continue
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type")
+        if t == "text":
+            if p.get("text"):
+                out.append({"type": "text", "text": str(p["text"])})
+        elif t == "image_url":
+            iu = p.get("image_url")
+            url = str((iu.get("url") if isinstance(iu, dict) else iu) or "")
+            if url.startswith("data:") and ";base64," in url:
+                head, b64 = url[5:].split(";base64,", 1)
+                out.append({"type": "image", "source": {
+                    "type": "base64", "media_type": (head.split(";")[0] or "image/png"), "data": b64}})
+            elif url.startswith(("https://", "http://")):
+                out.append({"type": "image", "source": {"type": "url", "url": url}})
+        else:
+            out.append(p)
+    return out or [{"type": "text", "text": "(no text)"}]
+
+
 def _anthropic_body(payload):
     """OAI payload -> Anthropic /v1/messages body. system is split out, tool
     results become user tool_result blocks, assistant tool_calls become
@@ -15470,7 +16173,9 @@ def _anthropic_body(payload):
             msgs.append({"role": "assistant", "content": blocks})
             continue
         msgs.append({"role": "user" if role == "user" else "assistant",
-                     "content": content if isinstance(content, (str, list)) else str(content or "")})
+                     "content": (content if isinstance(content, str)
+                                 else _anthropic_parts(content) if isinstance(content, list)  # AUDIT/B4
+                                 else str(content or ""))})
     while msgs and msgs[0]["role"] != "user":
         msgs.pop(0)
     body = {"model": payload.get("model", ""), "messages": msgs,
@@ -15552,6 +16257,7 @@ def iter_anthropic_chunks(lines):
     event = None
     block_tools = {}  # anthropic content-block index -> oai tool-call index
     _p1g_bt = [0]  # P1-G/T: provider-chosen block indexes are not a trust boundary
+    _b11_text = False  # AUDIT/B11: has any answer text been yielded yet?
     for raw in lines:
         line = raw.decode("utf-8", errors="replace").rstrip("\n")
         if line.startswith("event:"):
@@ -15577,6 +16283,7 @@ def iter_anthropic_chunks(lines):
         elif event == "content_block_delta":
             delta = d.get("delta", {})
             if delta.get("type") == "text_delta" and delta.get("text"):
+                _b11_text = True
                 yield {"choices": [{"delta": {"content": delta["text"]}}]}
             elif delta.get("type") == "thinking_delta" and delta.get("thinking"):
                 yield {"choices": [{"delta": {"reasoning_content": delta["thinking"]}}]}
@@ -15590,6 +16297,23 @@ def iter_anthropic_chunks(lines):
             yield {"choices": [{"delta": {},
                                 "finish_reason": "tool_calls" if sr == "tool_use" else "stop"}]}
         elif event == "message_stop":
+            break
+        elif event == "error":
+            # AUDIT/B11: Anthropic reports mid-stream failures (overloaded_error,
+            # api_error...) as an SSE "error" event. It used to be ignored: the
+            # stream simply ended and a cut-off answer was saved as if it were
+            # complete (or an empty turn was logged as "empty completion").
+            # Nothing useful yet, or a tool call in flight -> fail the turn out
+            # loud. Partial text already on screen -> keep it and SAY it was cut.
+            _b11_e = d.get("error") if isinstance(d, dict) else None
+            _b11_m = ""
+            if isinstance(_b11_e, dict):
+                _b11_m = str(_b11_e.get("message") or _b11_e.get("type") or "")
+            _b11_m = (_b11_m or "unknown error")[:300]
+            if block_tools or not _b11_text:
+                raise RuntimeError("provider stream error: " + _b11_m)
+            yield {"choices": [{"delta": {"content": "\n\n[the provider ended this answer early: " + _b11_m + "]"}}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
             break
         event = None
 
@@ -16269,21 +16993,33 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
 
     started = time.time()
     first_token = {"done": False}
+    _loop_done = {"v": False}   # AUDIT/B7: set ONLY by the finally below
+    _agent_tid = _p1b_threading.get_ident()   # AUDIT/B7: whose provider socket Stop may shut
 
     def send_heartbeat(_n=0):
         """'Still alive' pings while waiting on the first token (long prefill
         with the full identity in-context can take 20-60s on the Pi).
         P3.6c: also the kill-switch watchdog — if stop is requested while the
-        main thread is blocked before the first token, close the upstream
-        socket so the blocked read unwinds."""
-        while not first_token["done"]:
-            time.sleep(5)
-            if cancel is not None and cancel.is_set() and "r" in resp_ref:
-                try:
-                    resp_ref["r"].close()
-                except Exception:
-                    pass
-            if not first_token["done"]:
+        main thread is blocked in a provider read, close the upstream socket
+        so the blocked read unwinds.
+        AUDIT/B7: the watchdog half used to die with the status half at the
+        FIRST token of the FIRST iteration. Every later provider wait (the
+        prefill after a tool round - minutes on a local model) then had no
+        watchdog at all: Stop set the event and nothing happened until the
+        provider spoke or the 300 s socket timeout fired. The thread now
+        lives for the whole loop and polls once a second; the "thinking"
+        status events keep their old contract exactly (every 5 s, only until
+        the first token). And it now interrupts for real: see _P1J_LIVE -
+        the old resp.close() blocked behind the very read it was aimed at."""
+        _tick = 0
+        while not _loop_done["v"]:
+            time.sleep(1)
+            _tick += 1
+            if _loop_done["v"]:
+                return
+            if cancel is not None and cancel.is_set():
+                _p1j_abort_thread_call(_agent_tid)
+            if _tick % 5 == 0 and not first_token["done"]:
                 send_event("status", {"phase": "thinking", "elapsed": int(time.time() - started)})
 
     hb = Thread(target=send_heartbeat, daemon=True)
@@ -16331,6 +17067,37 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         for iteration in range(MAX_TOOL_ITERATIONS):
             if cancel is not None and cancel.is_set():
                 break
+            # CTXGUARD-20261022 (K80 16:53 CDT, full autonomy; ported into the
+            # audited lineage 2026-11-11 by Mara - this fix lived only on the
+            # prod lineage and the audited build would have regressed it): the
+            # per-turn compaction trigger in build_api_messages only sees
+            # TURN-START history, and history replays as content only. Inside
+            # THIS loop every tool result rides every following request (up to
+            # 50,000 chars each, MAX_TOOL_ITERATIONS deep) and nothing guarded
+            # it: an agent turn could walk past the model window and die on a
+            # raw provider error (K80: "it would completely break on the local
+            # agent once it hits limit" - correct, evidence-confirmed).
+            # Graceful exit mirrors the max-iterations pattern: visible
+            # message + persisted scar text; never a silent truncate.
+            # Limit = the SAME line the meter calls compact_at
+            # (ctx_budget * compaction_threshold) - one dial for both, and
+            # deliberately conservative because //4 char-estimation
+            # UNDER-reads JSON/code payloads (the agent's bread) by up to ~20%.
+            # iteration>0 only: turn 0 is governed by the (now wire-honest)
+            # turn-start trigger; refusing a plain chat on identity size alone
+            # would be a worse failure than the one we fix.
+            if username is not None and iteration > 0:
+                _cg_est = messages_token_count(messages)
+                _cg_lim = int(ctx_budget(username) * compaction_threshold_for(username))
+                if _cg_est > _cg_lim:
+                    log.info("CTXGUARD: ended agent turn for conv %s at iteration %d (est %d > %d)",
+                             conv_id or "?", iteration, _cg_est, _cg_lim)
+                    first_token["done"] = True
+                    hb.join(timeout=0)
+                    send_event("status", {"phase": "Context budget reached - wrapping this turn."})
+                    return ((final_text + "\n\n" if final_text else "")
+                            + "[Context budget reached during tool work - stopped before overflow. "
+                              "Say 'continue' to pick this back up.]"), "".join(reasoning_acc), tool_log
             # Build API request (S4f2: params present only when configured;
             # extra_params is consumed by the provider layer, never sent raw).
             payload = {
@@ -16384,7 +17151,16 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             _p1g_tsent = {}  # iter4: last preview length emitted per tool-call idx (tool_args stream)
             finish_reason = None
 
-            with _provider_urlopen(model_cfg, req, timeout=300) as resp:  # P1-C/F2
+            try:
+                _b7_resp = _provider_urlopen(model_cfg, req, timeout=300)  # P1-C/F2
+            except Exception:
+                # AUDIT/B7: Stop pressed before the provider sent a single
+                # header - the watchdog shut the socket and the open failed.
+                # That is the stop the person asked for, not "Chat failed".
+                if cancel is not None and cancel.is_set():
+                    break
+                raise
+            with _b7_resp as resp:
                 resp_ref["r"] = resp
                 # S4e: both wire formats feed the one proven OAI-shaped chunk
                 # loop below (Anthropic SSE is converted to OAI chunks on the
@@ -16593,6 +17369,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         # This finally is idempotent with the terminal sites' own
         # teardown (done flag + join(timeout=0), same contract).
         first_token["done"] = True
+        _loop_done["v"] = True   # AUDIT/B7: retires the watchdog (<= 1 s)
         hb.join(timeout=0)
 
 # ─── Web UI ──────────────────────────────────────────────────────────────────
@@ -16604,7 +17381,7 @@ WEB_UI_CHAT = """<!DOCTYPE html>
 <meta name="theme-color" id="themeColor" content="#05070d">
 <base href="/mara/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('cairn-theme')||'neon';}catch(e){}</script>
-<title>C.A.I.R.N.</title>
+<title>NOIR</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="static/color.png">
 <meta name="mobile-web-app-capable" content="yes">
@@ -16910,7 +17687,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   <button id="menuBtn" class="icon-btn" aria-label="Conversations">
     <svg viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
   </button>
-  <div class="brand"><img class="logo" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" alt=""><span class="brand-name">C.A.I.R.N.</span></div>
+  <div class="brand"><img class="logo" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" alt=""><span class="brand-name">NOIR</span></div>
   <span id="convPill" class="convpill" title="current conversation"><span class="cpt" id="convPillTitle">New chat</span><span id="ctxMeter" class="ctxmeter"></span></span>
   <button id="exportBtn" class="icon-btn" title="Conversation menu" hidden>
     <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
@@ -17836,9 +18613,10 @@ function addThinking() {
   el.appendChild(lab);
   chatCol.appendChild(el);
   const t0 = Date.now();
+  el._base = 0; // TIMER-RESYNC-20261022: server-truth seconds baseline, set by status handlers
   el._tick = setInterval(() => {
     if (!el.isConnected) { clearInterval(el._tick); return; }
-    const s = Math.round((Date.now() - t0) / 1000);
+    const s = Math.round((el._base || 0) + (Date.now() - t0) / 1000);
     lab.textContent = 'thinking… ' + s + 's';
   }, 1000);
   return el;
@@ -18009,7 +18787,8 @@ function renderToolSheet(name, kind, rawArgs, sd){
 }
 function toolLabel(n) {
   const k = String(n || 'tool');
-  const map = { execute_shell: 'Shell', ssh_run: 'SSH', run_with_secret: 'Secret run',
+  // SHELLDASH-20261022: dash is the house shell - the chip says so now.
+  const map = { execute_shell: 'Shell · dash', ssh_run: 'SSH', run_with_secret: 'Secret run',
     read_file: 'Read', write_file: 'Write', edit_file: 'Edit', grep_files: 'Search', glob_files: 'Glob', send_file: 'Send file',
     web_search: 'Search the web', web_fetch: 'Fetch page', memory: 'Memory', recall: 'Recall', vault_list: 'Vault',
     generate_image: 'Generate image', generate_speech: 'Speak', ocr_image: 'OCR', transcribe_audio: 'Transcribe',
@@ -18901,6 +19680,7 @@ function send() {
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
         if (cur === 'status') {
+          if (typeof payload.elapsed === 'number') { think._base = payload.elapsed; } // TIMER-RESYNC-20261022
           if (think.isConnected && payload.phase && payload.phase.length > 12) {
             think.querySelector('.tlabel').textContent = payload.phase;
           }
@@ -19073,6 +19853,7 @@ async function attachStream(id) {
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
         if (cur === 'status') {
+          if (typeof payload.elapsed === 'number') { think._base = payload.elapsed; } // TIMER-RESYNC-20261022
           if (think.isConnected && payload.phase && payload.phase.length > 12) {
             think.querySelector('.tlabel').textContent = payload.phase;
           }
@@ -19428,7 +20209,7 @@ WEB_UI_LOCKBOX = """
 <base href="/mara/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
 <link rel="apple-touch-icon" href="static/color.png">
-<title>C.A.I.R.N. // Lockbox</title>
+<title>NOIR // Lockbox</title>
 <style>
 :root{--bg:#05070d;--surface:#0b111c;--border:#1c2b45;--text:#dfe9f5;--dim:#5f7896;--accent:#00e5ff;--ok:#3ddc84;--warn:#ffb020;--bad:#ff5c6c;color-scheme:dark}
 *{margin:0;padding:0;box-sizing:border-box}
@@ -19468,12 +20249,14 @@ input{width:100%;background:var(--bg);border:1px solid var(--border);color:var(-
 .msg.err{color:var(--bad)}
 .hidden{display:none}
 .footer{text-align:center;margin-top:22px}
+/* AUDIT/G2: long key paths are one unbreakable word - they pushed the page 56px past a phone screen */
+.card li,.card p,.bdetail,.sub,.msg{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <div class="wrap">
 <div class="header">
-<div class="who"><img class="logo" src="static/color.png" alt=""><span class="brand">C.A.I.R.N. // Lockbox</span></div>
+<div class="who"><img class="logo" src="static/color.png" alt=""><span class="brand">NOIR // Lockbox</span></div>
 <a href="">Back to chat</a>
 </div>
 <h1>The master key for the memory vault</h1>
@@ -19612,7 +20395,7 @@ WEB_UI_SETTINGS = """
 <base href="/mara/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('cairn-theme')||'neon';}catch(e){}</script>
 <link rel="apple-touch-icon" href="static/color.png">
-<title>C.A.I.R.N. // Settings</title>
+<title>NOIR // Settings</title>
 <style>
 :root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#5f7896; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); }
 [data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#888; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); }
@@ -19688,6 +20471,15 @@ button:not(.btn):hover{border-color:var(--accent);filter:brightness(1.12)}
 ::-webkit-scrollbar-track{background:transparent}
 button{max-width:100%}
 .memory-file .warn{color:#ffb454;margin-left:6px;font-weight:600}
+/* AUDIT/G7: (1) bare textareas in a .row (memory, vault, custom search) sat at the UA default ~220px
+   beside full-width siblings; (2) 220px selects clipped their own option text on desktop
+   ("Custom (OpenAI-compatib"); (3) the tool list was one 57-row column; (4) in label+input+button
+   rows (Model, API key, temperature...) space-between parked the input mid-row, adrift from its
+   own button - it now docks beside it. Desktop only; phones keep the stacked layout below. */
+.row>textarea{flex:1 1 auto;min-width:0;width:100%}
+@media (min-width:641px){.row input:not([type=checkbox]):not([type=radio]):not([style*="width"]),.row select:not([style*="width"]){width:300px}
+.row>label:first-child+input:not(:last-child):not([type=file]){margin-left:auto}}
+#toolToggles{columns:220px auto;column-gap:22px}#toolToggles label{break-inside:avoid}
 /* mobile-first: rows stack, controls stretch - phones breathe, nothing clips */
 @media (max-width:640px){
 body{padding:10px;padding-bottom:44px}
@@ -19764,7 +20556,7 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
 <div class="wrap">
 <div class="sbar">
   <button id="secBtn" aria-label="Settings menu" aria-haspopup="true" aria-controls="secDrawer"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
-  <div class="sbar-title">C.A.I.R.N.<span class="slash">//</span>Settings</div>
+  <div class="sbar-title">NOIR<span class="slash">//</span>Settings</div>
   <span class="sbar-title" style="margin-left:auto;color:var(--dim);font-weight:400;font-size:12.5px"><a href="." style="color:var(--dim);text-decoration:none">Chat</a></span>
 </div>
 
@@ -20719,7 +21511,7 @@ function updateBudgetWarn(s) {
 // (K80 12:20). Display-only; all values are daemon constants.
 function updateVersionLine(s) {
   var el = document.getElementById('versionLine');
-  if (el) el.innerHTML = s.version ? ('C.A.I.R.N.<br>v' + s.version + ' // ' + (s.build_series || "").toUpperCase() + ' // ' + (s.build_name || "").toUpperCase() + ' <span style="opacity:.6">build ' + (s.build_sha || "") + '</span>') : '';
+  if (el) el.innerHTML = s.version ? ('NOIR<br>v' + s.version + ' // ' + (s.build_series || "").toUpperCase() + ' // ' + (s.build_name || "").toUpperCase() + ' <span style="opacity:.6">build ' + (s.build_sha || "") + '</span>') : '';
 }
 
 function setStatus(id, cls, msg) {
@@ -20776,9 +21568,10 @@ function plRender() {
   var h = '<div style="' + RS + '"><label><input type="radio" name="plRad" data-pid=""' + (plData.active ? '' : ' checked') + ' onchange="plAct(this.dataset.pid)"> Inline instructions (the text area above)</label></div>';
   for (var i = 0; i < plData.items.length; i++) {
     var it = plData.items[i];
-    h += '<div style="' + RS + '"><label><input type="radio" name="plRad" data-pid="' + it.id + '"' + (plData.active === it.id ? ' checked' : '') + ' onchange="plAct(this.dataset.pid)"> <b>' + plEsc(it.name) + '</b> <span style="opacity:.55">(' + it.chars + ' chars)</span></label>'
-      + '<span style="margin-left:auto;display:inline-flex;gap:6px"><button class="btn" data-pid="' + it.id + '" onclick="plEd(this)">edit</button>'
-      + '<button class="btn" data-pid="' + it.id + '" onclick="plDelBtn(this)">delete</button></span></div>';
+    /* AUDIT/F4: it.id is escaped like it.name - imported prompt ids are foreign text. */
+    h += '<div style="' + RS + '"><label><input type="radio" name="plRad" data-pid="' + plEsc(it.id) + '"' + (plData.active === it.id ? ' checked' : '') + ' onchange="plAct(this.dataset.pid)"> <b>' + plEsc(it.name) + '</b> <span style="opacity:.55">(' + plEsc(it.chars) + ' chars)</span></label>'
+      + '<span style="margin-left:auto;display:inline-flex;gap:6px"><button class="btn" data-pid="' + plEsc(it.id) + '" onclick="plEd(this)">edit</button>'
+      + '<button class="btn" data-pid="' + plEsc(it.id) + '" onclick="plDelBtn(this)">delete</button></span></div>';
   }
   el.innerHTML = h;
 }
@@ -20850,7 +21643,7 @@ function mcpProbe() {
   var st = document.getElementById('mcpStatus');
   if (!st) return;
   st.textContent = 'Probing saved servers - each one is started fresh, this can take a moment...';
-  fetch('/api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+  fetch('api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })  /* AUDIT/G3: was the page's only absolute API path - broke behind a /<slug>/ door */
     .then(function(r) { return r.json(); })
     .then(function(d) {
       var out = [];
@@ -22368,7 +23161,7 @@ loadSettings(); loadMemory(); loadSkills(); loadSession(); loadApprovals(); load
 </html>
 """
 
-MANIFEST_WEB = """{"id": "/mara/", "name": "C.A.I.R.N.", "short_name": "C.A.I.R.N.", "description": "Your agent's home - chat, memory, and the whole house's tools.", "start_url": "/mara/", "scope": "/mara/", "display": "standalone", "orientation": "any", "background_color": "#05070d", "theme_color": "#05070d", "icons": [{"src": "/mara/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, {"src": "/mara/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"}]}"""
+MANIFEST_WEB = """{"id": "/mara/", "name": "NOIR", "short_name": "NOIR", "description": "Your agent's home - chat, memory, and the whole house's tools.", "start_url": "/mara/", "scope": "/mara/", "display": "standalone", "orientation": "any", "background_color": "#05070d", "theme_color": "#05070d", "icons": [{"src": "/mara/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, {"src": "/mara/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"}]}"""
 
 SERVICE_WORKER = """/* Mara PWA service worker — app-shell cache, API never cached.
    Mara | Auth: K80 | 2026-09-15 (P3.1) */
@@ -22395,8 +23188,13 @@ self.addEventListener('fetch', (e) => {
   if (p.indexOf('/api/') !== -1 || p.indexOf('/v1/') !== -1 || p.indexOf('/health') !== -1) return;
   e.respondWith(
     fetch(e.request).then((resp) => {
-      const copy = resp.clone();
-      caches.open(CACHE).then((c) => c.put(e.request, copy));
+      /* AUDIT/F14: cache GOOD same-origin answers only. The old put() also
+         stored 404/500 pages and login redirects, then served them back as
+         the "offline" copy of that URL. */
+      if (resp && resp.ok && resp.type === 'basic') {
+        const copy = resp.clone();
+        caches.open(CACHE).then((c) => c.put(e.request, copy)).catch(() => {});
+      }
       return resp;
     }).catch(() =>
       caches.match(e.request).then((r) => r || caches.match('./'))
@@ -22412,7 +23210,7 @@ self.addEventListener('fetch', (e) => {
 # queued thread. Env NOIR_MAX_WORKERS (default 64) is the whole knob; the
 # reverse-proxy guidance in /help/tls still applies (limits there help too).
 import threading as _h16_th
-MAX_WORKERS = max(4, int(os.environ.get("NOIR_MAX_WORKERS", "64") or 64))
+MAX_WORKERS = max(4, _env_int("NOIR_MAX_WORKERS", 64, 1, 100000))  # AUDIT/B13
 _TLS_HANDSHAKE_TIMEOUT = 15.0  # T-A3: bound on one server-side TLS handshake
 HEADER_TIMEOUT_S = 15.0  # R9/B9/V12: request line + headers must arrive inside
                          # this. The long P1-B/H16 guard starts only once a
@@ -22683,7 +23481,20 @@ class MaraHandler(BaseHTTPRequestHandler):
         # UI still ships inline <script> blocks (script-src would fall back
         # to default-src and break them) - tighten to nonces later.
         self.send_header("X-Frame-Options", "DENY")
+        # AUDIT/F9: the policy now has a default-src. The T-B12 note above was
+        # right that a bare default-src would break the inline <script> blocks
+        # - so script-src/style-src say 'unsafe-inline' explicitly (nonces are
+        # still the next step) and everything ELSE is fenced to this origin:
+        # an injected script can no longer pull code from another host,
+        # beacon data out with fetch/XHR/WebSocket, or post a form off-site.
+        # Verified against every page the daemon serves: the UI loads nothing
+        # cross-origin (no fonts, no CDN, markdown never renders remote
+        # images); data:/blob: cover attachment previews, video-frame
+        # extraction and downloads.
         self.send_header("Content-Security-Policy",
+                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                         "media-src 'self' data: blob:; connect-src 'self'; form-action 'self'; "
                          "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
         self.send_header("Referrer-Policy", "same-origin")
         # T-B12: /api responses carry live state - never cached. _route is
@@ -22880,6 +23691,20 @@ class MaraHandler(BaseHTTPRequestHandler):
             _logs_route_catalog(self)
         elif path == "/api/logs/download":
             _logs_route_download(self)
+        elif path.split("?")[0] == "/api/ledger-status":
+            # T8 honest status surface (2026-12-22): staged disclosure like
+            # /health — anonymous gets wordless counts only (no actor names
+            # or paths); signed-in users get the full shape. Wordless by
+            # design: counts + methodology, never conversation content.
+            try:
+                import sys as _s
+                _ld = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
+                if _ld not in _s.path:
+                    _s.path.insert(0, _ld)
+                import ledger as _lg
+                self._json(200, _lg.full_status(full=bool(self._auth_user())))
+            except Exception as _e:
+                self._json(200, {"error": "ledger status unavailable: %r" % (_e,)})
         elif path == "/api/shares":  # C02: my shares, self-only
             _shares_api_get(self)
         elif path == "/api/share-approvals":  # C02: my shares\' inbox, self-only
@@ -23222,8 +24047,11 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "v1_token_set": bool(_v1tok or ""),  # P1-A/H1 presence (owner's lock)
                 # presence + strength ONLY, never the value: pre-0.6w tokens were
                 # stored with no length floor, so say whether to rotate one
-                "v1_token_len": len(_v1tok),
-                "v1_token_weak": bool(_v1tok) and len(_v1tok) < 32,
+                # AUDIT/F6: length + strength are the OWNER's business only.
+                # Every signed-in resident used to read the exact length of
+                # the owner-level /v1 token here (presence stays visible).
+                "v1_token_len": len(_v1tok) if u["username"] == DAEMON_OWNER else 0,
+                "v1_token_weak": (bool(_v1tok) and len(_v1tok) < 32) if u["username"] == DAEMON_OWNER else False,
                 "model_custom": get_setting("model_custom", "", u["username"]) or "",
                 "saved_models": _saved_models(u["username"]),  # B-21: ids only, never keys
                 "custom_instructions": get_setting("custom_instructions", "", u["username"]) or "",
@@ -23693,6 +24521,29 @@ class MaraHandler(BaseHTTPRequestHandler):
         self.send_header("Location", "/login")
         self.end_headers()
 
+    def _door_guest_ok(self, u, want_slug):
+        """AUDIT/B17: B18 opened the share PAGES and the guest login through
+        the door fence, but a guest who then logged in was still bounced to
+        the owner's login on every API call the guest chat makes (/api/chat,
+        /api/conversations/..., /api/me): a guest session's slug is its share
+        principal, never the door's slug. Measured: login 200, then 302 on all
+        of them - shares could not chat on any slug-tagged door (the Caddy
+        shape in INSTALL, and every instance.conf host).
+        A guest passes ONLY the door of the account that owns its share.
+        _auth_user() has already limited guests to the S06 allowlist (it
+        returns None for a guest anywhere else), and every route behind this
+        keeps its own share gate and user_id scoping. Fails closed."""
+        try:
+            if not u or (u["role"] or "") != "guest":
+                return False
+            _sh = share_get_by_principal(u["username"])
+            if _sh is None:
+                return False
+            _ow = registry_get_user(_sh["owner"])
+            return bool(_ow is not None and want_slug and (_ow["slug"] or "") == want_slug)
+        except Exception:
+            return False
+
     def _door_bounce(self):
         # P3.3 S3: door identity (K80 2026-09-16, refined 08:26). Caddy tags
         # each door with X-Cairn-Slug (0.7b retired the X-Mara-Slug arm; prod Caddy
@@ -23740,7 +24591,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return True
             u = self._auth_user()
-            if not (u and u["slug"] == _trusted):
+            if not (u and (u["slug"] == _trusted or self._door_guest_ok(u, _trusted))):  # AUDIT/B17
                 self.send_response(302)
                 self.send_header("Location", "/" + _trusted + "/login")
                 self.end_headers()
@@ -23754,7 +24605,7 @@ class MaraHandler(BaseHTTPRequestHandler):
         if not door:
             return False
         u = self._auth_user()
-        if not (u and u["slug"] == door):
+        if not (u and (u["slug"] == door or self._door_guest_ok(u, door))):  # AUDIT/B17
             self.send_response(302)
             # B18: same header-derived redirect, same guard.
             _ds = _p1h_pub_slug(door)
@@ -24167,6 +25018,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             seals = []
             _tv23_purge = False
             _tv23_gate = False
+            _tv23_embed_wipe = False   # AUDIT/F17
             def _tv23_pend(_key, _def):
                 # Read a setting through the pending overlay: a value
                 # staged earlier in THIS request wins over the stored one
@@ -24195,9 +25047,28 @@ class MaraHandler(BaseHTTPRequestHandler):
                          "miku", "cyberpunk", "dendra", "paper", "moon")
             if "theme" in body:
                 muts.append(("theme", body["theme"] if body["theme"] in THEME_IDS else "neon", u["username"]))
-            for k in ["model"]:
-                if k in body:
-                    muts.append((k, body[k], u["username"]))
+            if "model" in body:
+                # AUDIT/F7: the default-model id was the one free-text field
+                # stored with NO validation at all - any JSON type, any length
+                # up to the 24 MB body cap, control characters included (it is
+                # echoed into the "model request: model=%s" log line on every
+                # turn = log forgery). Same shape rule the per-chat override
+                # (F21) already enforces; blank still means "provider default".
+                _mdl7 = body["model"]
+                if _mdl7 is None:
+                    _mdl7 = ""
+                if not isinstance(_mdl7, str):
+                    self._json(400, {"error": "model must be a string"}); return
+                _mdl7 = _mdl7.strip()
+                if len(_mdl7) > 256 or any(ord(ch) < 32 or ord(ch) == 127 for ch in _mdl7):
+                    self._json(400, {"error": "model id too long (256 char cap) or contains control characters"}); return
+                muts.append(("model", _mdl7, u["username"]))
+            # AUDIT/F7: write-only keys and endpoint/config strings get honest
+            # ceilings too (they were bounded only by the request body cap).
+            for _k7, _cap7 in (("model_key", 8192), ("media_key", 8192), ("search_key", 8192),
+                               ("model_custom", 2048), ("search_custom", 32768)):
+                if _k7 in body and body[_k7] is not None and len(str(body[_k7])) > _cap7:
+                    self._json(400, {"error": "%s too long (%d character cap)" % (_k7, _cap7)}); return
             # F16: per-user auto-title toggle, normalized to on/off (only a
             # literal "off" means off - a garbage value cannot disable titles
             # by accident and cannot smuggle anything else into settings).
@@ -24518,10 +25389,11 @@ class MaraHandler(BaseHTTPRequestHandler):
                 if any(ord(ch) < 32 or ord(ch) == 127 for ch in _em11):
                     _em11 = ""
                 if _em11 != (get_setting("embed_model", "", u["username"]) or ""):
-                    with sqlite3.connect(DB_PATH) as db:
-                        db.execute("DELETE FROM msg_vec WHERE username=?", (u["username"],))
-                        db.commit()
-                    log.info("U11: %s embed_model changed - vector cache cleared", u["username"])
+                    # AUDIT/F17: the cache wipe is a side effect of the WRITE,
+                    # so it rides the apply block (T-V23 contract). It used to
+                    # run right here, mid-validation - a later 400 left the
+                    # vectors gone for a setting that never changed.
+                    _tv23_embed_wipe = True
                 muts.append(("embed_model", _em11, u["username"]))
             if "conv_search" in body:
                 muts.append(("conv_search",
@@ -24614,7 +25486,14 @@ class MaraHandler(BaseHTTPRequestHandler):
             # failure AFTER seals landed is a disk-level event; it is
             # reported (500) and the settings table rolled back whole.
             for _ckind, _cval in seals:
-                _msg, _err = _cst_seal(u["username"], _ckind, _cval)
+                try:
+                    _msg, _err = _cst_seal(u["username"], _ckind, _cval)
+                except RuntimeError as _se:
+                    # AUDIT/F5: sealed vault = the same honest 503 the vault
+                    # card gives, not a 500 "internal error". Nothing staged
+                    # in `muts` has been written yet.
+                    self._json(503, {"error": str(_se)})
+                    return
                 if _err:
                     self._json(400, {"error": _err})
                     return
@@ -24629,6 +25508,14 @@ class MaraHandler(BaseHTTPRequestHandler):
                 except Exception:
                     self._json(500, {"error": "settings write failed"})
                     return
+            if _tv23_embed_wipe:
+                try:
+                    with sqlite3.connect(DB_PATH) as db:
+                        db.execute("DELETE FROM msg_vec WHERE username=?", (u["username"],))
+                        db.commit()
+                    log.info("U11: %s embed_model changed - vector cache cleared", u["username"])
+                except sqlite3.Error:
+                    log.warning("U11: vector cache clear failed for %s (stale rows are filtered by model id)", u["username"])
             if _tv23_purge:
                 _logs_purge(u["username"])
             if _tv23_gate:
@@ -24968,20 +25855,35 @@ class MaraHandler(BaseHTTPRequestHandler):
                     self._json(404, {"error": "not found"})
                     return
                 title = (str(crow[0] or "New Chat") + " (fork)")[:120]
+                # AUDIT/F2: a fork DUPLICATES every attachment (rows here,
+                # bytes in the copytree below) and never touched the V15
+                # ledger - fork a 250 MB chat ten times and the "256 MB per
+                # account" quota had 2.5 GB behind it (any signed-in account,
+                # until the next boot recompute noticed). The copy is charged
+                # like the upload it is, inside this same transaction.
+                _fk_atts = db.execute(
+                    "SELECT id, name, stored_name, mime, size, source, kind, ts, folder FROM attachments WHERE conv_id=?",
+                    (cid_in,)).fetchall()
+                _fk_bytes = sum(int(_r[4] or 0) for _r in _fk_atts)
+                if _fk_bytes:
+                    try:
+                        _quota_reserve(db, u["username"], _fk_bytes)
+                    except QuotaExceeded as _fk_qe:
+                        db.rollback()
+                        self._json(507, {"error": "fork refused - it copies this chat's files and that copy would not fit: " + str(_fk_qe)})
+                        return
                 db.execute(
                     "INSERT INTO conversations (id, title, created_at, updated_at, user_id, model_override, guest_id, sys_extra) VALUES (?,?,?,?,?,?,?,?)",
                     (new_cid, title, now, now, u["username"], None, None, crow[1] or ""))
                 id_map = {}
-                for ar in db.execute(
-                        "SELECT id, name, stored_name, mime, size, source, kind, ts, folder FROM attachments WHERE conv_id=?",
-                        (cid_in,)).fetchall():
+                for ar in _fk_atts:
                     aid = str(uuid.uuid4())
                     id_map[str(ar[0])] = aid
                     db.execute(
                         "INSERT INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts, user_id, folder) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (aid, new_cid, ar[1], ar[2], ar[3], ar[4], ar[5], ar[6], ar[7], u["username"], ar[8]))
                 for mr in db.execute(
-                        "SELECT role, content, tool_calls, ts, attachments, reasoning, stopped FROM messages WHERE conv_id=? ORDER BY ts, rowid",  # U37a2
+                        "SELECT role, content, tool_calls, ts, attachments, reasoning, stopped, blocks FROM messages WHERE conv_id=? ORDER BY ts, rowid",  # U37a2; AUDIT/F2: + blocks (U42 chronology used to be dropped by a fork)
                         (cid_in,)).fetchall():
                     att_col = mr[4]
                     if att_col and id_map:
@@ -24995,8 +25897,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                         except Exception:
                             pass  # unreadable manifest rides along untouched
                     db.execute(
-                        "INSERT INTO messages (id, conv_id, role, content, tool_calls, ts, attachments, reasoning, stopped, compacted_at) VALUES (?,?,?,?,?,?,?,?,?,NULL)",
-                        (str(uuid.uuid4()), new_cid, mr[0], mr[1], mr[2], mr[3], att_col, mr[5], mr[6]))
+                        "INSERT INTO messages (id, conv_id, role, content, tool_calls, ts, attachments, reasoning, stopped, compacted_at, blocks) VALUES (?,?,?,?,?,?,?,?,?,NULL,?)",
+                        (str(uuid.uuid4()), new_cid, mr[0], mr[1], mr[2], mr[3], att_col, mr[5], mr[6], mr[7]))
                 db.commit()
             try:
                 src_dir = UPLOADS_DIR / cid_in
@@ -25144,7 +26046,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # T-V23 (C9 tail): these four values all flow into regexes and
             # crypto; a number used to raise AttributeError (crash, no
             # answer) instead of 400 like every other shape violation.
-            for _sf in ("username", "password", "display_name", "agent_name"):
+            for _sf in ("username", "password", "display_name", "agent_name", "invite"):  # AUDIT/F13: invite joined the gate (a numeric invite was a 500)
                 if _sf in body and not isinstance(body[_sf], str):
                     self._json(400, {"error": _sf + " must be a string"})
                     return
@@ -25902,6 +26804,13 @@ class MaraHandler(BaseHTTPRequestHandler):
             for _up, _sz in _rel:
                 _quota_release(db, _up, _sz)
             db.execute("DELETE FROM compactions WHERE conv_id=?", (cid,))
+            try:
+                # AUDIT/F18: embedding rows for a deleted chat were never
+                # removed (unreachable through recall's JOIN, but they kept
+                # growing the cache table forever).
+                db.execute("DELETE FROM msg_vec WHERE conv_id=?", (cid,))
+            except sqlite3.Error:
+                pass
             db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
             db.execute("DELETE FROM conversations WHERE id=?", (cid,))
             db.commit()
@@ -26063,6 +26972,20 @@ class MaraHandler(BaseHTTPRequestHandler):
             with sqlite3.connect(DB_PATH) as db:
                 db.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                            (conv_id, message[:50], now, now, uname))
+                # AUDIT/B16: the INSERT above has been a no-op since P1-I/S03 -
+                # _p1i_claim_conv already created the row, titled "(upload)",
+                # before we get here. So the "snippet title the conversation
+                # was BORN with" (F16's documented floor and fallback) never
+                # existed: with auto-title off, on a provider that cannot
+                # title, or when the first reply is stopped or fails, the chat
+                # stayed "(upload)" forever (same for "(model override)").
+                # Give the first message its snippet back - only while the
+                # row still carries a placeholder and holds no messages yet.
+                _b16_snip = " ".join(message.split())[:50]
+                if _b16_snip:
+                    db.execute("UPDATE conversations SET title=? WHERE id=? AND title IN ('(upload)', '(model override)')"
+                               " AND NOT EXISTS (SELECT 1 FROM messages WHERE conv_id=?)",
+                               (_b16_snip, conv_id, conv_id))
                 # Store user message (P3.2: raw typed text; attachment metadata in
                 # the attachments column — the files on disk are the source of truth)
                 content_stored = message if message else "(attachment)"
@@ -26120,12 +27043,21 @@ class MaraHandler(BaseHTTPRequestHandler):
             # verbatim Agora prompt; falls back to safe trim if the model call fails)
             _f4_t0 = time.time()
             _f4_failed = False
+            # AUDIT/B7: the kill switch is registered BEFORE the context
+            # build. A compaction fold can run for minutes inside
+            # build_api_messages; /api/stop found no event during it and
+            # answered {"stopped": false} - the press was simply lost. Now it
+            # latches, and agent_loop honors it at its first check.
+            cancel = Event()
+            _CANCEL_EVENTS[conv_id] = cancel
+            rec["cancel"] = cancel
             try:
                 messages = build_api_messages(conv_id, history, model_cfg,
                                               status=lambda m: send_event("status", {"phase": m}),
                                               username=uname, tool_names=eff_tools,
                                               tools_allowed=allow_tools, gid=_g03)
             except Exception as e:
+                _CANCEL_EVENTS.pop(conv_id, None)
                 log.exception("Chat context build failed")
                 log_event(uname, "chat.build.error", error_class=type(e).__name__)
                 send_event("error", {"message": ("Something went wrong preparing this reply - try again."
@@ -26135,9 +27067,6 @@ class MaraHandler(BaseHTTPRequestHandler):
 
             # Run agent loop (P3.6c kill switch: /api/stop sets this event)
             turn_files = []  # F15: files the agent delivers into chat this turn
-            cancel = Event()
-            _CANCEL_EVENTS[conv_id] = cancel
-            rec["cancel"] = cancel
             try:
                 # iter6: Thinking OFF = no reasoning reaches the stream,
                 # the recorder, or the DB for THIS turn. The model may
@@ -26896,6 +27825,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(413, {"error": "raw archive must be between 4 B and %d MB" % (cap // 1048576)})
             return None
         _fd, _p = _p28_tf.mkstemp(prefix="import-raw-", dir=str(Path(DB_PATH).parent))
+        # AUDIT/F3: same wall-clock budget _read_body gives every other body
+        # (R10-02: 30 s + a 64 KiB/s floor). The per-recv idle timeout alone
+        # let one byte every few minutes hold this worker and its temp file.
+        _deadline_arm(self.connection, 30.0 + length / 65536.0)
         try:
             _left = length
             with os.fdopen(_fd, "wb") as _f:
@@ -26905,18 +27838,33 @@ class MaraHandler(BaseHTTPRequestHandler):
                         break
                     _f.write(_buf)
                     _left -= len(_buf)
+            _deadline_disarm(self.connection)
             if _left != 0:
                 os.unlink(_p)
-                self._json(400, {"error": "upload truncated mid-body"})
+                # AUDIT/F3: a short body almost always means the client hung
+                # up, and answering a dead socket raised BrokenPipe INTO the
+                # except below - which logged a traceback, tried to answer
+                # again, and raised a second one out of do_POST. A closed tab
+                # is not an incident: answer if anyone is listening, then go.
+                self.close_connection = True
+                try:
+                    self._json(400, {"error": "upload truncated mid-body"})
+                except OSError:
+                    pass
                 return None
             return _p
         except Exception:
+            _deadline_disarm(self.connection)
             log.exception("Raw import upload failed")
             try:
                 os.unlink(_p)
             except OSError:
                 pass
-            self._json(500, {"error": "upload failed"})
+            self.close_connection = True
+            try:
+                self._json(500, {"error": "upload failed"})
+            except OSError:
+                pass
             return None
     def _handle_import(self):
         """S4f7: POST /api/import {name, data(b64), restore} - detect and import a
@@ -26936,8 +27884,16 @@ class MaraHandler(BaseHTTPRequestHandler):
         body = None
         raw = None
         raw_path = None
-        if self.headers.get("X-Noir-Raw") == "1":
-            raw_path = self._read_raw_import(IMPORT_RAW_MAX)
+        # AUDIT/F3: the raw door's ceilings (4 GB on the wire, 1 GB per member,
+        # 3 GB declared) were sized for the OWNER's own 634 MB archive, but the
+        # door stood open at those sizes to every signed-in account - and the
+        # importer reads conversations.json whole. One resident could park
+        # gigabytes of temp file in the state dir or walk the daemon into the
+        # OOM killer. Staff keep the big door; everyone else streams through it
+        # at the same 64 MB / 400 MB limits the JSON door always had.
+        _raw_big = (u["username"] == DAEMON_OWNER or (u["role"] or "") in ("owner", "admin"))
+        if _hdr_any(self.headers, "X-Noir-Raw", "X-Cairn-Raw") == "1":
+            raw_path = self._read_raw_import(IMPORT_RAW_MAX if _raw_big else IMPORT_MAX_BYTES)
             if raw_path is None:
                 return   # helper already answered (413/400/500)
         else:
@@ -26964,18 +27920,18 @@ class MaraHandler(BaseHTTPRequestHandler):
             if len(raw) > IMPORT_MAX_BYTES:
                 self._json(413, {"error": "archive too large (64 MB decoded cap)"})
                 return
-        restore = bool((body or {}).get("restore")) or self.headers.get("X-Noir-Restore") == "1"
+        restore = bool((body or {}).get("restore")) or _hdr_any(self.headers, "X-Noir-Restore", "X-Cairn-Restore") == "1"
         if restore and u["username"] != DAEMON_OWNER:
             self._json(403, {"error": "restore (memory + system prompt + settings) is for this instance's principal only"})
             return
         # P1-D/B2 (round-3 audit): identity (memory + system prompt) split
         # from settings restore - its own flag, its own principal gate.
         # U21 (patch36): secrets import is its OWN door — opt-in, principal-only.
-        import_secrets = bool((body or {}).get("import_secrets")) or self.headers.get("X-Noir-Import-Secrets") == "1"
+        import_secrets = bool((body or {}).get("import_secrets")) or _hdr_any(self.headers, "X-Noir-Import-Secrets", "X-Cairn-Import-Secrets") == "1"
         if import_secrets and u["username"] != DAEMON_OWNER:
             self._json(403, {"error": "secrets import is for this instance's principal only"})
             return
-        restore_identity = bool((body or {}).get("restore_identity")) or self.headers.get("X-Noir-Restore-Identity") == "1"
+        restore_identity = bool((body or {}).get("restore_identity")) or _hdr_any(self.headers, "X-Noir-Restore-Identity", "X-Cairn-Restore-Identity") == "1"
         if restore_identity and u["username"] != DAEMON_OWNER:
             self._json(403, {"error": "identity restore (memory + system prompt) is for this instance's principal only"})
             return
@@ -26996,7 +27952,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": "archive has too many members"})
                     return
                 _zc_m, _zc_t = ((IMPORT_RAW_MEMBER_MAX, IMPORT_RAW_TOTAL_MAX)
-                                if raw_path is not None
+                                if (raw_path is not None and _raw_big)  # AUDIT/F3
                                 else (64 * 1024 * 1024, 400 * 1024 * 1024))
                 if (sum(i.file_size for i in _zi) > _zc_t
                         or any(i.file_size > _zc_m for i in _zi)):
@@ -27224,9 +28180,15 @@ class MaraHandler(BaseHTTPRequestHandler):
                                        "code": "api_key_not_configured"}})
             return
 
-        # Prepend system prompt if not present
+        # Prepend a system prompt if the caller sent none.
+        # AUDIT/G9 (Mara behaviour change, K80 ruling 2026-11-11): MINIMAL by
+        # default - V1_MINIMAL_PROMPT. The owner's full prompt (persona, memory
+        # files, selected skills) reaches this door only when the operator opted
+        # in at root scope with NOIR_V1_IDENTITY=full, because that choice means
+        # "a bearer token may read my identity files". An app supplying its own
+        # system message replaces this either way, unchanged.
         if not any(m.get("role") == "system" for m in messages):
-            messages.insert(0, {"role": "system", "content": SYSTEM_PROMPT})
+            messages.insert(0, {"role": "system", "content": _v1_system_prompt()})
 
         # P3.3 S2: /v1 has no user context - fall back to the daemon owner's row.
         model = get_setting("model", DEFAULT_MODEL, DAEMON_OWNER)
@@ -27349,7 +28311,12 @@ _F20_PIN_B64 = "YhKNUUe5poamlv0DL7s33+pQVJfzKosG0KcRb/Ljdx8="  # NOIR master key
 _F20_SCHEMA = 1
 _F20_MANIFEST_MAX = 262144          # 256 KB manifest cap (canon)
 _F20_TOTAL_MAX = 64 * 1024 * 1024   # 64 MB total payload cap (canon)
-_F20_ALLOW = ("marahome.py", "cairn.py")       # v1 install allowlist - exact paths only
+_F20_ALLOW = ("marahome.py", "cairn.py", "noir.py")  # v1 install allowlist - exact paths only
+                              # AUDIT/F19: "noir.py" added - this build's own file name was
+                              # not on its own allowlist, so the first manifest to ship the
+                              # renamed payload would be refused. The label never picks the
+                              # destination (files[0] always lands on _F20_SRC), and pre-0.8
+                              # boxes still need "cairn.py" in the manifest that carries them over.
 _F20_DEFAULT_MANIFEST = "https://raw.githubusercontent.com/K80-DEV/cairn/main/updates/manifest.json"  # F25: community update channel (owner may override in Settings)
                               # manifest; the private build ships empty ON PURPOSE
                               # (zero unasked outbound, per honesty page)
@@ -27763,6 +28730,26 @@ def _f20_stage(force=False):
     return None, summ
 
 
+def _f20_file_owner(path):
+    """AUDIT/B5: 'user:group' of a file as names (numeric ids when the name
+    service has no entry), for the rollback instructions. Never raises."""
+    try:
+        st = _f20_os.stat(path)
+        import pwd as _f20_pwd
+        import grp as _f20_grp
+        try:
+            un = _f20_pwd.getpwuid(st.st_uid).pw_name
+        except KeyError:
+            un = str(st.st_uid)
+        try:
+            gn = _f20_grp.getgrgid(st.st_gid).gr_name
+        except KeyError:
+            gn = str(st.st_gid)
+        return un + ":" + gn
+    except Exception:
+        return "<service-user>:<service-group>"
+
+
 def _f20_snapshot(stamp):
     """Pre-update backup: code + sqlite backup-API DB snapshots + settings
     dump + SHA manifest. Databases are never auto-RESTORED from this - it is
@@ -27826,10 +28813,17 @@ def _f20_snapshot(stamp):
         if f.is_file():
             lines.append(_f20_hashlib.sha256(f.read_bytes()).hexdigest() + "  " + f.name)
     (d / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # AUDIT/B5: this file is what a human reads when an update went wrong.
+    # It used to end in the literal text  systemctl restart ' + SERVICE_UNIT + '
+    # (a rename sweep left the concatenation INSIDE the string) and told every
+    # box to "chown mara:mara". Now: the real unit name, and the owner the
+    # live file actually has right now (the snapshot runs before the swap).
     (d / "ROLLBACK.txt").write_text(
         "Manual rollback (code only - databases were not touched by the swap):\n"
         "  cp '" + str(d / "marahome.py") + "' '" + _F20_SRC + "' && "
-        "chown mara:mara '" + _F20_SRC + "' && systemctl restart ' + SERVICE_UNIT + '\n"
+        "chown " + _f20_file_owner(_F20_SRC) + " '" + _F20_SRC + "' && systemctl restart " + SERVICE_UNIT + "\n"
+        "(the snapshot copy keeps the historical name marahome.py; it IS your pre-update "
+        + SELF_NAME + ")\n"
         "\n"
         "V08 (round-8/9): secret settings are REDACTED from settings.json in this\n"
         "snapshot (keys kept, values replaced). Key recovery: the DB copies beside\n"
@@ -27870,7 +28864,14 @@ def _f20_smoke(staged_file):
                # stage INTO this era; a pre-0.7b harness cannot (smoke fails closed,
                # live untouched) - such boxes upgrade manually per INSTALL.md.
                NOIR_HOME=_f20_os.path.join(root, "home"), NOIR_REGISTRY=_f20_os.path.join(root, "reg.db"),
-               NOIR_PORT=str(port), NOIR_HOST="127.0.0.1", VAULT_KEY_PATH=keyf)
+               NOIR_PORT=str(port), NOIR_HOST="127.0.0.1", VAULT_KEY_PATH=keyf,
+               # AUDIT/F19: scratch isolation must hold for BOTH spellings. A
+               # unit that still exports CAIRN_HOME=<live dir> leaves that
+               # name in this env; a staged pre-0.8 build (CLI --force
+               # reinstall) reads ONLY CAIRN_* and would smoke-boot against
+               # the LIVE home. Same values under the legacy names closes it.
+               CAIRN_HOME=_f20_os.path.join(root, "home"), CAIRN_REGISTRY=_f20_os.path.join(root, "reg.db"),
+               CAIRN_PORT=str(port), CAIRN_HOST="127.0.0.1")
     logf = open(_f20_os.path.join(root, "smoke.log"), "wb")
     proc = None
     try:
@@ -28214,6 +29215,25 @@ def _f20_md_lite(text):
     return "\n".join(out)
 
 
+def _f20_shell(title, body):
+    """AUDIT/G3: the two updater pages were bare HTML fragments - no doctype
+    (quirks mode), no charset, no viewport, browser-default black-on-white in
+    the middle of a dark app, and absolute "/api/..." paths that miss the
+    daemon behind a /<slug>/ door. One small shell on the Help Center
+    stylesheet (theme-aware, already loaded by then); callers pass paths
+    built from the request's own base."""
+    return ('<!DOCTYPE html>\n<html lang="en" data-theme="neon"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>NOIR // ' + _f20_htmlmod.escape(str(title)) + '</title>'
+            '<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>'
+            + HELP_CSS +
+            '<style>button{background:var(--accent);color:var(--bg);border:0;border-radius:8px;padding:0 20px;'
+            'min-height:40px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit}'
+            '.hint{color:var(--dim);font-size:12.5px}h3{font-size:15px;margin:16px 0 6px;color:var(--accent)}'
+            'pre{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px;font-size:12.5px}</style>'
+            '</head><body><div class="wrap">' + body + '</div></body></html>')
+
+
 def _f20_welcome_gate(h):
     pend = _f20_jread(_F20_PENDING)
     if not isinstance(pend, dict) or pend.get("welcomed") is True:
@@ -28232,37 +29252,39 @@ def _f20_route_welcome(h):
     if not u:
         return
     pend = _f20_jread(_F20_PENDING)
+    _ub = h._ui_base   # AUDIT/G3: this request's own base ("/" or "/<slug>/") - never a bare "/"
     if not isinstance(pend, dict):
-        h._html(200, "<meta http-equiv='refresh' content='0;url=/'>"
-                     "<p>Nothing to welcome you to. <a href='/'>Back</a></p>")
+        h._html(200, _f20_shell("Updates", "<meta http-equiv='refresh' content='0;url=" + _ub + "'>"
+                                "<p>Nothing to welcome you to. <a href='" + _ub + "'>Back</a></p>"))
         return
-    page = ("<h1>C.A.I.R.N. updated</h1><p>" + _f20_htmlmod.escape(str(pend.get("from", "?"))) +
+    page = ("<h1>NOIR updated</h1><p>" + _f20_htmlmod.escape(str(pend.get("from", "?"))) +
             " &rarr; <b>" + _f20_htmlmod.escape(str(pend.get("to", "?"))) + "</b>"
-            " &middot; snapshot: " + _f20_htmlmod.escape(str(pend.get("backup", ""))) + "</p>" +
+            " &middot; snapshot: <code>" + _f20_htmlmod.escape(str(pend.get("backup", ""))) + "</code></p>" +
             _f20_md_lite(pend.get("notes", "")) +
             "<p class='hint'>Databases were not touched or restored by this swap.</p>"
-            "<button id='okb'>Continue</button><script>document.getElementById('okb').onclick=function(){"
-            "fetch('/api/update/welcome-dismiss',{method:'POST',headers:{'Content-Type':'application/json'},"
-            "body:'{}'}).then(function(){location.href='/';}).catch(function(){location.href='/';});};</script>")
-    h._html(200, page)
+            "<p><button id='okb'>Continue</button></p><script>document.getElementById('okb').onclick=function(){"
+            "fetch('" + _ub + "api/update/welcome-dismiss',{method:'POST',headers:{'Content-Type':'application/json'},"
+            "body:'{}'}).then(function(){location.href='" + _ub + "';}).catch(function(){location.href='" + _ub + "';});};</script>")
+    h._html(200, _f20_shell("Updated", page))
 
 
 def _f20_route_console(h):
     u = _f20_owner(h)
     if not u:
         return
+    _ub = h._ui_base   # AUDIT/G3
     page = ("<h1>Install console</h1><pre id='log' style='white-space:pre-wrap'>"
             "waiting&hellip;</pre><div id='st' class='hint'></div><script>"
             "async function tick(){var d=null,s='';"
-            "try{var r=await fetch('/api/update/status',{credentials:'same-origin'});"
+            "try{var r=await fetch('" + _ub + "api/update/status',{credentials:'same-origin'});"
             "s=String(r.status);if(r.ok){d=await r.json();}}catch(e){}"
             "var el=document.getElementById('log');"
-            "if(!d){document.getElementById('st').textContent='daemon restarting... polling /health';"
+            "if(!d){document.getElementById('st').textContent='daemon restarting... polling for it to come back';"
             "setTimeout(tick,1000);return;}"
             "el.textContent=(d.clog||[]).join('\\n');"
-            "if(d.pending){location.href='/update/welcome';return;}"
+            "if(d.pending){location.href='" + _ub + "update/welcome';return;}"
             "setTimeout(tick,1000);}tick();</script>")
-    h._html(200, page)
+    h._html(200, _f20_shell("Install console", page))
 
 
 def _f20_cli_check():
@@ -28293,9 +29315,11 @@ def _f20_cli_install(force=False):
         print("F20 install: " + err2)
         return 1
     print("F20 install: swap complete (snapshot " + info["snap"] + ")")
-    print("restart now:  sudo systemctl restart ' + SERVICE_UNIT + '")
+    # AUDIT/B5: same stranded-concatenation scar as ROLLBACK.txt - these two
+    # lines printed the literal text  ' + SERVICE_UNIT + '  to the operator.
+    print("restart now:  sudo systemctl restart " + SERVICE_UNIT)
     print("rollback if needed:  cp '" + info["snap"] + "/marahome.py' '" + _F20_SRC +
-          "' && sudo systemctl restart ' + SERVICE_UNIT + '")
+          "' && sudo systemctl restart " + SERVICE_UNIT)
     return 0
 
 
@@ -28529,7 +29553,7 @@ def _tls_ctx_from(cert, key):
     return ctx
 HELP_BODIES["shares"] = """
 <h2>What a share is</h2>
-<p>A <b>share</b> is a copy of your agent that you hand to someone else - a link plus a one-time password. The guest opens <code>http://192.0.2.10/share/<id></code> (example address), types the password, and chats with a clone of your agent. It rides <b>your</b> model keys; it has <b>none</b> of your conversations, memories, or files. The password is shown once at creation - rotate it any time, which signs the old guests out instantly.</p>
+<p>A <b>share</b> is a copy of your agent that you hand to someone else - a link plus a one-time password. The guest opens <code>http://192.0.2.10/share/&lt;id&gt;</code> (example address), types the password, and chats with a clone of your agent. It rides <b>your</b> model keys; it has <b>none</b> of your conversations, memories, or files. The password is shown once at creation - rotate it any time, which signs the old guests out instantly.</p>
 <h2>What the guest can and cannot do</h2>
 <ul>
 <li><b>Chat, only.</b> Every share starts as pure chat. Tools, files, settings, tiers, the API - all fenced off by an allowlist, not a denylist.</li>
@@ -28612,7 +29636,7 @@ sudo update-ca-certificates</code></pre>
 <h2>Why there is no built-in ACME</h2>
 <p>Deliberate, not lazy. An ACME client means the daemon holds domain-validation credentials and automates trusting certificates over a protocol with real sharp edges (rate limits, account keys, challenge ports, renewal races). That machinery wants key custody and root-adjacent privileges that a chat daemon has no business holding. The split above keeps it simple: <i>something you chose</i> owns the certificates, the daemon consumes them, and the settings card refuses a broken pair before it can take a restart.</p>
 <h2>The cookie rule this interacts with</h2>
-<p>Session cookies carry <b>Secure</b> when the request arrives over TLS - served directly or reported honestly by your proxy (<code>X-Forwarded-Proto: https</code>). On plain HTTP from a non-localhost address the cookie cannot be Secure without breaking every plain-LAN setup this project deliberately supports - so login DOES stick there, and your token plus everything you type ride the wire in the clear. Treat plain HTTP as an onboarding door, not a steady state: <a href="/help/remote">Remote access & Firewall</a> and <a href="/help/tls">TLS</a> exist to get you onto real transport, even on a VPN.</p>
+<p>Session cookies carry <b>Secure</b> when the request arrives over TLS - served directly or reported honestly by your proxy (<code>X-Forwarded-Proto: https</code>). On plain HTTP from a non-localhost address the cookie cannot be Secure without breaking every plain-LAN setup this project deliberately supports - so login DOES stick there, and your token plus everything you type ride the wire in the clear. Treat plain HTTP as an onboarding door, not a steady state: <a href="/help/remote">Remote access &amp; Firewall</a> and <a href="/help/tls">TLS</a> exist to get you onto real transport, even on a VPN.</p>
 """
 HELP_BODIES["remote"] = """<p>The honest starting point: this daemon listens on <b>127.0.0.1</b> only. That is the boot line's own words, not a config we forgot. Nobody on your LAN - let alone the internet - can reach it until <i>you</i> deliberately build a path. Every option below is you opening a door you chose, on purpose.</p>
 <h2>Option 1 (recommended): a VPN</h2>
@@ -28624,7 +29648,7 @@ HELP_BODIES["remote"] = """<p>The honest starting point: this daemon listens on 
 <div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
 <p><b>The catch nobody mentions:</b> a VPN address is not localhost to your browser. Plain <code>http://10.x.x.x</code> over the tunnel lets you log in and STAYS logged in - the Secure flag only exists where TLS exists - and that plain traffic, session token included, is readable to anything that controls a hop. A VPN is privacy, not transport security: run TLS over the tunnel too - Caddy <code>tls internal</code> bound to the tunnel address, or the daemon's own <a href="/help/tls">Local CA</a>, both covered on the TLS page.</p>
 <h2>Option 2: a reverse proxy on a gateway box</h2>
-<p>The standard home-server shape: Caddy (or nginx) with a real certificate on the machine that has the public name, daemon in <b>Proxy</b> mode on loopback, firewall exposing only 443. Walkthrough on the <a href="/help/tls">TLS & Certificates</a> page. The proxy must forward <code>X-Forwarded-Proto</code> honestly so the daemon knows its users really arrive over HTTPS.</p>
+<p>The standard home-server shape: Caddy (or nginx) with a real certificate on the machine that has the public name, daemon in <b>Proxy</b> mode on loopback, firewall exposing only 443. Walkthrough on the <a href="/help/tls">TLS &amp; Certificates</a> page. The proxy must forward <code>X-Forwarded-Proto</code> honestly so the daemon knows its users really arrive over HTTPS.</p>
 <h2>Option 3 (last resort): router port forwarding</h2>
 <p><b>Port forwarding is not recommended without a thorough understanding of network security.</b> Concretely, you take on:</p>
 <ul>
@@ -28670,6 +29694,21 @@ def _tls_validate_pair(cert, key):
     except Exception:
         pass  # expiry peek is a nicety; load_cert_chain above is the real gate
     return None
+_TLS_HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+def _tls_hostname():
+    """AUDIT/B10: ONE answer to "what is this box called" for the local CA.
+    The CA's name constraints validated the hostname and fell back to "cairn";
+    the host certificate used the raw gethostname() string. On a box whose
+    name is not a clean DNS label (an underscore is enough) the two disagreed,
+    so every Generate failed its own verify step with advice to delete the CA
+    - which could never help. Short label, strict shape, same fallback the
+    constraints always used (kept as "cairn" so existing CAs stay valid)."""
+    try:
+        import socket as _b10_sock
+        hn = (_b10_sock.gethostname() or "").split(".")[0]
+    except Exception:
+        hn = ""
+    return hn if (hn and _TLS_HOST_RE.match(hn)) else "cairn"
 def _r13_name_constraints(san_extra=""):
     """T-B13: permitted-name set for the local CA's nameConstraints
     extension (critical). This CA is installed as a trust root on user
@@ -28681,18 +29720,12 @@ def _r13_name_constraints(san_extra=""):
     unconstrained and are never silently rotated - _tls_status() reports
     ca_constrained=false for them and the TLS page explains the manual
     replacement. ca.key stays 0600 on disk; vault-wrapping it is future."""
-    import socket as _n13_sock
     import re as _n13_re
     import ipaddress as _n13_ip
     # same strict hostname shape as the 0.6t Y SAN guard: anything odd in
     # san_extra is DROPPED here rather than reaching the openssl ext value.
     _N13_RE = _n13_re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-    try:
-        hn = (_n13_sock.gethostname() or "cairn").split(".")[0] or "cairn"
-    except Exception:
-        hn = "cairn"
-    if not _N13_RE.match(hn):
-        hn = "cairn"
+    hn = _tls_hostname()   # AUDIT/B10: the SAME name _tls_generate puts in the host cert
     names = {"localhost", hn, hn + ".local"}
     extras = []
     for part in (san_extra or "").split(","):
@@ -28728,7 +29761,6 @@ def _tls_generate(san_extra=""):
     """Local CA (4096 RSA, 10y) + host cert (2048, ~2y) via openssl. Refuses to
     silently rotate an existing CA: reissue reuses it. Raises RuntimeError with
     an operator-readable message."""
-    import socket as _r4_sock
     if _r4_openssl(["version"]).returncode != 0:
         raise RuntimeError("openssl is not available on this box - install it, or use mode=external")
     TLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -28762,7 +29794,7 @@ def _tls_generate(san_extra=""):
     host_key, host_crt = host_key + ".new", host_crt + ".new"
     _run(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", host_key], "host keygen")
     os.chmod(host_key, 0o600)
-    hn = (_r4_sock.gethostname() or "cairn").split(".")[0]
+    hn = _tls_hostname()   # AUDIT/B10: validated; identical to the CA constraint name
     sans = ["DNS:localhost", "DNS:" + hn, "DNS:" + hn + ".local", "IP:127.0.0.1"]
     import ipaddress as _r4_ip
     import re as _r4_re
@@ -28948,8 +29980,24 @@ def main():
         log.info("Identity reloaded via SIGHUP")
     signal.signal(signal.SIGHUP, _sighup)
 
+    def _sigterm(_s, _f):
+        # AUDIT/B12: `systemctl stop` sends SIGTERM, which had no handler - the
+        # process was simply killed: no "Shutting down" line, no daemon.shutdown
+        # event, listener never closed. Route it through the same clean exit
+        # Ctrl-C already takes (handlers run on the main thread, which is the
+        # one parked in serve_forever below).
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, _sigterm)
+
     _f19_setup_token_init()  # R9-B4/N1: one-time claim token when HOST is not loopback
-    server = _BoundedHTTPServer((HOST, PORT), MaraHandler)
+    try:
+        server = _BoundedHTTPServer((HOST, PORT), MaraHandler)
+    except OSError as _b13_e:
+        # AUDIT/B13: "address already in use" (a second copy, or a stale one
+        # still holding the port) used to end in a bare socketserver traceback.
+        log.error("cannot listen on %s:%d - %s. Is another NOIR already running on this port? "
+                  "(NOIR_PORT / NOIR_HOST choose the address)", HOST, PORT, _b13_e)
+        raise SystemExit(1)
     # H08 (audit 2026-09-24, K80 "no half-backed fixes") supersedes the F29 R4
     # "never fatal" stance: recoverable-plain was only ever recoverable by
     # someone reaching the box the way they MEANT to - over TLS. A non-loopback
@@ -28976,6 +30024,10 @@ def main():
         log.info("Shutting down")
         log_event(DAEMON_OWNER, "daemon.shutdown", pid=os.getpid())
         server.shutdown()
+        try:
+            server.server_close()   # AUDIT/B12: release the listening socket
+        except Exception:
+            pass
 
 if __name__ == "__main__":
     main()
