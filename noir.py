@@ -813,6 +813,7 @@ def migrate_memory_namespaces():
     except Exception:
         log.exception("R7a: memory namespace migration failed")
 import struct
+import tempfile
 import zlib
 
 # U11 (0.7a): fresh-install static seed (found by the R3 clean-VM rehearsal,
@@ -1164,6 +1165,16 @@ def init_db():
             updated_at REAL,
             user_id TEXT
         );
+        CREATE TABLE IF NOT EXISTS mobile_sync_archives (
+            conv_id TEXT PRIMARY KEY,
+            generation TEXT NOT NULL,
+            projection TEXT NOT NULL,
+            payload BLOB NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS mobile_sync_archive_cleanup AFTER DELETE ON conversations
+        BEGIN
+            DELETE FROM mobile_sync_archives WHERE conv_id=OLD.id;
+        END;
         CREATE TABLE IF NOT EXISTS messages (
             id TEXT PRIMARY KEY,
             conv_id TEXT NOT NULL,
@@ -11336,7 +11347,7 @@ def _export_tmp_sweep():
     except OSError:
         pass
 
-def _build_cairn_export(username):
+def _build_cairn_export(username, only_id=None):
     """S4f7: build the .cairn archive for one user's account.
     Returns (tmp_path, stats, filename). Caller unlinks tmp_path."""
     now = time.time()
@@ -11344,7 +11355,9 @@ def _build_cairn_export(username):
     with sqlite3.connect(DB_PATH) as db:
         db.row_factory = sqlite3.Row
         convs = [dict(r) for r in db.execute(
-            "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=? ORDER BY updated_at", (username,))]
+            "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=?"
+            + (" AND id=?" if only_id is not None else "") + " ORDER BY updated_at",
+            (username, only_id) if only_id is not None else (username,))]
     ids = [c["id"] for c in convs]
     msgs = []
     atts = {}
@@ -11370,41 +11383,45 @@ def _build_cairn_export(username):
                     "SELECT conv_id, summary, msg_count, ts FROM compactions WHERE conv_id IN (%s) ORDER BY ts" % q, _chunk))
         comps.sort(key=lambda r: r["ts"] or 0)
     settings = {}
-    with sqlite3.connect(DB_PATH) as db:
-        for r in db.execute("SELECT key, value FROM settings WHERE username=?", (username,)):
-            if str(r[0]).startswith(EXPORT_SECRET_PREFIXES) or str(r[0]) in EXPORT_SECRET_NAMES:
-                continue  # write-only secrets never leave the house
-            v = r[1]
-            try:
-                settings[str(r[0])] = json.loads(v)
-            except Exception:
-                settings[str(r[0])] = v
-    # P1-A/H2 (audit 2026-09-22) + R7a: the instance system prompt is the
-    # OWNER's identity layer and ships ONLY in the owner's export. Memory is
-    # now namespaced per principal (S21 Tier 3): every export carries the
-    # exporter's own namespace (their data - it used to be silently absent,
-    # which S15 calls a lie by omission), and the owner's export carries
-    # every namespace in the instance.
-    _export_owner = (username == DAEMON_OWNER)
-    sp_text = SYSTEM_PROMPT_PATH.read_text() if (_export_owner and SYSTEM_PROMPT_PATH.exists()) else ""
-    # R7a: mem_ns = namespace -> [file names]. Owner export: every
-    # namespace (full instance). Everyone else: their own, nothing else.
-    # Nested archive shape memories/memory_db/<ns>/<name>.md means a merged
-    # export can never collide and the importer knows where each file lands.
+    if only_id is not None and not convs:
+        raise _MobileSyncError(404, "conversation not found")
     mem_ns = {}
-    def _r7_scan(nd, ns):
-        names = [f.name for f in sorted(nd.glob("*.md"))]
-        if names:
-            mem_ns[ns] = names
-    if _export_owner:
-        if MEMORY_DIR.exists():
-            for nd in sorted(MEMORY_DIR.iterdir()):
-                if nd.is_dir() and _user_memory_dir(nd.name) is not None:
-                    _r7_scan(nd, nd.name)
-    else:
-        _my_md = _user_memory_dir(username)
-        if _my_md is not None and _my_md.exists():
-            _r7_scan(_my_md, username)
+    sp_text = ""
+    if only_id is None:
+        with sqlite3.connect(DB_PATH) as db:
+            for r in db.execute("SELECT key, value FROM settings WHERE username=?", (username,)):
+                if str(r[0]).startswith(EXPORT_SECRET_PREFIXES) or str(r[0]) in EXPORT_SECRET_NAMES:
+                    continue  # write-only secrets never leave the house
+                v = r[1]
+                try:
+                    settings[str(r[0])] = json.loads(v)
+                except Exception:
+                    settings[str(r[0])] = v
+        # P1-A/H2 (audit 2026-09-22) + R7a: the instance system prompt is the
+        # OWNER's identity layer and ships ONLY in the owner's export. Memory is
+        # now namespaced per principal (S21 Tier 3): every export carries the
+        # exporter's own namespace (their data - it used to be silently absent,
+        # which S15 calls a lie by omission), and the owner's export carries
+        # every namespace in the instance.
+        _export_owner = (username == DAEMON_OWNER)
+        sp_text = SYSTEM_PROMPT_PATH.read_text() if (_export_owner and SYSTEM_PROMPT_PATH.exists()) else ""
+        # R7a: mem_ns = namespace -> [file names]. Owner export: every
+        # namespace (full instance). Everyone else: their own, nothing else.
+        # Nested archive shape memories/memory_db/<ns>/<name>.md means a merged
+        # export can never collide and the importer knows where each file lands.
+        def _r7_scan(nd, ns):
+            names = [f.name for f in sorted(nd.glob("*.md"))]
+            if names:
+                mem_ns[ns] = names
+        if _export_owner:
+            if MEMORY_DIR.exists():
+                for nd in sorted(MEMORY_DIR.iterdir()):
+                    if nd.is_dir() and _user_memory_dir(nd.name) is not None:
+                        _r7_scan(nd, nd.name)
+        else:
+            _my_md = _user_memory_dir(username)
+            if _my_md is not None and _my_md.exists():
+                _r7_scan(_my_md, username)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".000000Z"
     fname = "Noir_export_%s.cairn" % time.strftime("%Y-%m-%d", time.gmtime(now))
     # V20/T-B21 (0.6x): the temp is created O_WRONLY|O_CREAT|O_EXCL at 0600
@@ -11533,38 +11550,41 @@ def _build_cairn_export(username):
     # systemItems). Synthesized entry stays as the empty-table fallback so a
     # fresh box's persona still travels.
     sp_list = []
-    try:
-        with sqlite3.connect(DB_PATH) as _pdb49:
-            _pdb49.row_factory = sqlite3.Row
-            for _pr49 in _pdb49.execute(
-                    "SELECT id, name, body FROM prompts WHERE username=? ORDER BY updated",
-                    (username,)).fetchall():
-                sp_list.append({"id": str(_pr49["id"]), "title": str(_pr49["name"])[:120],
-                                "systemItems": [{"id": "cairn-body", "type": "CUSTOM",
-                                                 "value": str(_pr49["body"] or "")}],
-                                "userItems": [], "assistantItems": []})
-    except Exception:
-        sp_list = []
-    if not sp_list:
-        sp_list = [sp_entry]
+    if only_id is None:
+        try:
+            with sqlite3.connect(DB_PATH) as _pdb49:
+                _pdb49.row_factory = sqlite3.Row
+                for _pr49 in _pdb49.execute(
+                        "SELECT id, name, body FROM prompts WHERE username=? ORDER BY updated",
+                        (username,)).fetchall():
+                    sp_list.append({"id": str(_pr49["id"]), "title": str(_pr49["name"])[:120],
+                                    "systemItems": [{"id": "cairn-body", "type": "CUSTOM",
+                                                     "value": str(_pr49["body"] or "")}],
+                                    "userItems": [], "assistantItems": []})
+        except Exception:
+            sp_list = []
+        if not sp_list:
+            sp_list = [sp_entry]
     with os.fdopen(_tmp_fd, "wb") as _tmp_fh, zipfile.ZipFile(_tmp_fh, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps({
             "agora_export_version": NOIR_EXPORT_VERSION,
             "app_version": "NOIR v" + VERSION,
             "exported_at": stamp,
-            "categories": ["conversations", "memories", "system_prompts", "settings"],
+            "categories": ["conversations"] if only_id is not None else
+                          ["conversations", "memories", "system_prompts", "settings"],
             "has_api_keys": False,
         }))
         z.writestr("conversations.json", conv_json)
         for entry, fpath in media.items():
             z.write(str(fpath), entry)
-        for ns in mem_ns:
-            for name in mem_ns[ns]:
-                z.write(str(MEMORY_DIR / ns / name), "memories/memory_db/%s/%s" % (ns, name))
-        z.writestr("memories/memory_db/memory_meta.json", json.dumps(
-            {("%s/%s" % (ns, n2)): "" for ns in mem_ns for n2 in mem_ns[ns]}))
-        z.writestr("system_prompts.json", json.dumps(sp_list, ensure_ascii=False))  # PATCH49/U32
-        z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
+        if only_id is None:
+            for ns in mem_ns:
+                for name in mem_ns[ns]:
+                    z.write(str(MEMORY_DIR / ns / name), "memories/memory_db/%s/%s" % (ns, name))
+            z.writestr("memories/memory_db/memory_meta.json", json.dumps(
+                {("%s/%s" % (ns, n2)): "" for ns in mem_ns for n2 in mem_ns[ns]}))
+            z.writestr("system_prompts.json", json.dumps(sp_list, ensure_ascii=False))  # PATCH49/U32
+            z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
     # V20/T-B21: hard ceiling. An archive over EXPORT_MAX_BYTES is deleted
     # here so the caller never streams it; the handler surfaces a plain error.
     _sz = os.path.getsize(tmp)
@@ -12115,7 +12135,7 @@ def _agora_room_records(snapshot):
 
 
 def _import_cairn_archive(zf, username, restore, restore_identity=False, import_secrets=False,
-                          version=None, native_records=None):
+                          version=None, native_records=None, sync=None):
     """S4f7: import a .cairn/.agora archive (manifest v1..6) into username's account.
     Returns (stats, restored). Conversation ids are always new UUIDs (re-import
     = explicit duplicate); FTS stays in sync via the F6 triggers."""
@@ -12175,18 +12195,23 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
     # ONE transaction so a mid-import failure leaves NOTHING behind.
     _entry_bytes = {}
     _written = []
+    retired_files = []
     _db = sqlite3.connect(DB_PATH)
     try:
         # A5/V10: ONE transaction for the whole archive - begin once here,
         # commit once after the loop; any failure rolls back every row and
         # unlinks every staged file (no partial imports).
         _db.execute("BEGIN IMMEDIATE")
+        if sync is not None:
+            if set(conv_ids) != {sync["id"]}:
+                raise ValueError("sync archive must contain the linked conversation only")
+            retired_files = _mobile_replace_projection(_db, username, sync)
         before_import_rowid = _db.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
         for cid, conv in conv_ids.items():
             clist = msgs_by_conv.get(cid, [])
             if version < 5:
                 clist = sorted(clist, key=lambda m: m.get("timestamp") or 0)
-            new_cid = str(uuid.uuid4())
+            new_cid = sync["id"] if sync is not None else str(uuid.uuid4())
             title = str(conv.get("title") or "Imported conversation")[:200]
             first_ts = min([(m.get("timestamp") or now * 1000) / 1000.0 for m in clist], default=now)
             last_ts = max([(m.get("timestamp") or now * 1000) / 1000.0 for m in clist], default=now)
@@ -12313,8 +12338,12 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     _mitems.append((_ent, stored, name, _p37m, len(_p37b), "file"))
                 mplans.append((role, content, m, _mitems, _u20_tc, _u20_reason))
             _quota_reserve(_db, username, _conv_total)   # rides the single archive txn
-            _db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
-                        (new_cid, title, first_ts, last_ts, username))
+            if sync is None or sync["base"] is None:
+                _db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
+                            (new_cid, title, first_ts, last_ts, username))
+            else:
+                _db.execute("UPDATE conversations SET title=?, updated_at=? WHERE id=? AND user_id=?",
+                            (title, last_ts, new_cid, username))
             previous_ts = first_ts
             for (role, content, m, _mitems, _u20_tc, _u20_reason) in mplans:
                 att_list = []
@@ -12353,6 +12382,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                                (str(uuid.uuid4()), new_cid, str(k2.get("summary") or ""),
                                 int(k2.get("msg_count") or 0), float(k2.get("ts") or now)))
             stats["conversations"] += 1
+        if sync is not None:
+            _mobile_finalize_archive(_db, sync)
         if version < 5:
             _p40_run_order_fix(_db, stats, before_import_rowid)  # Legacy archives sort by timestamp.
         _db.commit()   # A5/V10: ONE publish - all conversations or none
@@ -12369,6 +12400,11 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
         raise
     finally:
         _db.close()
+    for retired in retired_files:
+        try:
+            retired.unlink(missing_ok=True)
+        except OSError:
+            log.warning("Could not clean a retired mobile sync file")
     restored = False
     _changed_keys = []
     _identity_written = False
@@ -23639,6 +23675,405 @@ def _mobile_sync_append(db, cid, username, body):
     return {"count": db.execute("SELECT count(*) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]}
 
 
+_MOBILE_ARCHIVE_CAP = 128 * 1024 * 1024
+_MOBILE_ARCHIVE_TOTAL = 512 * 1024 * 1024
+
+
+def _mobile_archive_state(db, username, cid):
+    row = db.execute("SELECT title, model_override FROM conversations WHERE id=? AND user_id=?",
+                     (cid, username)).fetchone()
+    if row is None:
+        return None
+    messages = db.execute(
+        "SELECT id, role, content, ts, attachments, reasoning, tool_calls, blocks, stopped"
+        " FROM messages WHERE conv_id=? ORDER BY ts, rowid", (cid,),
+    ).fetchall()
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
+    marks = [[m[0], digest(tuple(m))] for m in messages]
+    compactions = db.execute("SELECT id, summary, msg_count, ts FROM compactions WHERE conv_id=? ORDER BY id",
+                             (cid,)).fetchall()
+    sidecar = db.execute("SELECT rowid, generation, projection FROM mobile_sync_archives WHERE conv_id=?",
+                         (cid,)).fetchone()
+    marker = sidecar[1] if sidecar is not None else None
+    revision = digest([tuple(row), marks, [tuple(c) for c in compactions], marker])
+    return revision, marks, tuple(row), sidecar
+
+
+def _mobile_replace_projection(db, username, sync):
+    cid = sync["id"]
+    if cid in _STREAMS:
+        raise _MobileSyncError(409, "wait for the NOIR response to finish before syncing")
+    current = _mobile_archive_state(db, username, cid)
+    if (None if current is None else current[0]) != sync["base"]:
+        raise _MobileSyncError(409, "this chat changed on NOIR; refresh before syncing")
+    if current is None:
+        if db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
+            raise _MobileSyncError(404, "conversation not found")
+        return []
+    directory = (UPLOADS_DIR / cid).resolve()
+    if directory.parent != UPLOADS_DIR.resolve():
+        raise _MobileSyncError(404, "conversation not found")
+    retired = []
+    for owner, size, stored_name in db.execute("SELECT user_id,size,stored_name FROM attachments WHERE conv_id=?", (cid,)):
+        _quota_release(db, owner or username, size)
+        target = (directory / stored_name).resolve()
+        if target.parent == directory:
+            retired.append(target)
+    db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
+    db.execute("DELETE FROM msg_vec WHERE conv_id=?", (cid,))
+    db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
+    return retired
+
+
+def _mobile_finalize_archive(db, sync):
+    cid = sync["id"]
+    size = os.path.getsize(sync["file"])
+    used = db.execute("SELECT coalesce(sum(length(a.payload)),0) FROM mobile_sync_archives a"
+                      " JOIN conversations c ON c.id=a.conv_id WHERE c.user_id=? AND c.id!=?",
+                      (sync["username"], cid)).fetchone()[0]
+    if used + size > _MOBILE_ARCHIVE_TOTAL:
+        raise QuotaExceeded("account exceeds the rich sync archive quota")
+    state = _mobile_archive_state(db, sync["username"], cid)
+    db.execute("INSERT INTO mobile_sync_archives(conv_id,generation,projection,payload) VALUES(?,?,?,zeroblob(?))"
+               " ON CONFLICT(conv_id) DO UPDATE SET generation=excluded.generation,"
+               " projection=excluded.projection,payload=excluded.payload",
+               (cid, sync["operation"], json.dumps(state[1]), size))
+    rowid = db.execute("SELECT rowid FROM mobile_sync_archives WHERE conv_id=?", (cid,)).fetchone()[0]
+    with open(sync["file"], "rb") as source, db.blobopen("mobile_sync_archives", "payload", rowid) as blob:
+        for chunk in iter(lambda: source.read(256 * 1024), b""):
+            blob.write(chunk)
+    sync["revision"] = _mobile_archive_state(db, sync["username"], cid)[0]
+    db.execute("UPDATE mobile_sync_archives SET projection=? WHERE conv_id=?",
+               (json.dumps({"marks": state[1], "accepted": sync["revision"]}), cid))
+
+
+def _mobile_check_archive(archive):
+    items = archive.infolist()
+    if (len(items) > 5000 or len(set(archive.namelist())) != len(items)
+            or sum(item.file_size for item in items) > _MOBILE_ARCHIVE_CAP):
+        raise _MobileSyncError(413, "sync archive is too large or has duplicate entries")
+    allowed = ("conv/items/", "media/images/", "media/videos/", "media/drafts/", "media/files/")
+    fixed = {"manifest.json", "conv/index.json", "conv/tasks.json", "conv/raw_crc.json"}
+    for item in items:
+        name = item.filename
+        if ((name not in fixed and not name.startswith(allowed)) or chr(92) in name
+                or any(segment in ("", ".", "..") for segment in name.split("/"))):
+            raise ValueError("invalid member in conversation sync archive")
+    manifest = json.loads(archive.read("manifest.json"))
+    if (not isinstance(manifest, dict) or manifest.get("agora_export_version") not in (5, 6)
+            or manifest.get("categories") != ["conversations"] or manifest.get("has_api_keys")):
+        raise ValueError("sync requires a conversation-only Agora archive")
+    return manifest["agora_export_version"]
+
+
+def _mobile_overlay_archive(cached, projection, marks, native, output, title):
+    """Add NOIR's new native turns to the last selected branch without dropping other branches."""
+    if marks[:len(projection)] != projection:
+        raise _MobileSyncError(409, "NOIR edited older history. Both copies were kept.")
+    with zipfile.ZipFile(cached) as old, zipfile.ZipFile(native) as web:
+        index = json.loads(old.read("conv/index.json"))
+        entry = index["conversations"][0]["entry"]
+        graph = json.loads(old.read(entry))
+        conversation = graph["conversations"][0]
+        conversation["title"] = title
+        conversation["lastUpdated"] = max(conversation.get("lastUpdated", 0),
+                                          max((m.get("timestamp", 0) for m in graph["messages"]), default=0))
+        if len(marks) > len(projection):
+            webgraph = json.loads(web.read("conversations.json"))
+            new_ids = {m[0] for m in marks[len(projection):]}
+            incoming = [m for m in webgraph["messages"] if m["id"] in new_ids]
+            if {m["id"] for m in incoming} != new_ids:
+                raise _MobileSyncError(409, "NOIR added records that cannot be appended to this graph")
+            if ({m["id"] for m in graph["messages"]} & new_ids):
+                raise _MobileSyncError(409, "Duplicate message identity. Both copies were kept.")
+            active = _agora_visible_history(conversation, graph["messages"])
+            previous = active[-1] if active else None
+            parent = previous.get("id") if previous else None
+            previous_run = previous.get("runId") if previous else None
+            selected_messages = json.loads(conversation.get("selectedBranchesJson") or "{}")
+            selected_runs = json.loads(conversation.get("selectedRunBranchesJson") or "{}")
+            scoped_runs = {m["runId"] for m in incoming}
+            # A NOIR run ID is stable for its first native message. If an assistant
+            # arrives after its already-synced question, fork a fresh archive run ID.
+            replacements = {rid: str(uuid.uuid5(uuid.NAMESPACE_URL, "noir-rich:" + next(
+                m["id"] for m in incoming if m["runId"] == rid))) for rid in scoped_runs}
+            for run in webgraph["runs"]:
+                if run["id"] not in scoped_runs:
+                    continue
+                run = dict(run, id=replacements[run["id"]], parentRunId=previous_run)
+                selected_runs[str(previous_run) if previous_run else "null"] = run["id"]
+                previous_run = run["id"]
+                graph.setdefault("runs", []).append(run)
+            counts = {}
+            for message in incoming:
+                rid = replacements[message["runId"]]
+                message.update(parentId=parent, runId=rid, runSequence=counts.get(rid, 0))
+                counts[rid] = message["runSequence"] + 1
+                selected_messages[str(parent) if parent else "null"] = message["id"]
+                parent = message["id"]
+                graph["messages"].append(message)
+            conversation["selectedBranchesJson"] = json.dumps(selected_messages)
+            conversation["selectedRunBranchesJson"] = json.dumps(selected_runs)
+            conversation["lastUpdated"] = max(conversation["lastUpdated"], incoming[-1]["timestamp"])
+        graph["compactions"] = json.loads(web.read("conversations.json")).get("compactions", [])
+        extra = [i for i in web.infolist() if i.filename.startswith("media/") and i.filename not in old.namelist()]
+        keep = [i for i in old.infolist() if i.filename not in (entry, "conv/index.json", "conv/raw_crc.json")]
+        if sum(i.file_size for i in extra + keep) > _MOBILE_ARCHIVE_CAP:
+            raise _MobileSyncError(413, "combined chat media exceeds the sync limit")
+        index["conversations"][0]["mediaEntries"] = sorted(
+            set(index["conversations"][0].get("mediaEntries", [])) | {i.filename for i in extra})
+        # Raw checksums belong to the original ZIP's compressed bytes, so omit
+        # them when repacking. Both readers already support archives without them.
+        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as result:
+            for archive, items in ((old, keep), (web, extra)):
+                for item in items:
+                    with archive.open(item) as source, result.open(item.filename, "w") as dest:
+                        shutil.copyfileobj(source, dest, 256 * 1024)
+            result.writestr(entry, json.dumps(graph, ensure_ascii=False))
+            result.writestr("conv/index.json", json.dumps(index))
+
+
+def _mobile_archive_handler(handler, username, cid, write, peek=False):
+    if not _valid_conv_id(cid):
+        handler._json(400, {"error": "invalid conversation id"})
+        return
+    temps = []
+    try:
+        if write:
+            base = handler.headers.get("X-Noir-Sync-Base", "")
+            if base != "new" and not re.fullmatch(r"[0-9a-f]{64}", base):
+                raise _MobileSyncError(400, "a sync revision is required")
+            operation = handler.headers.get("X-Noir-Sync-Operation", "")
+            if not re.fullmatch(r"[0-9a-f]{32}", operation):
+                raise _MobileSyncError(400, "a valid sync operation is required")
+            upload = handler._read_raw_import(_MOBILE_ARCHIVE_CAP)
+            if upload is None:
+                return
+            temps.append(upload)
+            sync = {"id": cid, "base": None if base == "new" else base, "file": upload,
+                    "username": username, "operation": operation}
+            with zipfile.ZipFile(upload) as archive:
+                version = _mobile_check_archive(archive)
+                _import_cairn_archive(archive, username, False, version=version, sync=sync)
+            handler._json(200, {"revision": sync["revision"]})
+            return
+        if cid in _STREAMS:
+            raise _MobileSyncError(409, "wait for the NOIR response to finish before syncing")
+        with sqlite3.connect(DB_PATH) as db:
+            db.execute("BEGIN")
+            state = _mobile_archive_state(db, username, cid)
+            if state is None:
+                raise _MobileSyncError(404, "conversation not found")
+            revision, marks, row, sidecar = state
+            if peek:
+                accepted = json.loads(sidecar[2]).get("accepted") if sidecar else None
+                handler._json(200, {"revision": revision, "operation": sidecar[1] if accepted == revision else None})
+                return
+            if handler.headers.get("If-None-Match") == '"' + revision + '"':
+                handler.send_response(304)
+                handler.end_headers()
+                return
+            if sidecar is not None:
+                with tempfile.NamedTemporaryFile(prefix="noir-sync-", dir=STATE, delete=False) as tmp:
+                    cached = tmp.name
+                    temps.append(cached)
+                    with db.blobopen("mobile_sync_archives", "payload", sidecar[0], readonly=True) as blob:
+                        for chunk in iter(lambda: blob.read(256 * 1024), b""):
+                            tmp.write(chunk)
+        native, stats, _ = _build_cairn_export(username, only_id=cid)
+        temps.append(native)
+        if stats["missing_files"]:
+            raise _MobileSyncError(409, "Some NOIR chat media is missing. Both copies were kept.")
+        output = native
+        if sidecar is not None:
+            with tempfile.NamedTemporaryFile(prefix="noir-sync-merged-", dir=STATE, delete=False) as tmp:
+                output = tmp.name
+                temps.append(output)
+            _mobile_overlay_archive(cached, json.loads(sidecar[2])["marks"], marks, native, output, row[0])
+        with sqlite3.connect(DB_PATH) as db:
+            latest = _mobile_archive_state(db, username, cid)
+        if latest is None or latest[0] != revision:
+            raise _MobileSyncError(409, "the chat changed while the archive was being prepared")
+        size = os.path.getsize(output)
+        if size > _MOBILE_ARCHIVE_CAP:
+            raise _MobileSyncError(413, "chat archive exceeds the sync limit")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "application/zip")
+        handler.send_header("Content-Length", str(size))
+        handler.send_header("ETag", '"' + revision + '"')
+        handler.end_headers()
+        with open(output, "rb") as source:
+            shutil.copyfileobj(source, handler.wfile, 256 * 1024)
+    except _MobileSyncError as err:
+        handler._json(err.status, {"error": str(err)})
+    except QuotaExceeded as err:
+        handler._json(507, {"error": str(err)})
+    except (ValueError, KeyError, zipfile.BadZipFile):
+        handler._json(400, {"error": "invalid conversation sync archive"})
+    finally:
+        for tmp in temps:
+            Path(tmp).unlink(missing_ok=True)
+
+
+_MOBILE_LIBRARY_CAP = 24 * 1024 * 1024
+_MOBILE_LIBRARY_SETTINGS = {"compaction_prompt": COMPACT_PROMPT_CAP}
+
+
+def _mobile_library_snapshot(db, username, directory):
+    descriptions = _mem_meta_read(directory)
+    entries = {}
+    total = 0
+    for path in directory.glob("*.md"):
+        if (path.is_symlink() or not path.is_file() or chr(92) in path.name
+                or _memory_file_path(path.name, username) != path):
+            continue
+        data = path.read_bytes()
+        total += len(data)
+        if total > MEMORY_TOTAL_CAP or len(data) > MEMORY_FILE_CAP or len(entries) >= 2048:
+            raise _MobileSyncError(413, "memory library exceeds sync limits")
+        entries["memory:" + path.name] = {"text": data.decode("utf-8"),
+                                          "label": descriptions.get(path.name, "")}
+    for pid, name, body in db.execute("SELECT id,name,body FROM prompts WHERE username=?", (username,)):
+        entries["prompt:" + pid] = {"label": name, "text": body}
+    for key, value in db.execute("SELECT key,value FROM settings WHERE username=?", (username,)):
+        if key in _MOBILE_LIBRARY_SETTINGS and value.strip():
+            entries["setting:" + key] = {"label": "", "text": value}
+    revision = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+    return revision, entries
+
+
+def _mobile_library_validate(username, changes, current):
+    updated = current.copy()
+    for key, value in changes.items():
+        kind, _, name = key.partition(":")
+        if (kind == "memory" and (chr(92) in name or any(ord(c) < 32 for c in name)
+                                   or _memory_file_path(name, username) is None)
+                or kind == "prompt" and not _valid_conv_id(name)
+                or kind == "setting" and name not in _MOBILE_LIBRARY_SETTINGS
+                or kind not in ("memory", "prompt", "setting")):
+            raise _MobileSyncError(400, "invalid library entry identity")
+        if value is None:
+            updated.pop(key, None)
+            continue
+        if (not isinstance(value, dict) or set(value) != {"text", "label"}
+                or any(not isinstance(v, str) for v in value.values())):
+            raise _MobileSyncError(400, "invalid library entry")
+        label, body = value["label"], value["text"]
+        if kind == "memory":
+            if len(label) > DESC_MAX or len(body.encode()) > MEMORY_FILE_CAP:
+                raise _MobileSyncError(413, "memory text or description exceeds the sync limit")
+        elif kind == "setting":
+            if label or not body.strip() or len(body.encode()) > _MOBILE_LIBRARY_SETTINGS[name]:
+                raise _MobileSyncError(400, "invalid portable setting")
+        elif (not label.strip() or not body.strip() or len(label) > 120 or len(body) > USER_PERSONA_CAP
+              or any((ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in label + body)):
+            raise _MobileSyncError(400, "prompt title or text exceeds library limits")
+        updated[key] = value
+    if sum(k.startswith("prompt:") for k in updated) > 20:
+        raise _MobileSyncError(413, "prompt library is full (20 max)")
+    memory = [v for k, v in updated.items() if k.startswith("memory:")]
+    if len(memory) > 2048 or sum(len(v["text"].encode()) for v in memory) > MEMORY_TOTAL_CAP:
+        raise _MobileSyncError(413, "account memory exceeds the sync limit")
+
+
+def _mobile_write_memory_file(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        staged = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.close()
+            os.replace(staged, path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def _mobile_library_apply(db, username, directory, changes):
+    originals = {}
+    descriptions = _mem_meta_read(directory)
+    meta = directory / "memory_meta.json"
+    now = time.time()
+
+    def write(path, data):
+        originals[path] = path.read_bytes() if path.exists() else None
+        if data is None:
+            path.unlink(missing_ok=True)
+        else:
+            _mobile_write_memory_file(path, data)
+
+    try:
+        for key, value in changes.items():
+            kind, _, name = key.partition(":")
+            if kind == "setting":
+                if value is None:
+                    db.execute("DELETE FROM settings WHERE username=? AND key=?", (username, name))
+                else:
+                    db.execute("INSERT OR REPLACE INTO settings(username,key,value) VALUES(?,?,?)",
+                               (username, name, value["text"]))
+                continue
+            if kind == "prompt":
+                if value is None:
+                    db.execute("DELETE FROM prompts WHERE id=? AND username=?", (name, username))
+                else:
+                    row = db.execute("SELECT username FROM prompts WHERE id=?", (name,)).fetchone()
+                    if row is not None and row[0] != username:
+                        raise _MobileSyncError(409, "prompt identity collision")
+                    db.execute("INSERT INTO prompts(id,username,name,body,created,updated) VALUES(?,?,?,?,?,?)"
+                               " ON CONFLICT(id) DO UPDATE SET name=excluded.name,body=excluded.body,updated=excluded.updated",
+                               (name, username, value["label"], value["text"], now, now))
+                continue
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = directory / name
+            if path.is_symlink():
+                raise _MobileSyncError(409, "a memory name is already in use")
+            write(path, value["text"].encode() if value is not None else None)
+            if value is not None and value["label"]:
+                descriptions[name] = value["label"]
+            else:
+                descriptions.pop(name, None)
+        if originals:
+            if meta.is_symlink():
+                raise _MobileSyncError(409, "the memory catalog cannot be updated")
+            write(meta, json.dumps(descriptions, sort_keys=True).encode())
+        db.commit()
+    except Exception:
+        for path, data in reversed(list(originals.items())):
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                _mobile_write_memory_file(path, data)
+        raise
+
+
+def _mobile_library_handler(handler, username, write):
+    body = handler._json_object_body(_MOBILE_LIBRARY_CAP) if write else None
+    if write and body is None:
+        return
+    directory = _user_memory_dir(username)
+    try:
+        if directory is None or directory.is_symlink():
+            raise _MobileSyncError(403, "memory namespace is unavailable")
+        with _MEMORY_LOCK, sqlite3.connect(DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            revision, entries = _mobile_library_snapshot(db, username, directory)
+            if write:
+                if body.get("base") != revision:
+                    raise _MobileSyncError(409, "the NOIR account library changed; retry sync")
+                changes = body.get("changes")
+                if not isinstance(changes, dict) or len(changes) > 4096:
+                    raise _MobileSyncError(400, "invalid library changes")
+                _mobile_library_validate(username, changes, entries)
+                _mobile_library_apply(db, username, directory, changes)
+        if write:
+            _sp_clear_principal(username)
+        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries})
+    except _MobileSyncError as err:
+        handler._json(err.status, {"error": str(err)})
+    except (UnicodeError, OSError):
+        log.exception("Mobile account library transfer failed")
+        handler._json(409, {"error": "NOIR could not read or update the account library"})
+
+
 def _mobile_sync_handler(handler, path, write=False):
     # This check deliberately ignores forwarded HTTPS headers. A TLS terminator
     # must pass the connection through so only Android and this daemon decrypt it.
@@ -23657,6 +24092,10 @@ def _mobile_sync_handler(handler, path, write=False):
         handler._json(403, {"error": "mobile sync requires a regular account"})
         return
     query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(handler.path).query))
+    if path == _MOBILE_SYNC_PATH + "/archive":
+        return _mobile_archive_handler(handler, username, query.get("id", ""), write, query.get("peek") == "1")
+    if path == _MOBILE_SYNC_PATH + "/library":
+        return _mobile_library_handler(handler, username, write)
     try:
         with sqlite3.connect(DB_PATH) as db:
             if path == _MOBILE_SYNC_PATH + "/conversations" and not write:
@@ -27201,6 +27640,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 pass
             db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
+            db.execute("DELETE FROM mobile_sync_archives WHERE conv_id=?", (cid,))
             db.execute("DELETE FROM conversations WHERE id=?", (cid,))
             db.commit()
         d = _d  # containment already proven before the deletes (P1-D/N3)
