@@ -1,0 +1,2 @@
+{"actor": "goblin-test", "detail": {"iteration": 1, "reason": "revoked-mid-turn", "tool": "execute_shell", "trace": "t7-denial-test"}, "frm": "noir-daemon", "kind": "tool.call.denied", "mark": null, "seq": 1, "to": "ledger", "trace": "t7-denial-test", "ts": "2026-12-22T07:39:54Z"}
+{"actor": "goblin-test", "detail": {"iteration": 2, "tool": "execute_shell", "trace": "t7-denial-test"}, "frm": "noir-daemon", "kind": "tool.call.denied", "mark": null, "seq": 2, "to": "ledger", "trace": "t7-denial-test", "ts": "2026-12-22T07:39:54Z"}

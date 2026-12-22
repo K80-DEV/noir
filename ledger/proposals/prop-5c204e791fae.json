@@ -1,0 +1,18 @@
+{
+  "actor": "mara",
+  "blast_radius": "",
+  "body_sha16": "708c85b549c6027a",
+  "content": "",
+  "created": "2026-12-22T09:58:44Z",
+  "decided_at": "2026-12-22T09:58:44Z",
+  "decided_by": "K80",
+  "decision_note": "T10 E2E demo disposition - re-propose when ready",
+  "id": "prop-5c204e791fae",
+  "kind": "config",
+  "rationale": "T10 E2E: house event log has been opt-in and empty (0 rows); basic level gives signal without noise. Demo disposition follows.",
+  "schema_version": 1,
+  "status": "rejected",
+  "summary": "Enable basic event logging for K80",
+  "target": "logs_level",
+  "verifier": ""
+}

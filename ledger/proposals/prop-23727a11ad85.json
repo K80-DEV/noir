@@ -1,0 +1,18 @@
+{
+  "actor": "mara",
+  "blast_radius": "",
+  "body_sha16": "ae68a6262e4bf4f6",
+  "content": "x",
+  "created": "2026-12-22T10:45:18Z",
+  "decided_at": "2026-12-22T10:45:18Z",
+  "decided_by": "K80",
+  "decision_note": "T11 E3 E2E gate demo - target escaped roots",
+  "id": "prop-23727a11ad85",
+  "kind": "file",
+  "rationale": "T11 E3 E2E: target outside ledger root must be refused",
+  "schema_version": 1,
+  "status": "rejected",
+  "summary": "Escaping target",
+  "target": "../cairn.py",
+  "verifier": "true"
+}

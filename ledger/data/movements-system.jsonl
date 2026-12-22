@@ -1,0 +1,1 @@
+{"actor": "system", "detail": {"go": "K80 full-send + loop", "ledger_sha256": "4d5fffcf765c74c3c83ef4f2bb11f0b65db823c2d17d35b5a94da705664bb11d"}, "frm": "katy-go-2026-12-21-2247CST", "kind": "ledger.init", "mark": null, "seq": 1, "to": "mara", "trace": "campaign-noir-ledger-20261222", "ts": "2026-12-22T04:54:04Z"}
