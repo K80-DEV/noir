@@ -6788,6 +6788,111 @@ def execute_cred_tool_gated(name, args, username):
               digest=_frozen[2][:16])
     return execute_cred_tool(_frozen[0], _frozen[1], username)
 
+# --- Command approval after outside content -----------------------------------
+# A web page, mail or file can carry instructions for the model. Once a chat holds
+# content from outside, tools that run commands or could plant one wait for a person.
+# NOIR_SHELL_APPROVAL: outside (default), always, or off. This limits what such text
+# can do; it cannot recognise it. Text saved to memory in one chat and read in the
+# next is not tracked - "always" covers that.
+SHELL_APPROVAL = os.environ.get("NOIR_SHELL_APPROVAL", "outside").strip().lower()
+COMMAND_TOOLS = frozenset(("execute_shell", "write_file", "edit_file", "create_task",
+                           "create_skill_file", "edit_skill_file"))
+# Tools whose results come from this instance. Any other tool, also a new one, counts as outside.
+_INSIDE_TOOLS = COMMAND_TOOLS | frozenset((
+    "read_file", "glob_files", "grep_files", "list_shell_jobs", "get_shell_job", "wait_for_job",
+    "stop_shell_job", "memory", "list_conversations", "list_tasks", "delete_task", "start_loop",
+    "stop_loop", "list_loops", "list_skill_files", "read_skill_file", "delete_skill_file",
+    "generate_image", "generate_speech", "send_file", "vault_list", "google_connect", "ms_connect",
+    "github_connect", "ha_connect", "opnsense_connect"))
+_NETWORK_COMMAND = re.compile(r"://|\b(curl|wget|git|ssh|scp|sftp|rsync|nc|ncat|telnet|ftp|lynx|w3m)\b")
+_APPROVAL_PREVIEW_MAX = 200000
+
+
+def _reads_outside(name, args):
+    args = args if isinstance(args, dict) else {}
+    if name == "execute_shell":
+        text = str(args.get("command") or "")
+        return bool(_NETWORK_COMMAND.search(text)) or str(UPLOADS_DIR) in text
+    if name in ("read_file", "grep_files"):
+        path = os.path.realpath(str(args.get("path") or BASE))
+        uploads = os.path.realpath(UPLOADS_DIR)
+        return path == uploads or path.startswith(uploads + os.sep)
+    return name not in _INSIDE_TOOLS
+
+
+def _chat_has_outside(conv_id):
+    """Whether the saved messages of a chat hold attachments or results of outside tools."""
+    if not conv_id:
+        return False
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        rows = db.execute("SELECT attachments, tool_calls FROM messages WHERE conv_id=?", (conv_id,)).fetchall()
+    for attachments, calls in rows:
+        if attachments and attachments not in ("[]", "null"):
+            return True
+        try:
+            for call in json.loads(calls or "[]") or []:
+                args = call.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:   # cut off when it was saved
+                        args = {"command": args, "path": args}
+                if _reads_outside(call.get("name"), args):
+                    return True
+        except (ValueError, AttributeError, TypeError):
+            return True
+    return False
+
+
+def _approval_visible(u, item):
+    """The owner decides everything; an admin also decides commands from their own chats."""
+    if u["status"] != "active":
+        return False
+    return u["role"] == "owner" or (u["role"] == "admin" and item["tool"] in COMMAND_TOOLS
+                                    and item["user"] == u["username"])
+
+
+def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
+    """None if the call may run, else the error for the model. Waits for the decision."""
+    if name not in COMMAND_TOOLS or SHELL_APPROVAL == "off":
+        return None
+    if SHELL_APPROVAL != "always" and not turn.get("outside"):
+        turn["outside"] = _chat_has_outside(conv_id)
+        if not turn["outside"]:
+            return None
+    if turn.get("refused"):
+        return "Error: not run. The user did not approve an earlier request in this turn. Do not retry."
+    # Characters that could disguise the text, such as direction marks, are shown as codes.
+    preview = "\n".join("%s: %s" % (k, v) for k, v in args.items())
+    preview = "".join(c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode() for c in preview)
+    if len(preview) > _APPROVAL_PREVIEW_MAX:
+        return "Error: not run. This is too long for the user to review - split it into smaller steps."
+    aid = uuid.uuid4().hex[:16]
+    item = {"tool": name, "user": username, "ts": time.time(), "approved": False, "args": {},
+            "digest": hashlib.sha256(preview.encode("utf-8", "replace")).hexdigest(),
+            "preview": preview, "conv": conv_id}
+    with _APPROVAL_LOCK:
+        _APPROVALS[aid] = item
+    log_event(username, "credshell.approval.requested", tool=name, approval=aid, digest=item["digest"][:16])
+    send_event("status", {"phase": "Waiting for your approval on the NOIR website",
+                          "approval": {"id": aid, "tool": name, "preview": preview}})
+    try:
+        while time.time() < item["ts"] + APPROVAL_TTL and not (cancel is not None and cancel.is_set()):
+            if item["approved"]:
+                log_event(username, "credshell.approval.executed", tool=name, approval=aid,
+                          digest=item["digest"][:16])
+                return None
+            if item.get("denied"):
+                break
+            time.sleep(0.3)
+    finally:
+        with _APPROVAL_LOCK:
+            _APPROVALS.pop(aid, None)
+    turn["refused"] = True
+    return ("Error: not run. The user %s. Do not retry and do not try another way to do the same thing."
+            % ("denied this request" if item.get("denied") else "did not approve this request in time"))
+
+
 # --- P1-I/S08: staged restore (verify on HTTP, apply on CLI) -----------------
 # Round-9 S03-class risk: f22_apply swapped live DB files and copied identity/
 # secrets/upload trees BETWEEN REQUESTS of a running daemon - mid-run failure
@@ -6801,29 +6906,8 @@ def execute_cred_tool_gated(name, args, username):
 # honest about it. Staged files are STILL fully encrypted (CBK1); the stage
 # buys no plaintext to any attacker - only the password opens it.
 STAGE_DIR = STATE / "backup-staging"
-STAGE_MAX_BYTES = 256 * 1024 * 1024
 
-def _p1i_stage(verified_text, owner_name):
-    """Write + fsync the verified container and its sidecar. Returns the
-    staged file path. Overwrite is deliberate: one staged backup at a time,
-    newest wins, the sidecar tells the whole story."""
-    STAGE_DIR.mkdir(parents=True, exist_ok=True)
-    try:
-        STAGE_DIR.chmod(0o700)
-    except OSError:
-        pass
-    data = verified_text.encode("utf-8")
-    dest = STAGE_DIR / "staged.cbk.json"
-    tmp = STAGE_DIR / "staged.cbk.json.tmp"
-    with open(tmp, "wb") as fh:
-        fh.write(data)
-        fh.flush()
-        _p1i_os.fsync(fh.fileno())
-    _p1i_os.replace(str(tmp), str(dest))
-    _p1i_owner_only_file(dest)
-    return str(dest)
-
-def _p1i_stage_sidecar(manifest, owner_name, path, nbytes):
+def _p1i_stage_sidecar(manifest, owner_name, nbytes):
     import json as _j
     side = STAGE_DIR / "staged.json"
     body = _j.dumps({
@@ -6844,23 +6928,6 @@ def _p1i_stage_sidecar(manifest, owner_name, path, nbytes):
         fh.write(body)
     _p1i_owner_only_file(side)
     return str(side)
-
-def _p1i_load_staged():
-    """(text, sidecar_dict) or (None, reason). CLI-side reader; never used by
-    any HTTP route."""
-    import json as _j
-    dest = STAGE_DIR / "staged.cbk.json"
-    if not dest.is_file():
-        return None, "nothing staged (use the Settings backup card to stage a verified container)"
-    if dest.stat().st_size > STAGE_MAX_BYTES:
-        return None, "staged container exceeds the stage cap"
-    text = dest.read_text(encoding="utf-8", errors="replace")
-    side = {}
-    try:
-        side = _j.loads((STAGE_DIR / "staged.json").read_text(encoding="utf-8"))
-    except Exception:
-        side = {}
-    return text, side
 
 # --- P1-I/S01(b): encoding-aware command screening for run_with_secret ------
 # The old leak guard was an honest substring check on OUTPUT and the help page
@@ -8964,8 +9031,8 @@ def _u45_loop_tool(name, args, username, conv_id):
 # F22: full-box backup export/import (canon: MaraDen/f22-backup-installer-
 # security-20260922.md, K80 2026-09-22). One password, one file, EVERYTHING:
 # conversations+settings+tasks+vault state DB, user registry, identity tree,
-# optional uploads. Crypto is NOT reinvented: parts are sealed through the
-# SAME CV1 envelope the vault uses (scrypt n=16384 -> AES-256-GCM, AAD binds
+# profile pictures, optional uploads with the phone sync data. In formats 1
+# and 2 (below: format 3) parts are sealed through the SAME CV1 envelope the vault uses (scrypt n=16384 -> AES-256-GCM, AAD binds
 # purpose+part-id), keyed by PBKDF2-HMAC-SHA256(600k) of the backup password.
 # The vault MASTER key itself never enters an export. Vault entries ride in
 # two ways: (1) their CV1 blobs ride inside the state.db part - restorable
@@ -8977,30 +9044,23 @@ def _u45_loop_tool(name, args, username, conv_id):
 # ---------------------------------------------------------------------------
 import base64 as _f22_b64
 import hashlib as _f22_hl
-import io as _f22_io
 import os as _f22_os
 import shutil as _f22_shutil
 import sqlite3 as _f22_sql
-import tempfile as _f22_tf
+import tarfile as _f22_tar
 import time as _f22_time
 from datetime import datetime as _f22_dt
 from datetime import timezone as _f22_tz
 
-F22_FORMAT = 2                     # v2 (H11 2026-09-25): manifest MAC required.
-                                   # v1 containers still VERIFY (structure enforced)
-                                   # but apply refuses them without --allow-legacy-v1.
+F22_FORMAT = 3                     # 3: encrypted stream of any size (see F22_MAGIC).
+                                   # 2: JSON with a manifest MAC. 1: JSON without; apply
+                                   # refuses it without --allow-legacy-v1.
 F22_KDF_ITERS = 600000             # same cost as login passwords (house standard)
 F22_PART_AAD_USER = "cairn-backup" # CV1 AAD namespace: backup parts can never
                                    # be mistaken for vault rows or vice versa
-F22_FILE_CAP = 32 * 1024 * 1024    # per-file cap inside identity/uploads walks
-F22_IMPORT_MAX_BYTES = 64 * 1024 * 1024  # decoded container size ceiling
-F22_MAINT_MAX_BYTES = 1024 * 1024 * 1024  # A4 (round-9): CLI maintenance
-                                   # ceiling ONLY - no HTTP path ever sees it.
-                                   # Deliberately finite, not literal infinite:
-                                   # export/verify hold parts in RAM. The API
-                                   # export refuses at F22_IMPORT_MAX_BYTES,
-                                   # symmetric with every restore path that
-                                   # would accept an API-sized container.
+# Formats 1 and 2 are read into memory, so reading them stays limited. Format 3 has no limit.
+F22_IMPORT_MAX_BYTES = 64 * 1024 * 1024    # over HTTP
+F22_MAINT_MAX_BYTES = 1024 * 1024 * 1024   # on the command line
 
 def _f22_vkey(s):
     # R9-B1 fix: the old inline parser glued digits that FOLLOWED the build
@@ -9028,78 +9088,8 @@ def _f22_aad_name(part_id):
     # ("a|b"+"c" vs "a"+"b|c"). Percent-free names - every backup ever taken
     # - map to themselves, so old archives still open.
     return str(part_id).replace("%", "%25").replace("|", "%7C")
-def _f22_seal(key, part_id, data_bytes):
-    # Reuse the vault cipher verbatim. vault_encrypt(master, username, name,
-    # value_bytes): here master=backup-derived key, username=purpose label,
-    # name=part id. AAD "CV1|cairn-backup|<part>" binds both.
-    return vault_encrypt(key, F22_PART_AAD_USER, _f22_aad_name(part_id), data_bytes)
-
 def _f22_open(key, part_id, blob):
     return vault_decrypt(key, F22_PART_AAD_USER, _f22_aad_name(part_id), blob)
-
-def _f22_db_bytes(path):
-    # Online backup via the sqlite backup API - safe while the daemon is live.
-    # Serialize to a temp file, return bytes. (iterdump/text form rejected:
-    # must round-trip binary blobs and FTS exactly.)
-    tmp = _f22_tf.NamedTemporaryFile(prefix="f22db_", delete=False)
-    tmp.close()
-    try:
-        src = _f22_sql.connect(str(path))
-        try:
-            fin = _f22_sql.connect(tmp.name)
-            try:
-                src.backup(fin)
-                fin.commit()
-            finally:
-                fin.close()
-        finally:
-            src.close()
-        with open(tmp.name, "rb") as f:
-            return f.read()
-    finally:
-        try:
-            _f22_os.unlink(tmp.name)
-        except OSError:
-            pass
-
-def _f22_walk_dir(root, prefix):
-    # {part_id: bytes} for a directory tree. No symlinks, cap per file.
-    # P1-I/S15 (round-9 audit): EVERY file not carried is now INVENTORIED with
-    # a reason and the list rides the manifest - a backup that dropped files
-    # silently and still printed success was the finding. verify shows the
-    # inventory; the CLI prints the count; the API answers a header count.
-    out = {}
-    skipped = []
-    root = _f22_os.path.realpath(root)
-    for dirpath, dirnames, filenames in _f22_os.walk(root):
-        for d in dirnames:
-            if _f22_os.path.islink(_f22_os.path.join(dirpath, d)):
-                skipped.append("%s/%s (symlink dir)" % (prefix, _f22_os.path.relpath(_f22_os.path.join(dirpath, d), root).replace(_f22_os.sep, "/")))
-        dirnames[:] = [d for d in dirnames
-                       if not _f22_os.path.islink(_f22_os.path.join(dirpath, d))]
-        for fn in filenames:
-            fp = _f22_os.path.join(dirpath, fn)
-            rel = _f22_os.path.relpath(fp, root).replace(_f22_os.sep, "/")
-            if _f22_os.path.islink(fp):
-                skipped.append("%s/%s (symlink)" % (prefix, rel))
-                continue
-            if not _f22_os.path.isfile(fp):
-                skipped.append("%s/%s (not a regular file)" % (prefix, rel))
-                continue
-            try:
-                sz = _f22_os.path.getsize(fp)
-            except OSError as e:
-                skipped.append("%s/%s (stat: %s)" % (prefix, rel, type(e).__name__))
-                continue
-            if sz > F22_FILE_CAP:
-                skipped.append("%s/%s (over %d-byte cap)" % (prefix, rel, F22_FILE_CAP))
-                continue
-            try:
-                out["%s/%s" % (prefix, rel)] = open(fp, "rb").read()
-            except OSError as e:
-                skipped.append("%s/%s (read: %s)" % (prefix, rel, type(e).__name__))
-                continue
-    return out, skipped
 
 def _f22_vault_reseal():
     # Returns (json_bytes, sealed_count, skipped_count) or (None, 0, skipped).
@@ -9140,87 +9130,242 @@ def _f22_mac_key(password, salt_bytes):
 def _f22_canon(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=True,
                       separators=(",", ":")).encode("utf-8")
-def f22_export(password, include_uploads=True, max_total=F22_IMPORT_MAX_BYTES):
-    """Build the whole-box encrypted container. Returns (text, stats dict).
-    Raises ValueError on precondition failure (never a partial file).
-    A4 (round-9): max_total is the DECODED ceiling this container must fit
-    under to be restorable - by default the very ceiling every restore path
-    enforces in f22_verify (symmetric, so export can NEVER again print
-    success over a box nothing can restore). CLI maintenance passes
-    F22_MAINT_MAX_BYTES."""
-    import json as _f22_json
+# --- Format 3: a stream, so size is limited by disk space only ---------------
+# File = magic + one JSON line (password salt) + AES-256-GCM frames of 1 MiB.
+# The frame number and a "last frame" flag form the nonce, so frames cannot be
+# reordered, dropped or cut off unnoticed. The key also covers the header line.
+# Inside is a plain tar: manifest.json, every part, then inventory.json.
+# Formats 1 and 2 were one JSON text held in memory; they can still be restored.
+F22_MAGIC = b"NOIRBK3\n"
+F22_FRAME = 1024 * 1024
+F22_TREES = (("identity", IDENTITY), ("secrets", SECRETS), ("avatars", AVATAR_DIR), ("uploads", UPLOADS_DIR))
+_F22_LOCK = Lock()                 # one export at a time; it owns F22_TMP
+F22_TMP = STATE / "backup-tmp"
+
+
+def _f22_cipher(password, head):
+    salt = _f22_b64.b64decode(json.loads(head)["salt"], validate=True)
+    return _VAULT_AESGCM(hmac.new(_f22_backup_key(password, salt), F22_MAGIC + head, _f22_hl.sha256).digest())
+
+
+def _f22_nonce(number, last):
+    return number.to_bytes(11, "big") + (b"\x01" if last else b"\x00")
+
+
+class _F22Writer:
+    def __init__(self, out, password):
+        head = json.dumps({"kdf": "pbkdf2-sha256", "iter": F22_KDF_ITERS,
+                           "salt": _f22_b64.b64encode(os.urandom(16)).decode()}).encode() + b"\n"
+        self.out, self.cipher = out, _f22_cipher(password, head)
+        self.buffer, self.number, self.size = bytearray(), 0, len(F22_MAGIC) + len(head)
+        out.write(F22_MAGIC + head)
+
+    def _frame(self, last):
+        data = self.cipher.encrypt(_f22_nonce(self.number, last), bytes(self.buffer[:F22_FRAME]), None)
+        del self.buffer[:F22_FRAME]
+        self.out.write(data)
+        self.number += 1
+        self.size += len(data)
+
+    def write(self, data):
+        self.buffer += data
+        while len(self.buffer) > F22_FRAME:
+            self._frame(False)
+        return len(data)
+
+    def close(self):
+        self._frame(True)
+
+
+class _F22Reader:
+    """Reads the tar inside a format 3 backup. The caller has already read the magic."""
+    def __init__(self, source, password):
+        head = source.readline(4096)
+        try:
+            self.cipher = _f22_cipher(password, head)
+        except (ValueError, KeyError, TypeError):
+            raise ValueError("this backup file is damaged")
+        self.source, self.number, self.buffer = source, 0, b""
+        self.following = source.read(F22_FRAME + 16)
+
+    def frame(self, last=None):
+        data, self.following = self.following, self.source.read(F22_FRAME + 16)
+        try:
+            plain = self.cipher.decrypt(
+                _f22_nonce(self.number, not self.following if last is None else last), data, None)
+        except Exception:   # InvalidTag, or a frame that is too short
+            raise ValueError("wrong password, or the backup file is damaged" if not self.number
+                             else "the backup file is damaged or incomplete")
+        self.number += 1
+        return plain
+
+    def read(self, size):
+        while len(self.buffer) < size and self.following:
+            self.buffer += self.frame()
+        data, self.buffer = self.buffer[:size], self.buffer[size:]
+        return data
+
+
+def f22_files(include_uploads=True):
+    """Every file a backup holds, as (part, path, size), and what it leaves out with the reason."""
+    files, skipped = [], []
+    for prefix, root in F22_TREES:
+        if prefix == "uploads" and not include_uploads:
+            continue
+        if not root.exists():
+            continue
+        root = _f22_os.path.realpath(root)
+        for folder, folders, names in _f22_os.walk(
+                root, onerror=lambda e, p=prefix: skipped.append("%s: %s (%s)" % (p, e.filename, type(e).__name__))):
+            for name in list(folders):
+                if _f22_os.path.islink(_f22_os.path.join(folder, name)):
+                    folders.remove(name)
+                    names.append(name)
+            for name in names:
+                path = _f22_os.path.join(folder, name)
+                part = prefix + "/" + _f22_os.path.relpath(path, root).replace(_f22_os.sep, "/")
+                if _f22_os.path.islink(path) or not _f22_os.path.isfile(path):
+                    skipped.append(part + " (link or special file)")
+                    continue
+                try:
+                    files.append((part, path, _f22_os.path.getsize(path)))
+                except OSError as e:
+                    skipped.append("%s (%s)" % (part, type(e).__name__))
+    return files, skipped
+
+
+def _f22_databases(include_uploads):
+    found = [("part/state.db", DB_PATH), ("part/registry.db", REGISTRY_PATH)]
+    # The phone sync data holds copies of attachments, so it goes with the uploads.
+    if include_uploads and (STATE / "mobile_sync.db").exists():
+        found.append(("part/mobile-sync.db", STATE / "mobile_sync.db"))
+    return found
+
+
+def f22_check_export(password, include_uploads=True):
+    """Everything that can refuse a backup, checked before the first byte is sent."""
     if not VAULT_CRYPTO_OK:
         raise ValueError("cryptography package missing - refusing to fake an encrypted backup")
     if len(password or "") < 14:
-        # P1-C/F8 (round-2 audit): this container holds registry, identity,
-        # uploads and EVERY vault secret (re-sealed, plaintext-equivalent once
-        # opened). Logging in needs 14 characters for far less than that.
         raise ValueError("backup password: minimum 14 characters (this password is the ONLY key - there is no recovery)")
-    salt = _f22_os.urandom(16)
-    key = _f22_backup_key(password, salt)
-    plain = {}
-    plain["part/state.db"] = _f22_db_bytes(DB_PATH)
-    plain["part/registry.db"] = _f22_db_bytes(REGISTRY_PATH)
-    _walk_skipped = []
-    _w, _sk = _f22_walk_dir(IDENTITY, "identity");   plain.update(_w); _walk_skipped += _sk
-    _w, _sk = _f22_walk_dir(SECRETS, "secrets");     plain.update(_w); _walk_skipped += _sk
-    if include_uploads:
-        _w, _sk = _f22_walk_dir(UPLOADS_DIR, "uploads"); plain.update(_w); _walk_skipped += _sk
-    reseal_bytes, n_sealed, n_skipped = _f22_vault_reseal()
-    plain["part/vault-resealed.json"] = reseal_bytes
-    # A4 (round-9): refuse HERE, before sealing, what verify would refuse
-    # later. The old asymmetry - export uncapped, verify capped at 64 MiB -
-    # let a >64 MiB box export "successfully" into a container that EVERY
-    # restore path (HTTP + CLI) rejects. A backup you cannot restore is
-    # worse than no backup.
-    _a4_total = 0
-    for _a4_pid in plain:
-        _a4_total += len(plain[_a4_pid])
-        if _a4_total > max_total:
-            plain.clear()
-            raise ValueError(
-                "backup would expand past the %d MiB restore ceiling - trim "
-                "uploads, export without uploads, or run the CLI "
-                "--export-backup (maintenance ceiling %d MiB). A backup you "
-                "can never restore is worse than no backup."
-                % (max_total // 1048576, F22_MAINT_MAX_BYTES // 1048576))
-    parts_meta = []
-    enc_parts = {}
-    for pid in sorted(plain.keys()):
-        blob = plain[pid]
-        parts_meta.append({"id": pid,
-                           "sha256": _f22_hl.sha256(blob).hexdigest(),
-                           "bytes": len(blob)})
-        enc_parts[pid] = _f22_seal(key, pid, blob)
-        plain[pid] = None
-    manifest = {
-        "magic": "CBK1",
-        "format": F22_FORMAT,
-        "created": _f22_dt.now(_f22_tz.utc).replace(tzinfo=None).isoformat(timespec="seconds") + "Z",
-        "src_version": VERSION,
-        "src_sha": DAEMON_BUILD_SHA,
-        "kdf": {"algo": "pbkdf2-sha256", "iter": F22_KDF_ITERS,
-                "salt": _f22_b64.b64encode(salt).decode("ascii")},
-        "uploads": bool(include_uploads),
-        "vault_resealed": n_sealed,
-        "vault_unresealable": n_skipped,
-        "skipped_files": _walk_skipped[:500],
-        "skipped_files_count": len(_walk_skipped),
-        "parts": parts_meta,
-        "note": "The master key itself is never inside. Restore on the SAME box keeps vault blobs; restore on a NEW box re-seals from vault-resealed (needs the vault cipher available). Put this file somewhere OTHER than this machine.",
-    }
-    # H11: the MAC covers the canonical manifest WITHOUT the mac field; no
-    # key material leaves this box - the backup password is the only secret.
-    manifest["mac"] = _f22_b64.b64encode(hmac.new(
-        _f22_mac_key(password, salt), _f22_canon(manifest),
-        _f22_hl.sha256).digest()).decode("ascii")
-    container = {"manifest": manifest, "parts": enc_parts}
-    text = _f22_json.dumps(container, separators=(",", ":"))
-    stats = {"bytes": len(text.encode("utf-8")), "parts": len(parts_meta),
-             "vault_sealed": n_sealed, "vault_skipped": n_skipped,
-             "files_skipped": len(_walk_skipped),
-             "uploads": bool(include_uploads)}
-    return text, stats
+    need = 256 * 1024 * 1024
+    for _, path in _f22_databases(include_uploads):
+        need += sum(_f22_os.path.getsize(p) for p in (str(path), str(path) + "-wal") if _f22_os.path.exists(p))
+    free = _f22_shutil.disk_usage(STATE).free
+    if free < need:
+        raise ValueError("the server needs %d MB of free disk space to make this backup and has %d MB"
+                         % (need // 1048576, free // 1048576))
+
+
+def f22_export(out, password, include_uploads=True):
+    """Write a whole encrypted backup to [out], which only needs write(). Returns stats."""
+    f22_check_export(password, include_uploads)
+    if not _F22_LOCK.acquire(blocking=False):
+        raise ValueError("another backup is being made - try again when it is done")
+    try:
+        _f22_shutil.rmtree(F22_TMP, ignore_errors=True)
+        F22_TMP.mkdir(parents=True, mode=0o700)
+        # Databases first: a chat in the copy then always has its files in the walk below.
+        databases = []
+        for number, (part, path) in enumerate(_f22_databases(include_uploads)):
+            copy = F22_TMP / ("%d.db" % number)
+            with contextlib.closing(sqlite3.connect(path, timeout=60)) as live, \
+                    contextlib.closing(sqlite3.connect(copy)) as target:
+                live.backup(target)
+            databases.append((part, str(copy), copy.stat().st_size))
+        vault, sealed, unreadable = _f22_vault_reseal()
+        files, skipped = f22_files(include_uploads)
+        writer = _F22Writer(out, password)
+        written = total = 0
+        with _f22_tar.open(fileobj=writer, mode="w|", format=_f22_tar.PAX_FORMAT, bufsize=F22_FRAME) as tar:
+            def add(part, source, size):
+                info = _f22_tar.TarInfo(part)
+                info.size, info.mode = size, 0o600
+                tar.addfile(info, source)
+
+            def add_json(part, value):
+                data = json.dumps(value).encode()
+                add(part, io.BytesIO(data), len(data))
+
+            add_json("manifest.json", {
+                "format": F22_FORMAT, "src_version": VERSION, "src_sha": DAEMON_BUILD_SHA,
+                "created": _f22_dt.now(_f22_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "uploads": bool(include_uploads), "vault_resealed": sealed, "vault_unresealable": unreadable})
+            add("part/vault-resealed.json", io.BytesIO(vault), len(vault))
+            written, total = 1, len(vault)
+            for part, path, size in databases + files:
+                try:
+                    source = open(path, "rb")
+                except OSError as e:
+                    skipped.append("%s (%s)" % (part, type(e).__name__))
+                    continue
+                with source:
+                    size = _f22_os.fstat(source.fileno()).st_size
+                    add(part, source, size)
+                written += 1
+                total += size
+            add_json("inventory.json", {"parts": written, "bytes": total, "skipped_files": skipped})
+        writer.close()
+        return {"bytes": writer.size, "parts": written, "vault_sealed": sealed, "vault_skipped": unreadable,
+                "files_skipped": len(skipped), "skipped": skipped, "uploads": bool(include_uploads)}
+    finally:
+        _f22_shutil.rmtree(F22_TMP, ignore_errors=True)
+        _F22_LOCK.release()
+
+
+def f22_scan(source, password, sink=None, old_max=F22_MAINT_MAX_BYTES):
+    """Check a whole backup of any format. [sink] gets (part, size, file) for each part; it must
+    not trust them until this returns. Raises ValueError for anything wrong."""
+    magic = source.read(len(F22_MAGIC))
+    if magic != F22_MAGIC:
+        raw = magic + source.read(old_max * 2)
+        checked = f22_verify(raw.decode("utf-8", "replace"), password, max_bytes=old_max)
+        for part, data in checked.pop("parts").items():
+            if sink:
+                sink(part, len(data), io.BytesIO(data))
+        return checked
+    if not VAULT_CRYPTO_OK:
+        raise ValueError("cryptography package missing - cannot open encrypted backups")
+    reader = _F22Reader(source, password or "")
+    manifest, inventory, parts, seen = None, None, [], set()
+    try:
+        with _f22_tar.open(fileobj=reader, mode="r|", bufsize=F22_FRAME) as tar:
+            for info in tar:
+                if not info.isreg() or info.name in seen or inventory is not None:
+                    raise ValueError("the backup file has an unexpected structure")
+                seen.add(info.name)
+                data = tar.extractfile(info)
+                if manifest is None:
+                    if info.name != "manifest.json":
+                        raise ValueError("the backup file has an unexpected structure")
+                    manifest = json.loads(data.read())
+                    if manifest["format"] > F22_FORMAT or _f22_vkey(manifest["src_version"]) > _f22_vkey(VERSION):
+                        raise ValueError("this backup was made by a newer NOIR (%s) - update this one first"
+                                         % manifest["src_version"])
+                elif info.name == "inventory.json":
+                    inventory = json.loads(data.read())
+                else:
+                    if sink:
+                        sink(info.name, info.size, data)
+                    while data.read(F22_FRAME):
+                        pass
+                    parts.append({"id": info.name, "bytes": info.size})
+        while reader.read(F22_FRAME):
+            pass
+    except _f22_tar.TarError:
+        raise ValueError("the backup file has an unexpected structure")
+    if inventory is None or inventory["parts"] != len(parts) or _F22_REQUIRED_PARTS - seen:
+        raise ValueError("the backup file is incomplete")
+    manifest.update(parts=parts, skipped_files=inventory["skipped_files"],
+                    skipped_files_count=len(inventory["skipped_files"]))
+    return {"manifest": manifest, "manifest_authenticated": True, "legacy_unauthenticated": False}
+
+
+def f22_check_password(source, password):
+    """Check the password with only the first 2 MB of a longer backup, before the rest is uploaded."""
+    if source.read(len(F22_MAGIC)) == F22_MAGIC:
+        _F22Reader(source, password or "").frame(last=False)
+
 
 def f22_verify(text, password, max_bytes=F22_IMPORT_MAX_BYTES):
     """Parse + decrypt + hash-verify an entire container. Returns a dict of
@@ -9237,7 +9382,7 @@ def f22_verify(text, password, max_bytes=F22_IMPORT_MAX_BYTES):
     man = obj.get("manifest") or {}
     if man.get("magic") != "CBK1":
         raise ValueError("not a CBK1 container")
-    if int(man.get("format") or 0) > F22_FORMAT:
+    if int(man.get("format") or 0) > 2:
         raise ValueError("backup format %s is NEWER than this daemon supports - upgrade first" % man.get("format"))
     if _f22_vkey(man.get("src_version")) > _f22_vkey(VERSION):
         raise ValueError("backup came from version %s (newer than %s) - refusing downgrade restore" % (man.get("src_version"), VERSION))
@@ -9318,31 +9463,17 @@ def f22_verify(text, password, max_bytes=F22_IMPORT_MAX_BYTES):
             "manifest_authenticated": authenticated,
             "legacy_unauthenticated": fmt < 2}
 
-def _f22_write_db_verified(data_bytes, dest_path):
-    # integrity_check BEFORE swapping the live file (verify-before-apply).
-    # B17: the temp lives BESIDE the destination, 0600, O_EXCL|O_NOFOLLOW -
-    # never a plaintext DB copy in the system temp dir. os.replace lands it
-    # atomically; the .f22tmp unlink in finally is a no-op on success. (If a
-    # crashed run left a stale .f22tmp, O_EXCL refuses - rm it by hand.)
-    tmp = str(dest_path) + ".f22tmp"
-    fd = _f22_os.open(tmp, _f22_os.O_WRONLY | _f22_os.O_CREAT | _f22_os.O_EXCL
-                      | _f22_os.O_NOFOLLOW, 0o600)
-    try:
-        with _f22_os.fdopen(fd, "wb") as f:
-            f.write(data_bytes)
-            f.flush()
-            _f22_os.fsync(f.fileno())
-        with _f22_sql.connect(tmp) as chk:
-            row = chk.execute("PRAGMA integrity_check").fetchone()
-        if not row or row[0] != "ok":
-            raise ValueError("restored db %s failed integrity_check" % dest_path)
-        _f22_os.replace(tmp, str(dest_path))
-        _f22_fsync_dir(_f22_os.path.dirname(str(dest_path)))
-    finally:
-        try:
-            _f22_os.unlink(tmp)
-        except OSError:
-            pass
+def _f22_stage(source, path):
+    # O_EXCL|O_NOFOLLOW: a planted link is never written through. The unlink removes a
+    # leftover of a crashed restore, or the link itself.
+    with contextlib.suppress(FileNotFoundError):
+        _f22_os.unlink(path)
+    fd = _f22_os.open(path, _f22_os.O_WRONLY | _f22_os.O_CREAT | _f22_os.O_EXCL | _f22_os.O_NOFOLLOW, 0o600)
+    with _f22_os.fdopen(fd, "wb") as target:
+        _f22_shutil.copyfileobj(source, target, F22_FRAME)
+        target.flush()
+        _f22_os.fsync(target.fileno())
+
 
 def _f22_fsync_dir(p):
     # B17: best-effort durability for the tree swaps (same shape as the
@@ -9357,98 +9488,81 @@ def _f22_fsync_dir(p):
         pass
 
 
-def f22_apply(verified, keep_snapshot=True, allow_legacy=False):
+def f22_apply(path, password, keep_snapshot=True, allow_legacy=False):
     """REPLACE-mode restore (never a silent merge; snapshot first). B17
-    (round-9): parts are staged into a fresh 0700 tree (dir_fd +
-    O_NOFOLLOW|O_EXCL, 0600 per part) and whole trees are swapped by RENAME -
+    (round-9): parts are staged into a fresh 0700 tree (O_NOFOLLOW|O_EXCL,
+    0600 per part) and whole trees are swapped by RENAME -
     no per-file overlay, nothing stale survives, and a symlink planted
     anywhere in the old tree is parked aside, never followed (H34). CLI-only,
     daemon STOPPED (maintenance window): a mid-swap failure keeps the
     snapshot and any already-renamed-aside tree for recovery. DB temps are
     0600 in the target dir, never the system temp dir. Returns summary dict.
     H11: an UNAUTHENTICATED v1 manifest is refused unless the operator opts
-    in explicitly (CLI --allow-legacy-v1); the required-part inventory is
-    re-checked here so apply never leans on its caller having been careful."""
-    man = verified["manifest"]
-    parts = verified["parts"]
-    if verified.get("legacy_unauthenticated") and not allow_legacy:
-        raise ValueError("v1 backup carries no manifest MAC - structure checked, "
-                         "provenance NOT trusted. Restore it only if you accept "
-                         "that (CLI --allow-legacy-v1), then re-export a v2 "
-                         "backup immediately")
-    for _req in sorted(_F22_REQUIRED_PARTS):
-        if _req not in parts:
-            raise ValueError("required part missing at apply time: " + _req)
+    in explicitly (CLI --allow-legacy-v1)."""
     stamp = _f22_dt.now(_f22_tz.utc).strftime("%Y%m%dT%H%M%SZ")
     snap_dir = STATE / ("pre-import-%s" % stamp)
-    is_v2 = not verified.get("legacy_unauthenticated")
-    # B17 (round-9): every tree-part path is validated ONCE, up front, before
-    # any live state is touched. A part id is a NAME inside one of the three
-    # trees - relative, no "."/".." components, no NUL, never a path out.
-    tree_parts = {"identity": [], "secrets": [], "uploads": []}
-    for pid, data in parts.items():
-        if pid.startswith("identity/") or pid.startswith("secrets/") or pid.startswith("uploads/"):
-            prefix, rel = pid.split("/", 1)
-            comps = rel.split("/")
-            if (not rel or rel.startswith("/") or "\x00" in rel
-                    or any(c in ("", ".", "..") for c in comps)):
-                raise ValueError("backup part path rejected (escape/symlink shape): " + pid)
-            tree_parts[prefix].append((rel, data))
-    # A v2 export walks identity+secrets COMPLETELY, so those trees are
-    # replaced wholesale - REPLACE is finally TRUE and no stale file (another
-    # principal's memory, an old tier file) survives. Uploads are replaced
-    # only when the backup declares them. Legacy v1 containers only replace
-    # trees they actually carry parts for (their inventory promises nothing).
-    uploads_declared = bool(man.get("uploads")) or bool(tree_parts["uploads"])
-    replace_trees = []
-    for prefix in ("identity", "secrets", "uploads"):
-        if prefix == "uploads":
-            if not uploads_declared:
-                continue
-        elif not (is_v2 or tree_parts[prefix]):
-            continue
-        replace_trees.append(prefix)
     stage_root = BASE / ("restore-stage-%s" % stamp)
-    # 1) STAGE everything into a fresh 0700 tree: dir_fd + O_NOFOLLOW|O_EXCL,
+    # 1) STAGE everything into a fresh 0700 tree: O_NOFOLLOW|O_EXCL,
     #    0600 per part. Nothing live is touched until staging fully succeeds,
     #    and a staged tree cannot contain a symlink BY CONSTRUCTION - the
     #    final-component symlink write (H34) dies structurally.
     if _f22_os.path.lexists(str(stage_root)):
         _f22_shutil.rmtree(str(stage_root), ignore_errors=True)
     stage_root.mkdir(parents=True, mode=0o700)
-    _f22_os.chmod(str(stage_root), 0o700)
+    live_dbs = {"part/state.db": DB_PATH, "part/registry.db": REGISTRY_PATH,
+                "part/mobile-sync.db": STATE / "mobile_sync.db"}
+    staged_dbs, staged_trees, vault = [], set(), []
+
+    def stage(part, size, source):
+        if part in live_dbs:
+            _f22_stage(source, str(live_dbs[part]) + ".f22tmp")
+            staged_dbs.append(live_dbs[part])
+            return
+        if part == "part/vault-resealed.json":
+            vault.append(source.read())
+            return
+        # A part id is a NAME inside one of the trees - relative, no "."/".."
+        # components, no NUL, never a path out.
+        prefix, _, rel = part.partition("/")
+        comps = rel.split("/")
+        if prefix not in dict(F22_TREES) or "\x00" in rel or any(c in ("", ".", "..") for c in comps):
+            raise ValueError("backup part path rejected (escape/symlink shape): " + part)
+        folder = stage_root.joinpath(prefix, *comps[:-1])
+        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _f22_stage(source, str(folder / comps[-1]))
+        staged_trees.add(prefix)
+
     try:
+        with open(path, "rb") as source:
+            verified = f22_scan(source, password, stage)
+        man = verified["manifest"]
+        legacy = verified["legacy_unauthenticated"]
+        if legacy and not allow_legacy:
+            raise ValueError("v1 backup carries no manifest MAC - structure checked, "
+                             "provenance NOT trusted. Restore it only if you accept "
+                             "that (CLI --allow-legacy-v1), then make a new backup "
+                             "immediately")
+        # A complete backup replaces whole trees, also when they were empty, so no
+        # stale file survives. Older formats did not hold every tree.
+        replace_trees = [prefix for prefix, _ in F22_TREES if prefix in staged_trees
+                         or (prefix in ("identity", "secrets") and not legacy)
+                         or (prefix == "uploads" and man.get("uploads"))
+                         or (prefix == "avatars" and man["format"] >= 3)]
         for prefix in replace_trees:
-            sdir = stage_root / prefix
-            sdir.mkdir(mode=0o700)
-            _f22_os.chmod(str(sdir), 0o700)
-            for rel, data in tree_parts[prefix]:
-                comps = rel.split("/")
-                fdir = sdir.joinpath(*comps[:-1])
-                _f22_os.makedirs(str(fdir), exist_ok=True)
-                _f22_os.chmod(str(fdir), 0o700)
-                dfd = _f22_os.open(str(fdir), _f22_os.O_RDONLY | _f22_os.O_DIRECTORY | _f22_os.O_NOFOLLOW)
-                try:
-                    fd = _f22_os.open(comps[-1], _f22_os.O_WRONLY | _f22_os.O_CREAT
-                                      | _f22_os.O_EXCL | _f22_os.O_NOFOLLOW, 0o600, dir_fd=dfd)
-                    try:
-                        _f22_os.write(fd, data)
-                        _f22_os.fsync(fd)
-                    finally:
-                        _f22_os.close(fd)
-                finally:
-                    _f22_os.close(dfd)
+            (stage_root / prefix).mkdir(exist_ok=True, mode=0o700)
+        for dest in staged_dbs:
+            with contextlib.closing(sqlite3.connect(str(dest) + ".f22tmp")) as check:
+                if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise ValueError("restored db %s failed integrity_check" % dest)
         # 2) SNAPSHOT the DBs: copies land 0600 under STATE - never in the
         #    system temp dir, never world-readable.
         if keep_snapshot:
             snap_dir.mkdir(parents=True, mode=0o700)
             _f22_os.chmod(str(snap_dir), 0o700)
             for pth, sname in ((DB_PATH, "conversations.db"), (REGISTRY_PATH, "users.db")):
-                try:
-                    _f22_shutil.copy2(str(pth), snap_dir / sname)
+                if _f22_os.path.exists(pth):
+                    _f22_shutil.copyfile(str(pth), snap_dir / sname)
                     _f22_os.chmod(str(snap_dir / sname), 0o600)
-                except OSError:
-                    pass
         aside_root = snap_dir if keep_snapshot else (stage_root.parent / ("restore-old-%s" % stamp))
         if not keep_snapshot:
             aside_root.mkdir(parents=True, mode=0o700)
@@ -9456,9 +9570,17 @@ def f22_apply(verified, keep_snapshot=True, allow_legacy=False):
         #    whole-tree RENAMES. rename() moves a directory entry WITHOUT
         #    traversing it, so a symlink planted anywhere in the old tree is
         #    parked aside - never followed, never written through.
-        _f22_write_db_verified(parts["part/state.db"], DB_PATH)
-        _f22_write_db_verified(parts["part/registry.db"], REGISTRY_PATH)
-        for prefix, dest in (("identity", IDENTITY), ("secrets", SECRETS), ("uploads", UPLOADS_DIR)):
+        #    SQLite would replay a journal left by a crash into the restored file,
+        #    so those move aside too.
+        for dest in staged_dbs:
+            for suffix in ("-journal", "-wal", "-shm"):
+                if _f22_os.path.exists(str(dest) + suffix):
+                    _f22_shutil.move(str(dest) + suffix, str(aside_root / (dest.name + suffix)))
+            if dest.name == "mobile_sync.db" and dest.exists():
+                _f22_shutil.move(str(dest), str(aside_root / dest.name))   # too big to copy
+            _f22_os.replace(str(dest) + ".f22tmp", str(dest))
+            _f22_fsync_dir(_f22_os.path.dirname(str(dest)))
+        for prefix, dest in F22_TREES:
             if prefix not in replace_trees:
                 continue
             if _f22_os.path.lexists(str(dest)):
@@ -9476,14 +9598,25 @@ def f22_apply(verified, keep_snapshot=True, allow_legacy=False):
         # any already-renamed-aside tree) DOES - it is the recovery path.
         # Raised loud; the CLI prints it; a human decides what next.
         _f22_shutil.rmtree(str(stage_root), ignore_errors=True)
+        for dest in staged_dbs:
+            with contextlib.suppress(OSError):
+                _f22_os.unlink(str(dest) + ".f22tmp")
         raise
+    if _f22_os.geteuid() == 0:
+        # Run with sudo: NOIR must still be able to open what was restored.
+        owner = _f22_os.stat(BASE)
+        for top in [str(dest) for dest in staged_dbs] + [str(d) for x, d in F22_TREES if x in replace_trees]:
+            _f22_os.chown(top, owner.st_uid, owner.st_gid)
+            for folder, folders, names in _f22_os.walk(top):
+                for name in folders + names:
+                    _f22_os.chown(_f22_os.path.join(folder, name), owner.st_uid, owner.st_gid, follow_symlinks=False)
     # vault re-seal under THIS box's master key (same-box: already inside
     # state.db as CV1 blobs and left untouched; new-box: this rebuilds them)
     resealed = 0
     re_seal_failed = 0
     try:
         import json as _f22_json
-        entries = _f22_json.loads(parts.get("part/vault-resealed.json") or b"[]")
+        entries = _f22_json.loads(vault[0])
     except Exception:
         entries = []
     if VAULT_CRYPTO_OK:
@@ -9584,115 +9717,230 @@ def _f22_summary(man):
             "vault_unresealable": man.get("vault_unresealable"),
             "parts": [{"id": p.get("id"), "bytes": p.get("bytes")}
                       for p in (man.get("parts") or [])]}
+class _F22Response:
+    """Sends a download of unknown length. The end marker is only sent by finish(), so a
+    browser reports a backup that broke off as failed."""
+    def __init__(self, h):
+        self.h, self.chunked = h, h.request_version == "HTTP/1.1"
+
+    def start(self, stats):
+        h = self.h
+        if self.chunked:
+            h.protocol_version = "HTTP/1.1"
+        h.send_response(200)
+        h.send_header("Content-Type", "application/octet-stream")
+        for name, value in stats.items():
+            h.send_header(name, str(value))
+        stamp = _f22_dt.now(_f22_tz.utc).strftime("%Y%m%dT%H%M%SZ")
+        h.send_header("Content-Disposition", 'attachment; filename="noir-backup-%s.noirbackup"' % stamp)
+        if self.chunked:
+            h.send_header("Transfer-Encoding", "chunked")
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.close_connection = True
+
+    def write(self, data):
+        self.h.wfile.write(b"%x\r\n%b\r\n" % (len(data), data) if self.chunked else data)
+
+    def finish(self):
+        if self.chunked:
+            self.h.wfile.write(b"0\r\n\r\n")
+
+
+_F22_TICKETS = {}   # one-use download links: ticket -> (user, password, uploads, expires)
+
+
 def _f22_api_export(h):
-    if _f22_guard(h) is None:
+    u = _f22_guard(h)
+    if u is None:
         return
     body = _f22_body_json(h, 4096)
     if body is None:
         return
+    password, uploads = str(body.get("password") or ""), bool(body.get("include_uploads", True))
     try:
-        text, stats = f22_export(str(body.get("password") or ""),
-                                 bool(body.get("include_uploads", True)))
+        f22_check_export(password, uploads)
+        unreadable = _f22_vault_reseal()[2]
+        files, skipped = f22_files(uploads)
     except ValueError as e:
         h._json(400, {"error": str(e)})
         return
-    except Exception as e:
-        h._json(500, {"error": "export failed: " + type(e).__name__})
-        return
-    if stats["vault_skipped"] and body.get("allow_vault_loss") is not True:
+    if unreadable and body.get("allow_vault_loss") is not True:
         # R10-04: never hand out a "complete" backup that silently lacks
         # secrets it could not unseal (wrong/missing key on the ladder).
-        h._json(409, {"error": "%d vault secret(s) could not be unsealed with the staged key and would be MISSING from this backup - restage the right key, or resend with allow_vault_loss:true" % stats["vault_skipped"], "vault_skipped": stats["vault_skipped"]})
+        h._json(409, {"error": "%d vault secret(s) could not be unsealed with the staged key and would be MISSING from this backup - restage the right key, or resend with allow_vault_loss:true" % unreadable, "vault_skipped": unreadable})
         return
-    data = text.encode("utf-8")
-    stamp = _f22_dt.now(_f22_tz.utc).strftime("%Y%m%dT%H%M%SZ")
-    log_event(DAEMON_OWNER, "backup.export", bytes=len(data), parts=stats["parts"],
-              uploads=stats["uploads"], vault_sealed=stats["vault_sealed"],
-              vault_skipped=stats["vault_skipped"],
-              files_skipped=stats["files_skipped"], via="api")
-    h.send_response(200)
-    h.send_header("Content-Type", "application/octet-stream")
-    h.send_header("X-Noir-Backup-Skipped", str(stats["files_skipped"]))
-    h.send_header("X-Noir-Backup-Vault-Skipped", str(stats["vault_skipped"]))
-    # Mara compat 0.7f (C1b): the OLD spelling goes out too. The PWA caches the
-    # app shell, so a browser can still be running pre-rename JS that reads
-    # X-Cairn-Backup-Skipped; without this its "N files were SKIPPED" warning
-    # silently reads zero on the first backup after an update. A lost warning is
-    # exactly the kind of quiet failure this house does not ship.
-    h.send_header("X-Cairn-Backup-Skipped", str(stats["files_skipped"]))
-    h.send_header("X-Cairn-Backup-Vault-Skipped", str(stats["vault_skipped"]))
-    h.send_header("Content-Disposition",
-                  'attachment; filename="' + _cd_filename("cairn-backup-" + stamp + ".cbk.json") + '"')
-    h.send_header("Content-Length", str(len(data)))
-    h.end_headers()
-    try:
-        h.wfile.write(data)
-    except Exception:
-        pass  # client vanished mid-download; exporting harmed nothing
-def _f22_api_verify(h):
-    if _f22_guard(h) is None:
+    if body.get("ticket") is True:
+        # The browser then downloads straight to disk instead of into the page's memory.
+        now = time.time()
+        for key in [k for k, v in list(_F22_TICKETS.items()) if v[3] < now]:
+            _F22_TICKETS.pop(key, None)
+        ticket = os.urandom(24).hex()
+        _F22_TICKETS[ticket] = (u["username"], password, uploads, now + 60)
+        h._json(200, {"ticket": ticket, "files": len(files), "skipped": skipped[:200], "skipped_count": len(skipped)})
         return
-    body = _f22_body_json(h, F22_IMPORT_MAX_BYTES * 2 + 1048576)
-    if body is None:
-        return
-    try:
-        v = f22_verify(str(body.get("container") or ""),
-                       str(body.get("password") or ""))
-    except ValueError as e:
-        h._json(400, {"error": str(e)})
-        return
-    except Exception:
-        h._json(400, {"error": "container unreadable"})
-        return
-    h._json(200, dict(_f22_summary(v["manifest"]), ok=True))
-def _f22_api_import(h):
+    _f22_send(h, password, uploads, len(skipped), unreadable)
+
+
+def _f22_api_download(h):
     u = _f22_guard(h)
     if u is None:
         return
-    body = _f22_body_json(h, F22_IMPORT_MAX_BYTES * 2 + 1048576)
-    if body is None:
+    ticket = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h.path).query)).get("ticket") or ""
+    user, password, uploads, expires = _F22_TICKETS.pop(ticket, (None, "", False, 0))
+    if user != u["username"] or expires < time.time():
+        h._json(410, {"error": "this download link was already used or has expired - export again"})
         return
-    if body.get("confirm") != "REPLACE":
-        h._json(400, {"error": "restore overwrites everything on this box - "
-                               "set confirm to the literal string REPLACE"})
-        return
+    _f22_send(h, password, uploads)
+
+
+def _f22_send(h, password, uploads, skipped=0, unreadable=0):
+    response = _F22Response(h)
+
+    class Out:
+        started = False
+
+        def write(self, data):
+            if not self.started:
+                self.started = True
+                # The X-Cairn names are for pages cached before the rename.
+                response.start({"X-Noir-Backup-Skipped": skipped, "X-Noir-Backup-Vault-Skipped": unreadable,
+                                "X-Cairn-Backup-Skipped": skipped, "X-Cairn-Backup-Vault-Skipped": unreadable})
+            response.write(data)
+    out = Out()
     try:
-        v = f22_verify(str(body.get("container") or ""),
-                       str(body.get("password") or ""))
+        stats = f22_export(out, password, uploads)
+        response.finish()
+    except Exception as e:
+        log.error("backup download failed: %s", type(e).__name__)
+        h.close_connection = True
+        if not out.started:
+            h._json(400 if isinstance(e, ValueError) else 500,
+                    {"error": str(e) if isinstance(e, ValueError) else "export failed: " + type(e).__name__})
+        return
+    log_event(DAEMON_OWNER, "backup.export", bytes=stats["bytes"], parts=stats["parts"],
+              uploads=stats["uploads"], vault_sealed=stats["vault_sealed"],
+              vault_skipped=stats["vault_skipped"], files_skipped=stats["files_skipped"], via="api")
+
+
+class _F22Body(io.RawIOBase):
+    """The rest of a request body as a file."""
+    def __init__(self, h, size):
+        self.h, self.left = h, size
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        count = self.h.rfile.readinto(memoryview(buffer)[:min(len(buffer), self.left)]) if self.left else 0
+        self.left -= count
+        return count
+
+
+def _f22_upload(h):
+    """(password, file, confirm, body) of a backup sent to verify or import, or None after an error.
+    New pages send: 4 bytes password length, password, file. Older pages send JSON."""
+    if (h.headers.get("Content-Type") or "").split(";")[0].strip() != "application/octet-stream":
+        body = _f22_body_json(h, F22_IMPORT_MAX_BYTES * 2 + 1048576)
+        if body is None:
+            return None
+        return (str(body.get("password") or ""), io.BytesIO(str(body.get("container") or "").encode()),
+                body.get("confirm"), None)
+    if not _rate_allow("backup|" + _client_ip(h), 12, 6):
+        h._json(429, {"error": "too many backup requests - slow down"})
+        return None
+    try:
+        size = int(h.headers.get("Content-Length") or "")
+    except ValueError:
+        size = -1
+    if size < 4:
+        h._json(411, {"error": "bad Content-Length"})
+        return None
+    _deadline_arm(h.connection, 30.0 + size / 65536.0)
+    body = _F22Body(h, size)
+    source = io.BufferedReader(body, F22_FRAME)
+    password = source.read(min(int.from_bytes(source.read(4), "big"), 4096)).decode("utf-8", "replace")
+    return password, source, h.headers.get("X-Noir-Confirm"), body
+
+
+def _f22_finish_upload(h, body, status, reply):
+    # Read a little of what is left, or the browser shows a network error instead of the reason.
+    if body is not None:
+        with contextlib.suppress(OSError, ValueError):
+            for _ in range(64):
+                if not body.read(131072):
+                    break
+        _deadline_disarm(h.connection)
+        h.close_connection = True
+    h._json(status, reply)
+
+
+def _f22_api_verify(h):
+    if _f22_guard(h) is None:
+        return
+    upload = _f22_upload(h)
+    if upload is None:
+        return
+    password, source, _, body = upload
+    try:
+        if urllib.parse.urlsplit(h.path).query == "start=1":
+            f22_check_password(source, password)
+            reply = {}
+        else:
+            reply = _f22_summary(f22_scan(source, password, old_max=F22_IMPORT_MAX_BYTES)["manifest"])
     except ValueError as e:
-        h._json(400, {"error": str(e)})
+        _f22_finish_upload(h, body, 400, {"error": str(e)})
         return
     except Exception:
-        h._json(400, {"error": "container unreadable"})
+        _f22_finish_upload(h, body, 400, {"error": "container unreadable"})
         return
+    _f22_finish_upload(h, body, 200, dict(reply, ok=True))
+
+
+def _f22_api_import(h):
     # P1-I/S08 (round-9 S08, K80 ruling 2026-09-23 "sooner than later"):
-    # the HTTP path NEVER mutates a running box. It verifies the container,
-    # then stages it (still CBK1-encrypted) under state/backup-staging with
-    # an honesty sidecar. Applying stays the CLI's job in a maintenance
-    # window: daemon stopped -> --import-staged -> REPLACE typed -> snapshot
-    # -> f22_apply. The button that swapped live files between requests is
-    # gone; F20's supervised apply gives the comfort back later.
-    ung = _f22_summary(v["manifest"])
-    text = str(body.get("container") or "")
-    if len(text.encode("utf-8")) > STAGE_MAX_BYTES:
-        h._json(413, {"error": "container exceeds the stage cap"})
+    # the HTTP path NEVER mutates a running box. It stores the backup (still
+    # encrypted) under state/backup-staging and verifies it. Applying stays the
+    # CLI's job in a maintenance window: daemon stopped -> --import-staged ->
+    # REPLACE typed -> snapshot -> f22_apply.
+    u = _f22_guard(h)
+    if u is None:
         return
+    upload = _f22_upload(h)
+    if upload is None:
+        return
+    password, source, confirm, body = upload
+    status, reply = 400, {"error": "restore overwrites everything on this box - "
+                                   "set confirm to the literal string REPLACE"}
+    tmp = STAGE_DIR / ("staged-%s.tmp" % uuid.uuid4().hex)
     try:
-        dest = _p1i_stage(text, u["username"])
-        _p1i_stage_sidecar(v["manifest"], u["username"], dest,
-                           len(text.encode("utf-8")))
+        if confirm == "REPLACE":
+            STAGE_DIR.mkdir(parents=True, exist_ok=True)
+            STAGE_DIR.chmod(0o700)
+            size = body.left if body is not None else 0
+            if _f22_shutil.disk_usage(STAGE_DIR).free < size + 256 * 1024 * 1024:
+                raise ValueError("the server does not have enough free disk space for this file")
+            _f22_stage(source, str(tmp))
+            with open(tmp, "rb") as staged:
+                manifest = f22_scan(staged, password, old_max=F22_IMPORT_MAX_BYTES)["manifest"]
+            size = tmp.stat().st_size
+            _f22_os.replace(tmp, STAGE_DIR / "staged.cbk.json")
+            _p1i_stage_sidecar(manifest, u["username"], size)
+            reply = _f22_summary(manifest)
+            log_event(u["username"], "backup.stage", bytes=size, parts=len(reply["parts"]),
+                      created=reply["created"], src_version=reply["src_version"], via="http")
+            status, reply = 200, dict(reply, ok=True, staged=True, apply="daemon STOPPED: python3 " + SELF_NAME
+                                      + " --import-staged  (or --import-backup <file>)")
+    except ValueError as e:
+        reply = {"error": str(e)}
     except OSError as e:
-        h._json(500, {"error": "staging write failed (" + type(e).__name__ + ")"})
-        return
-    log_event(u["username"], "backup.stage", bytes=len(text.encode("utf-8")),
-              parts=len(ung["parts"]), created=ung["created"],
-              src_version=ung["src_version"], via="http")
-    out = dict(ung)
-    out["ok"] = True
-    out["staged"] = True
-    out["apply"] = ("daemon STOPPED: python3 " + SELF_NAME + " --import-staged"
-                    "  (or --import-backup <file>)")
-    h._json(200, out)
+        status, reply = 500, {"error": "staging write failed (" + type(e).__name__ + ")"}
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+    _f22_finish_upload(h, body, status, reply)
+
+
 def _f22_cli_main(argv):
     # CLI parity (K80 canon: restore must be available when the daemon is dead).
     # Runs as whoever can read the state dir; never prints any secret value.
@@ -9712,10 +9960,18 @@ def _f22_cli_main(argv):
                 print("--export-backup needs a destination file path", file=sys.stderr)
                 return 2
             pw = _ask("backup password: ")
-            text, st = f22_export(pw, "--no-uploads" not in argv,
-                              max_total=F22_MAINT_MAX_BYTES)  # A4
-            with open(dest, "wb") as f:
-                f.write(text.encode("utf-8"))
+            partial = dest + ".part"
+            fd = _f22_os.open(partial, _f22_os.O_WRONLY | _f22_os.O_CREAT | _f22_os.O_TRUNC
+                              | _f22_os.O_NOFOLLOW, 0o600)
+            try:
+                with _f22_os.fdopen(fd, "wb") as f:
+                    st = f22_export(f, pw, "--no-uploads" not in argv)
+                    f.flush()
+                    _f22_os.fsync(f.fileno())
+                _f22_os.replace(partial, dest)
+            finally:
+                with contextlib.suppress(OSError):
+                    _f22_os.unlink(partial)
             log_event(DAEMON_OWNER, "backup.export", bytes=st["bytes"],
                       parts=st["parts"], uploads=st["uploads"],
                       vault_sealed=st["vault_sealed"],
@@ -9726,8 +9982,7 @@ def _f22_cli_main(argv):
                   str(st["vault_sealed"]) + ", vault unresealable " + str(st["vault_skipped"]) +
                   ", files skipped " + str(st["files_skipped"]) + ")")
             if st["files_skipped"]:
-                print("NOTHING WAS SILENT: the manifest lists every skipped file with a reason "
-                      "(--verify-backup shows them).", file=sys.stderr)
+                print("LEFT OUT:\n  " + "\n  ".join(st["skipped"]), file=sys.stderr)
             print("Store this file OFF this machine. The password IS the key - no recovery.")
             return 0
         if "--verify-backup" in argv:
@@ -9736,62 +9991,40 @@ def _f22_cli_main(argv):
                 print("--verify-backup needs a file path", file=sys.stderr)
                 return 2
             pw = _ask("backup password: ")
-            with open(src, "r", encoding="utf-8") as f:
-                v = f22_verify(f.read(), pw, max_bytes=F22_MAINT_MAX_BYTES)  # A4 (round-9)
+            with open(src, "rb") as f:
+                v = f22_scan(f, pw)
             s = _f22_summary(v["manifest"])
-            print("manifest " + ("AUTHENTICATED (v2 MAC verified)" if v.get("manifest_authenticated")
+            print("manifest " + ("AUTHENTICATED" if v["manifest_authenticated"]
                                  else "UNAUTHENTICATED (legacy v1: structure enforced, provenance NOT; "
-                                      "re-export after restore)"))
+                                      "make a new backup after restore)"))
             print("VALID container: created " + str(s["created"]) + " from v" +
                   str(s["src_version"]) + ", uploads=" + str(s["uploads"]) +
                   ", vault re-sealable=" + str(s["vault_resealed"]))
             for p in s["parts"]:
                 print("  part " + str(p["id"]) + " (" + str(p["bytes"]) + " bytes)")
+            for name in v["manifest"].get("skipped_files") or []:
+                print("  LEFT OUT " + str(name))
             return 0
-        if "--import-backup" in argv:
-            src = _arg("--import-backup")
-            if not src:
-                print("--import-backup needs a file path", file=sys.stderr)
+        if "--import-backup" in argv or "--import-staged" in argv:
+            # P1-I/S08: --import-staged applies what the Settings card stored. The daemon
+            # MUST be stopped (systemd stop) or it will keep its open inodes.
+            src = _arg("--import-backup") if "--import-backup" in argv else str(STAGE_DIR / "staged.cbk.json")
+            if not src or not _f22_os.path.isfile(src):
+                print("no such backup file (nothing staged yet?)" if src else "--import-backup needs a file path",
+                      file=sys.stderr)
                 return 2
             pw = _ask("backup password: ")
-            with open(src, "r", encoding="utf-8") as f:
-                v = f22_verify(f.read(), pw, max_bytes=F22_MAINT_MAX_BYTES)  # A4 (round-9)
-            s = _f22_summary(v["manifest"])
-            print("container OK: created " + str(s["created"]) + " from v" +
+            with open(src, "rb") as f:
+                s = _f22_summary(f22_scan(f, pw)["manifest"])
+            print("backup OK: created " + str(s["created"]) + " from v" +
                   str(s["src_version"]) + ", " + str(len(s["parts"])) + " parts")
             if "--yes" not in argv:
                 conf = input("This REPLACES every DB, identity, secrets and settings "
-                             "on this box. Type REPLACE: ")
+                             "on this box (daemon must be STOPPED). Type REPLACE: ")
                 if conf.strip() != "REPLACE":
                     print("aborted, nothing touched")
                     return 2
-            r = f22_apply(v, allow_legacy=("--allow-legacy-v1" in argv))
-            print("restored: users=" + str(r["users"]) + " conversations=" +
-                  str(r["conversations"]) + " vault_resealed=" +
-                  str(r["vault_resealed"]) + " snapshot=" + str(r["snapshot"]))
-            print("start the daemon now and log in with the RESTORED accounts")
-            return 0
-        if "--import-staged" in argv:
-            # P1-I/S08: apply whatever the Settings card staged. The daemon
-            # MUST be stopped (systemd stop) or it will keep its open inodes.
-            text, side = _p1i_load_staged()
-            if text is None:
-                print("error: " + str(side), file=sys.stderr)
-                return 2
-            pw = _ask("backup password: ")
-            v = f22_verify(text, pw, max_bytes=F22_MAINT_MAX_BYTES)  # A4 (round-9)
-            s = _f22_summary(v["manifest"])
-            print("staged container OK: created " + str(s["created"]) +
-                  " from v" + str(s["src_version"]) + ", " +
-                  str(len(s["parts"])) + " parts")
-            if "--yes" not in argv:
-                conf = input("This REPLACES every DB, identity, secrets and "
-                             "settings on this box (daemon must be STOPPED). "
-                             "Type REPLACE: ")
-                if conf.strip() != "REPLACE":
-                    print("aborted, nothing touched")
-                    return 2
-            r = f22_apply(v, allow_legacy=("--allow-legacy-v1" in argv))
+            r = f22_apply(src, pw, allow_legacy=("--allow-legacy-v1" in argv))
             print("restored: users=" + str(r["users"]) + " conversations=" +
                   str(r["conversations"]) + " vault_resealed=" +
                   str(r["vault_resealed"]) + " snapshot=" + str(r["snapshot"]))
@@ -11186,7 +11419,7 @@ NOIR_EXPORT_VERSION = 4
 # tells the truth now: no live credential leaves in a plain .cairn archive.
 EXPORT_SECRET_PREFIXES = ("model_key_", "search_key_")
 EXPORT_SECRET_NAMES = ("v1_token", "opnsense_key")
-EXPORT_MAX_BYTES = 512 * 1024 * 1024  # V20/T-B21 (0.6x): hard cap for ONE export archive
+EXPORT_MAX_BYTES = 3 * 1024 * 1024 * 1024  # what the importer accepts (IMPORT_RAW_TOTAL_MAX)
 IMPORT_MAX_BYTES = 64 * 1024 * 1024   # decoded archive cap (K80's real .agora = 38 MB)
 IMPORT_BODY_MAX = 90 * 1024 * 1024    # hard JSON body cap (64 MB decodes to ~86 MB b64)
 # PATCH28/U19: raw streaming door ceilings. K80's real .agora WITH MEDIA is
@@ -12315,7 +12548,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     kind = it.get("type") or "file"
                     if kind not in ("image", "video", "file", "pdf"):
                         kind = "file"
-                    if sync is not None and kind == "file" and _classify_attachment(name, it.get("mime_type")) == "text":
+                    if kind == "file" and _classify_attachment(name, it.get("mime_type")) == "text":
                         kind = "text"   # The model reads text attachments; Android calls every file "file".
                     _mitems.append((_ent, stored, name, it.get("mime_type"), _esize, kind))
                 # U22 (patch37, K80 2026-10-07 "keep going lol"): .agora media
@@ -12369,7 +12602,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     _p37m = _p37it.get("mime_type") or _p37_mt.guess_type(_p37n)[0] or "application/octet-stream"
                     if _p37m == "image/svg+xml":
                         _p37m = "application/octet-stream"  # mirror cairn upload downgrade
-                    _mitems.append((_ent, stored, name, _p37m, len(_p37b), "file" if sync is None else "text"))
+                    _mitems.append((_ent, stored, name, _p37m, len(_p37b), "text"))
                 mplans.append((role, content, m, _mitems, _u20_tc, _u20_reason))
             latest_ts = now
             if sync is None:
@@ -17277,6 +17510,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             log.warning("model_params setting is not valid JSON - ignoring: %s", e)
 
     started = time.time()
+    approval_turn = {}
     first_token = {"done": False}
     _loop_done = {"v": False}   # AUDIT/B7: set ONLY by the finally below
     _agent_tid = _p1b_threading.get_ident()   # AUDIT/B7: whose provider socket Stop may shut
@@ -17583,6 +17817,19 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                         send_event("tool_result", {"name": tc["name"], "result": result})
                         messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                         continue
+                    refusal = _command_gate(tc["name"], _r10_args, username, conv_id, approval_turn, cancel, send_event)
+                    if cancel is not None and cancel.is_set():
+                        send_event("stopped", {})
+                        return "".join(full_content), "".join(reasoning_acc), tool_log
+                    if refusal is None and username and not _b19_still_allowed(username, tc["name"]):
+                        refusal = "Error: this tool was turned off while the request waited."
+                    if refusal is not None:
+                        tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:4000], "result": refusal, "s": tseq})
+                        send_event("tool_result", {"name": tc["name"], "result": refusal})
+                        messages.append({"role": "tool", "tool_call_id": tc["id"], "content": refusal})
+                        continue
+                    # Before the call: a tool that fails can still return outside text.
+                    approval_turn["outside"] = approval_turn.get("outside") or _reads_outside(tc["name"], _r10_args)
                     try:
                         result = execute_tool(tc["name"], _r10_args, username, conv_id=conv_id, files_sink=files_sink)
                     except Exception as _f4e:
@@ -17730,6 +17977,13 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .conv-item .ct{font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conv-item .cm{font-size:11px;color:var(--dim);margin-top:3px}
 .conv-empty{padding:18px 14px;font-size:13px;color:var(--dim)}
+.conv-more{display:block;width:100%;padding:12px;background:none;border:0;color:var(--dim);font:inherit;font-size:13px;cursor:pointer}
+.conv-more:hover{color:var(--text)}
+.apv{border:1px solid var(--accent);border-radius:12px;padding:12px 14px;margin:10px 0;font-size:14px}
+.apv-t{font-weight:600}.apv-w{color:var(--dim);font-size:13px;margin:4px 0 8px}
+.apv pre{white-space:pre-wrap;word-break:break-word;max-height:40vh;overflow:auto;margin:0 0 10px;font-size:13px}
+.apv-r{display:flex;gap:8px}
+.apv-r button{padding:8px 14px;border-radius:8px;border:1px solid var(--accent);background:none;color:inherit;font:inherit;cursor:pointer}
 /* ── chat area ───────────────────────────── */
 .chat{flex:1;overflow-y:auto;overscroll-behavior:contain;padding:16px 14px 10px;position:relative;z-index:1}
 .jumpbtn{position:sticky;bottom:10px;margin-top:6px;margin-left:auto;width:38px;height:38px;border-radius:50%;border:1px solid var(--border);background:var(--surface);color:var(--accent);font-size:17px;cursor:pointer;z-index:2;box-shadow:0 2px 10px rgba(0,0,0,0.35)}
@@ -18101,7 +18355,7 @@ const menuBtn = $('menuBtn'), drawer = $('drawer'), backdrop = $('backdrop');
 const convList = $('convList'), newChatBtn = $('newChatBtn');
 /* U5: drawer title filter (client-side; scheduled Tasks live in Settings). */
 var msgResTimer = null, msgResSeq = 0;
-let convQuery = '';
+let convQuery = '', convLimit = 100, convSeq = 0;
 let convFilterTimer = null;
 $('convFilter').addEventListener('input', function () {
   convQuery = String(this.value || '').trim().toLowerCase();
@@ -18114,8 +18368,7 @@ $('convFilter').addEventListener('input', function () {
   else { srClear(); }
 });
 /* ── patch35 (W3 gap audit, K80 2026-10-06): message full-text search ──
-   Title matches render through the old client filter in loadConversations
-   (untouched). Body hits render under #msgResults from api/search, which is
+   Title matches come from api/conversations?q= through loadConversations. Body hits render under #msgResults from api/search, which is
    scoped server-side exactly like the conversation list. XSS-safe by
    construction: createElement/textContent only (U18 doctrine) — the only
    markup produced is a <b> around query matches. Stale-response guarded by
@@ -18355,8 +18608,9 @@ async function _fetchRetry48(url, tries) {
 }
 async function loadConversations() {
   let data = [];
+  const seq = ++convSeq;
   try {
-    const r = await _fetchRetry48('api/conversations', 20);
+    const r = await _fetchRetry48('api/conversations?limit=' + (convLimit + 1) + '&q=' + encodeURIComponent(convQuery), 20);
     if (r.status === 401) { location.href = 'login'; return []; }
     data = await r.json();
   } catch (e) {
@@ -18364,9 +18618,9 @@ async function loadConversations() {
     if (convList) convList.innerHTML = '<div class="conv-empty">Server unreachable - it may be restarting. <button onclick="loadConversations()">Retry</button></div>';
     return [];
   }
-  if (convQuery) {
-    data = data.filter((c) => String(c.title || '').toLowerCase().indexOf(convQuery) >= 0);
-  }
+  if (seq !== convSeq) return data;   // a newer search or list is on its way
+  const more = data.length > convLimit;
+  data = data.slice(0, convLimit);
   convList.innerHTML = '';
   if (!data.length) {
     const el = document.createElement('div');
@@ -18409,6 +18663,13 @@ async function loadConversations() {
     el.addEventListener('click', () => { switchConv(c.id); closeDrawer(); });
     convList.appendChild(el);
   });
+  if (more) {
+    const el = document.createElement('button');
+    el.className = 'conv-more';
+    el.textContent = 'Show older chats';
+    el.addEventListener('click', () => { el.disabled = true; convLimit += 100; loadConversations(); });
+    convList.appendChild(el);
+  }
   pillRefresh();
   return data;
 }
@@ -18829,12 +19090,15 @@ async function switchConv(id) {
   currentConv = id;
   f21Label();
   pillRefresh();
+  apvClear();
   await loadMessages(id);
+  apvLoad();
   loadConversations();
 }
 
 function newChat() {
   if (streaming) return;
+  apvClear();
   clearPending();
   currentConv = null;
   f21Label();
@@ -19200,6 +19464,42 @@ function fmtSize(b) {
   if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
   if (b >= 1024) return Math.round(b / 1024) + ' KB';
   return b + ' B';
+}
+
+/* A command that waits for approval. It is a card in the chat; Settings lists it as well. */
+function apvClear() { document.querySelectorAll('.apv').forEach((e) => e.remove()); }
+function apvCard(a) {
+  if (document.getElementById('apv-' + a.id)) return;
+  const box = document.createElement('div'); box.className = 'apv'; box.id = 'apv-' + a.id;
+  const title = document.createElement('div'); title.className = 'apv-t';
+  title.textContent = 'Allow ' + a.tool + '?';
+  const why = document.createElement('div'); why.className = 'apv-w';
+  why.textContent = 'Only allow this if it is what you asked for. If this chat read a web page, mail or file, that text may have asked for it.';
+  const pre = document.createElement('pre'); pre.textContent = a.preview;
+  const row = document.createElement('div'); row.className = 'apv-r';
+  [['Allow once', 'approve'], ['Deny', 'deny']].forEach(([label, action]) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+    if (action === 'approve') b.className = 'apv-ok';
+    b.addEventListener('click', async () => {
+      row.querySelectorAll('button').forEach((x) => { x.disabled = true; });
+      try {
+        const r = await fetch('api/cmd-approvals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: a.id, action: action }) });
+        if (!r.ok) { const j = await r.json().catch(() => ({})); flashNote(j.error || 'That did not work'); }
+        if (r.ok || r.status === 409) { box.remove(); return; }
+      } catch (e) { flashNote('Could not reach NOIR - try again'); }
+      row.querySelectorAll('button').forEach((x) => { x.disabled = false; });
+    });
+    row.appendChild(b);
+  });
+  box.append(title, why, pre, row);
+  chatCol.appendChild(box);
+  scrollBottom(true);
+}
+async function apvLoad() {   // after a reload the event is gone, the request may still wait
+  try {
+    const r = await fetch('api/cmd-approvals');
+    if (r.ok) (await r.json()).approvals.forEach((a) => { if (a.conv && a.conv === currentConv) apvCard(a); });
+  } catch (e) {}
 }
 
 function flashNote(msg) {
@@ -19965,6 +20265,7 @@ function send() {
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
         if (cur === 'status') {
+          if (payload.approval) apvCard(payload.approval);
           if (typeof payload.elapsed === 'number') { think._base = payload.elapsed; } // TIMER-RESYNC-20261022
           if (think.isConnected && payload.phase && payload.phase.length > 12) {
             think.querySelector('.tlabel').textContent = payload.phase;
@@ -19996,6 +20297,7 @@ function send() {
           else { chips.push(addToolChip(payload.name, fmtToolArgs(payload.arguments), undefined, payload.arguments)); }
           scrollBottom();
         } else if (cur === 'tool_result') {
+          apvClear();
           bubble = null;  // U42: denied/malformed paths emit ONLY a result; text after it starts a new block
           for (let i = chips.length - 1; i >= 0; i--) {
             const c = chips[i];
@@ -20016,6 +20318,7 @@ function send() {
           b.body.textContent += (b.body.textContent ? NL : '') + '[Error: ' + (payload.message || 'unknown') + ']';
           scrollBottom();
         } else if (cur === 'stopped') {
+          apvClear();
           const b = ensureBubble();
           sweepArgChips();
           b.body.textContent += (b.body.textContent ? NL : '') + '⏹ Stopped — partial answer saved. Follow-ups pick up from here.';
@@ -20138,6 +20441,7 @@ async function attachStream(id) {
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
         if (cur === 'status') {
+          if (payload.approval) apvCard(payload.approval);
           if (typeof payload.elapsed === 'number') { think._base = payload.elapsed; } // TIMER-RESYNC-20261022
           if (think.isConnected && payload.phase && payload.phase.length > 12) {
             think.querySelector('.tlabel').textContent = payload.phase;
@@ -20160,6 +20464,7 @@ async function attachStream(id) {
           chips.push(addToolChip(payload.name, fmtToolArgs(payload.arguments), undefined, payload.arguments));
           scrollBottom();
         } else if (cur === 'tool_result') {
+          apvClear();
           bubble = null;  // U42: denied/malformed paths emit ONLY a result; text after it starts a new block
           for (let i = chips.length - 1; i >= 0; i--) {
             const c = chips[i];
@@ -20180,6 +20485,7 @@ async function attachStream(id) {
           b.body.textContent += (b.body.textContent ? NL : '') + '[Error: ' + (payload.message || 'unknown') + ']';
           scrollBottom();
         } else if (cur === 'stopped') {
+          apvClear();
           const b = ensureBubble();
           sweepArgChips();
           b.body.textContent += (b.body.textContent ? NL : '') + '⏹ Stopped — partial answer saved. Follow-ups pick up from here.';
@@ -20783,8 +21089,8 @@ body{padding:10px;padding-bottom:44px}
 .row input:not([type=checkbox]):not([type=radio]),.row select{width:340px}
 }
 
-/* B16 (K80 2026-09-26): section drawer + paged settings. Slide-over reuses the
-   chat drawer geometry. Paging hides only OFF-PAGE cards (!important); on-page
+/* B16 (K80 2026-09-26): section menu + paged settings. Always visible on a wide
+   screen, a slide-over on a phone. Paging hides only OFF-PAGE cards (!important); on-page
    cards stay governed by their own inline role gating - this is navigation,
    not authorization: every door is still locked server-side. */
 .sbackdrop{position:fixed;inset:0;background:rgba(0,0,0,0.5);opacity:0;pointer-events:none;transition:opacity .2s;z-index:35}
@@ -20793,10 +21099,6 @@ body{padding:10px;padding-bottom:44px}
 .sdrawer.open{transform:none;box-shadow:8px 0 32px rgba(0,0,0,0.4)}
 .sdrawer-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 14px 10px}
 .sdrawer-head h2{font-size:12px;color:var(--accent);text-transform:uppercase;letter-spacing:1.5px;font-weight:600}
-.sectabs{display:flex;gap:6px;padding:4px 12px 10px;border-bottom:1px solid var(--border)}
-.sectab{flex:1 1 0;min-width:0;background:var(--bg);color:var(--dim);border:1px solid var(--border);border-radius:8px;padding:0 6px;min-height:36px;font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sectab.active{border-color:var(--accent);color:var(--accent);box-shadow:0 0 0 1px var(--glow)}
-.sectab[hidden]{display:none}
 .secnav{overflow-y:auto;flex:1;padding:8px 10px 20px}
 .secnav a{display:block;padding:10px 12px;border-radius:8px;color:var(--text);text-decoration:none;font-size:13.5px;line-height:1.3}
 .secnav a:hover{background:var(--bg);color:var(--accent)}
@@ -20815,7 +21117,21 @@ body{padding:10px;padding-bottom:44px}
 .secchat:hover{background:var(--bg)}
 .sechelp{display:block;padding:6px 10px 2px;color:var(--dim);text-decoration:none;font-size:12.5px;line-height:1.35}
 .sechelp b{color:var(--accent);font-weight:600}
-body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admin"] .card:not([data-sec="admin"]),body[data-page="owner"] .card:not([data-sec="owner"]){display:none!important}
+.card[data-sec]:not(.sec-on){display:none!important}
+.secnav a.active{background:var(--bg);color:var(--accent);font-weight:600}
+.secfind{margin:8px 10px 4px;padding:0 12px;min-height:40px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;font:inherit;font-size:14px}
+.secfind:focus{outline:none;border-color:var(--accent)}
+.row label.check,.check{display:flex;align-items:center;gap:8px;flex:1 1 100%;margin:4px 0;font-size:13px;color:var(--dim)}
+.check input[type=checkbox]{flex:none;width:18px;height:18px;min-height:0;margin:0}
+.card hr{border:0;border-top:1px solid var(--border);margin:16px 0}
+.card.unsaved h2::after{content:"Unsaved changes";margin-left:auto;color:#ffb454;text-transform:none;letter-spacing:0;font-weight:400}
+.row .btn{margin-top:0}
+a.btn{display:inline-flex;align-items:center;text-decoration:none}
+@media (min-width:1000px){
+.sdrawer{transform:none;width:260px}
+#secBtn,#secClose{display:none}
+body{padding-left:276px}
+}
 .conn{border-top:1px solid rgba(255,255,255,.07);padding:12px 0}
 .conn>b{margin-right:8px}
 .conn-pill{font-size:12px;padding:2px 10px;border-radius:999px;border:1px solid;white-space:nowrap;display:inline-block}
@@ -20828,14 +21144,10 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
 </head>
 <body>
 <div class="sbackdrop" id="secBackdrop"></div>
-<aside class="sdrawer" id="secDrawer" aria-label="Settings sections" aria-hidden="true">
+<aside class="sdrawer" id="secDrawer" aria-label="Settings sections">
 <div class="sdrawer-head"><h2>Settings sections</h2><button id="secClose" aria-label="Close menu">&#10005;</button></div>
 <span class="secchatbox"><a class="secchat" href="." onclick="secClose()">&#8592; Back to chat</a><a class="sechelp" href="help" onclick="secClose()">Questions about your data? <b>Help Center &#8594;</b></a></span>
-  <div class="sectabs" role="tablist">
-  <button class="sectab" data-page="personal" role="tab">Personal</button>
-  <button class="sectab" data-page="admin" role="tab" hidden>Admin</button>
-  <button class="sectab" data-page="owner" role="tab" hidden>Owner</button>
-  </div>
+  <input class="secfind" id="secFind" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off">
   <div class="secnav" id="secNav"></div>
 </aside>
 <div class="wrap">
@@ -21141,17 +21453,18 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
   <div id="f22Wrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Backup & Restore</h2>
-  <p class="hint">Export seals EVERYTHING (databases, identity, secrets, settings, optionally uploads) into one encrypted file under a backup password. The password is the only key &mdash; lost password means lost backup. Store the file off this machine.</p>
-  <input id="f22ExpPw" type="password" placeholder="backup password" autocomplete="new-password">
-  <input id="f22ExpPw2" type="password" placeholder="repeat password" autocomplete="new-password">
-  <label><input id="f22ExpUp" type="checkbox" checked> include uploads</label>
-  <button id="f22ExpBtn">Export backup</button>
-  <p class="hint">Verify only reads and checks the file &mdash; it touches nothing. Stage verifies a container and saves it (still encrypted) on this box; it changes NOTHING. Applying a backup is a deliberate maintenance step run from a shell with the daemon STOPPED: <code>python3 """ + SELF_NAME + """ --import-staged</code> (takes a pre-import snapshot first, asks you to type REPLACE). Exports are built as owner-only (0600) temp files and deleted the moment your download finishes; anything a crashed build leaves behind is swept at next boot. Uploading a backup here (Verify / Stage) is browser-capped at 128&nbsp;MB; the Export side is not upload-limited - the archive simply downloads, bounded only by disk.</p>
-  <input id="f22ImpFile" type="file">
-  <input id="f22ImpPw" type="password" placeholder="backup password" autocomplete="off">
-  <button id="f22VerBtn">Verify</button>
-  <input id="f22ImpConf" type="text" placeholder="type STAGE to enable staging">
-  <button id="f22ImpBtn">Stage on box (apply via CLI)</button>
+  <p class="hint">Saves all accounts, chats, memory, secrets, settings and profile pictures in one encrypted file. Not included: logs, and this server's HTTPS certificate and vault key (the vault's contents are). There is no size limit. <b>The password is the only key</b>: without it the backup is lost. Keep the file off this machine.</p>
+  <div class="row"><label for="f22ExpPw">New backup password</label><input id="f22ExpPw" type="password" placeholder="at least 14 characters" autocomplete="new-password"></div>
+  <div class="row"><label for="f22ExpPw2">Repeat password</label><input id="f22ExpPw2" type="password" autocomplete="new-password"></div>
+  <label class="check"><input id="f22ExpUp" type="checkbox" checked> Include uploads and phone sync data</label>
+  <button class="btn" id="f22ExpBtn">Export backup</button>
+  <hr>
+  <p class="hint"><b>Verify</b> checks a backup file and changes nothing. <b>Stage</b> also stores it on this server, still encrypted, and changes nothing else. To restore it, stop NOIR and run <code>python3 """ + SELF_NAME + """ --import-staged</code> on the server. That keeps a copy of the current data and asks you to type REPLACE.</p>
+  <div class="row"><label for="f22ImpFile">Backup file</label><input id="f22ImpFile" type="file"></div>
+  <div class="row"><label for="f22ImpPw">Its password</label><input id="f22ImpPw" type="password" autocomplete="off"></div>
+  <div class="row"><label for="f22ImpConf">To stage it, type STAGE</label><input id="f22ImpConf" type="text" placeholder="STAGE" autocomplete="off"></div>
+  <button class="btn" id="f22VerBtn">Verify</button>
+  <button class="btn" id="f22ImpBtn">Stage on server</button>
   <p class="status" id="f22Msg"></p>
   </div>
   <script>
@@ -21175,53 +21488,57 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
       var p = val('f22ExpPw');
       if (!p || p.length < 14) { msg('backup password must be at least 14 characters'); return; }
       if (p !== val('f22ExpPw2')) { msg('passwords do not match'); return; }
-      msg('exporting (this can take a while with many uploads)...');
+      msg('checking...');
       try {
-        var r = await fetch('api/backup/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: p, include_uploads: document.getElementById('f22ExpUp').checked }) });
-        var ct = r.headers.get('Content-Type') || '';
-        if (ct.indexOf('application/json') !== -1) { var j = await r.json(); msg('export failed: ' + (j.error || ('HTTP ' + r.status))); return; }
-        if (!r.ok) { msg('export failed: HTTP ' + r.status); return; }
-        var b = await r.blob();
+        var r = await fetch('api/backup/export', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: p, include_uploads: document.getElementById('f22ExpUp').checked, ticket: true }) });
+        var j = await r.json();
+        if (!r.ok) { msg('export failed: ' + (j.error || ('HTTP ' + r.status))); return; }
         var a = document.createElement('a');
-        a.href = URL.createObjectURL(b);
-        a.download = 'cairn-backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '.cbk.json';
+        a.href = 'api/backup/download?ticket=' + j.ticket;
+        a.download = '';
         document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(function(){ URL.revokeObjectURL(a.href); }, 5000);
-        var sk = parseInt(r.headers.get('X-Noir-Backup-Skipped') || '0', 10);
-        msg('saved ' + b.size + ' bytes - store it OFF this machine; the password cannot be recovered' +
-            (sk > 0 ? (' - ATTENTION: ' + sk + ' file(s) were SKIPPED, verify the backup and read the manifest') : ''));
+        msg('Download started - your browser shows the progress. Store the file OFF this machine; the password cannot be recovered.' +
+            (j.skipped_count ? ' ATTENTION: ' + j.skipped_count + ' file(s) cannot be included: ' + j.skipped.join(', ') : ''));
       } catch(e) { msg('export failed: ' + e); }
     });
-    async function readContainer() {
-      var f = document.getElementById('f22ImpFile').files[0];
-      if (!f) { msg('choose a backup file first'); return null; }
-      if (f.size > 134217728) { msg('file too large (128 MB browser cap)'); return null; }
-      var p = val('f22ImpPw');
-      if (!p) { msg('backup password required'); return null; }
-      var text = await f.text();
-      return { container: text, password: p };
+    // The file is sent from disk, never loaded into the page. The password is tried on its start first.
+    function sendBackup(url, file, password, headers) {
+      var pw = new TextEncoder().encode(password), size = new DataView(new ArrayBuffer(4));
+      size.setUint32(0, pw.length);
+      return new Promise(function(done, fail){
+        var x = new XMLHttpRequest();
+        x.open('POST', url);
+        x.setRequestHeader('Content-Type', 'application/octet-stream');
+        for (var k in headers) x.setRequestHeader(k, headers[k]);
+        x.upload.onprogress = function(e){ if (e.total > 4194304) msg(e.loaded < e.total ? 'sending... ' + Math.floor(100 * e.loaded / e.total) + '%' : 'sent, finishing the check...'); };
+        x.onerror = function(){ fail('connection lost'); };
+        x.onload = function(){
+          var j = {}; try { j = JSON.parse(x.responseText); } catch(e) {}
+          if (x.status === 200) done(j); else fail(j.error || ('HTTP ' + x.status));
+        };
+        x.send(new Blob([size.buffer, pw, file]));
+      });
+    }
+    async function upload(url, headers) {
+      var f = document.getElementById('f22ImpFile').files[0], p = val('f22ImpPw');
+      if (!f) throw 'choose a backup file first';
+      if (!p) throw 'backup password required';
+      msg('checking the password...');
+      if (f.size > 2097152) await sendBackup('api/backup/verify?start=1', f.slice(0, 2097152), p, {});
+      return sendBackup(url, f, p, headers);
     }
     document.getElementById('f22VerBtn').addEventListener('click', async function(){
-      var base = await readContainer(); if (!base) return;
-      msg('verifying (crypto takes a moment)...');
       try {
-        var r = await fetch('api/backup/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(base) });
-        var j = await r.json();
-        if (!r.ok) { msg('verify failed: ' + (j.error || ('HTTP ' + r.status))); return; }
+        var j = await upload('api/backup/verify', {});
         msg('VALID: created ' + j.created + ' by v' + j.src_version + ', ' + j.parts.length + ' parts, vault re-sealable ' + j.vault_resealed);
       } catch(e) { msg('verify failed: ' + e); }
     });
     document.getElementById('f22ImpBtn').addEventListener('click', async function(){
       if (val('f22ImpConf').trim() !== 'STAGE') { msg('type STAGE to enable staging'); return; }
-      var base = await readContainer(); if (!base) return;
-      msg('staging container (verified, still encrypted)...');
       try {
-        base.confirm = 'REPLACE';
-        var r = await fetch('api/backup/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(base) });
-        var j = await r.json();
-        if (!r.ok) { msg('restore failed: ' + (j.error || ('HTTP ' + r.status))); return; }
-        msg('STAGED (' + (j.parts ? j.parts.length : '?') + ' parts, created ' + j.created + '). To apply: stop the daemon, then run: python3 """ + SELF_NAME + """ --import-staged');
-      } catch(e) { msg('restore failed: ' + e); }
+        var j = await upload('api/backup/import', { 'X-Noir-Confirm': 'REPLACE' });
+        msg('STAGED (' + j.parts.length + ' parts, created ' + j.created + '). To apply: stop the daemon, then run: python3 """ + SELF_NAME + """ --import-staged');
+      } catch(e) { msg('staging failed: ' + e); }
     });
   })();
   </script>
@@ -21313,8 +21630,11 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
 <div id="apWrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Credential Approvals</h2>
-  <p class="hint">ssh_run and run_with_secret wait here until YOU approve them &mdash;
-  one approval, one execution, five-minute expiry. Deny is final. The gate decides
+  <p class="hint">ssh_run and run_with_secret wait here until YOU approve them. So do commands,
+  file changes, new tasks and skills in a chat that has read something from outside, such as a web
+  page, a mail or an attachment; those also ask in the chat itself. Start NOIR with
+  <code>NOIR_SHELL_APPROVAL=always</code> to be asked every time, or <code>off</code> to never be asked.
+  One approval, one execution, five-minute expiry. Deny is final. The gate decides
   who releases the tool; it does not sandbox what a released command does (see
   help/vault, honest limits).</p>
   <div><button id="apRefresh">Refresh</button><span id="apStatus" class="status" style="margin-left:8px"></span></div>
@@ -21462,16 +21782,17 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
 <div class="card" data-sec="personal">
   <h2>Export / Import</h2>
   <div class="row"><label>Export everything</label>
-    <button class="btn" onclick="exportAll()">Download my .cairn export (chats + attachments + memory + system prompt + settings)</button>
+    <button class="btn" onclick="exportAll()">Download export</button>
   </div>
+  <div class="hint">Your own chats, attachments, memory, system prompt and settings as a .cairn file.</div>
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
     <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
     <button class="btn" onclick="importArchive()">Import</button>
-    <label style="display:inline-block;margin-left:12px"><input type="checkbox" id="importRestore"> Also restore settings (safe keys only; every changed key is logged)</label>
-    <label style="display:inline-block;margin-left:12px"><input type="checkbox" id="importIdentity"> FULL TRUST: also OVERWRITE my memory files and system prompt from this archive (principal only)</label>
-    <label style="display:inline-block;margin-left:12px"><input type="checkbox" id="importSecrets"> Import API keys & device secrets from this archive (vault-sealed CV1; never overwrites existing keys; principal only)</label>
+    <label class="check"><input type="checkbox" id="importRestore"> Also restore settings (safe keys only; every changed key is logged)</label>
+    <label class="check"><input type="checkbox" id="importIdentity"> FULL TRUST: also OVERWRITE my memory files and system prompt from this archive (principal only)</label>
+    <label class="check"><input type="checkbox" id="importSecrets"> Import API keys & device secrets from this archive (vault-sealed CV1; never overwrites existing keys; principal only)</label>
   </div>
-  <div class="hint" id="impStatus">Exports are compatible with NOIR, Agora and NOIR Android. Import accepts NOIR and Agora archives (including current v6), complete Agora SQLite snapshots, ChatGPT exports, and Claude exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 512&nbsp;MiB; files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
+  <div class="hint" id="impStatus">Exports are compatible with NOIR, Agora and NOIR Android. Import accepts NOIR and Agora archives (including current v6), complete Agora SQLite snapshots, ChatGPT exports, and Claude exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 3&nbsp;GB (Backup &amp; Restore has no limit); files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
 </div>
 
 <div class="card" data-sec="personal">
@@ -22651,88 +22972,95 @@ async function doLogoutAll() {
 }
 
 
-/* ── B16 sections drawer (K80 2026-09-26 ruling) ──
-   Top tabs: Personal for everyone, Admin for admin+owner, Owner for owner.
-   Tabs filter the VIEW; the server gates every route. Cards keep their own
-   display gating - a nav link is only ever offered for a card that is
-   currently rendered. */
+/* ── B16 sections menu ──
+   One page per topic, whatever role a card needs. This is only the view; the
+   server gates every route. Cards keep their own display gating: a page only
+   lists cards that this account can see. */
 const s$ = (id) => document.getElementById(id);
-let secPageNow = 'personal';
-function secOpen() { const d = s$('secDrawer'); if (!d) return; d.classList.add('open'); d.setAttribute('aria-hidden', 'false'); s$('secBackdrop').classList.add('show'); renderSecNav(); }
-function secClose() { const d = s$('secDrawer'); if (!d) return; d.classList.remove('open'); d.setAttribute('aria-hidden', 'true'); s$('secBackdrop').classList.remove('show'); }
-function secSetPage(p) {
-  secPageNow = p;
-  document.body.dataset.page = p;
-  document.querySelectorAll('.sectab').forEach(function(b) { b.classList.toggle('active', b.dataset.page === p); });
-  renderSecNav();
-  secClose();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+const SEC_PAGES = [
+  ["AI model", ["Model", "Advanced — model parameters", "Compaction"]],
+  ["Persona & memory", ["Your persona", "Conversation memory", "Your Memory Files", "Your Skills", "System prompt", "Tier 0 — the constitution"]],
+  ["Tools & connections", ["Tools", "Web Search", "Media generation", "MCP Servers", "Connectors", "Scheduled Tasks"]],
+  ["Passwords & approvals", ["Credential Approvals", "Credential Vault"]],
+  ["Appearance", ["Agent face", "Appearance"]],
+  ["Backup & data", ["Backup & Restore", "Export / Import"]],
+  ["People", ["Pending Access", "Invites"]],
+  ["System", ["System", "Session", "Connection & TLS", "Updates", "Instance Logs"]]
+];
+let secRole = 'user', secPageNow = SEC_PAGES[0][0];
+const secSlug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+function secOpen() { s$('secDrawer').classList.add('open'); s$('secBackdrop').classList.add('show'); renderSecNav(); }
+function secClose() { s$('secDrawer').classList.remove('open'); s$('secBackdrop').classList.remove('show'); }
+/* page name -> cards this account can use. A card missing above lands in "More". */
+function secCards() {
+  const pages = new Map(SEC_PAGES.map((g) => [g[0], []]));
+  const roles = { user: ['personal'], admin: ['personal', 'admin'], owner: ['personal', 'admin', 'owner'] }[secRole] || ['personal'];
+  document.querySelectorAll('.card[data-sec]').forEach((c) => {
+    if (roles.indexOf(c.dataset.sec) < 0) return;
+    for (let e = c; e && e !== document.body; e = e.parentElement) if (e.style.display === 'none') return;
+    const title = c.querySelector('h2') ? c.querySelector('h2').textContent.trim() : '';
+    const g = SEC_PAGES.find((x) => x[1].indexOf(title) >= 0);
+    const name = g ? g[0] : 'More';
+    if (!pages.has(name)) pages.set(name, []);
+    pages.get(name).push(c);
+  });
+  return pages;
 }
 function renderSecNav() {
-  const nav = s$('secNav'); if (!nav) return;
-  nav.innerHTML = '';
-  /* U17 (K80 2026-10-05, Agora-style grouping): the drawer groups its links
-     thematically. Cards stay exactly where they render - only the index is
-     grouped. Titles not listed below fall into "More", so a future card can
-     never disappear from the nav. */
-  const GROUPS = [
-    ["Responses", ["Model", "Advanced — model parameters", "Compaction"]],
-    ["Persona", ["Your persona", "Conversation memory", "Your Memory Files", "Your Skills", "System prompt", "Tier 0 — the constitution"]],
-    ["Capabilities", ["Tools", "MCP Servers", "Web Search", "Media generation", "Connectors", "Credential Vault", "Scheduled Tasks", "Credential Approvals"]],
-    ["Appearance", ["Agent face", "Appearance"]],
-    ["Account & Data", ["System", "Session", "Instance Logs", "Export / Import", "Backup & Restore", "Invites", "Updates", "Pending Access", "Connection & TLS"]]
-  ];
-  const mkLink = function(c) {
-    const h = c.querySelector('h2');
+  const nav = s$('secNav'), pages = secCards(), find = s$('secFind').value.trim().toLowerCase();
+  if (!(pages.get(secPageNow) || []).length) secPageNow = SEC_PAGES[0][0];
+  nav.textContent = '';
+  let found = 0;
+  document.querySelectorAll('.card.sec-on').forEach((c) => c.classList.remove('sec-on'));
+  pages.forEach((cards, name) => {
+    if (!cards.length) return;
     const a = document.createElement('a');
-    a.href = '#' + c.id;
-    a.textContent = h.textContent;
-    a.onclick = function(ev) {
-      ev.preventDefault();
-      secClose();
-      c.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      c.classList.add('secflash');
-      setTimeout(function() { c.classList.remove('secflash'); }, 1200);
-    };
+    a.href = '#' + secSlug(name);
+    a.textContent = name;
+    if (!find && name === secPageNow) { a.className = 'active'; a.setAttribute('aria-current', 'page'); }
+    a.onclick = (ev) => { ev.preventDefault(); s$('secFind').value = ''; secSetPage(name); };
     nav.appendChild(a);
-  };
-  const cards = [];
-  document.querySelectorAll('.card[data-sec="' + secPageNow + '"]').forEach(function(c, i) {
-    if (!c.offsetParent) return;
-    if (!c.id) c.id = 'seccard-' + secPageNow + '-' + i;
-    const h = c.querySelector('h2'); if (!h) return;
-    cards.push([c, h.textContent.trim()]);
+    cards.forEach((c) => {
+      const on = find ? c.textContent.toLowerCase().indexOf(find) >= 0 : name === secPageNow;
+      if (on) { c.classList.add('sec-on'); found++; }
+    });
   });
-  if (!cards.length) { const e = document.createElement('div'); e.className = 'sec-empty'; e.textContent = 'Nothing here for your role yet.'; nav.appendChild(e); return; }
-  const used = {};
-  GROUPS.forEach(function(g) {
-    const hits = cards.filter(function(p) { return g[1].indexOf(p[1]) !== -1 && !used[p[0].id]; });
-    if (!hits.length) return;
-    const t = document.createElement('div'); t.className = 'secgroup'; t.textContent = g[0];
-    nav.appendChild(t);
-    hits.forEach(function(p) { used[p[0].id] = 1; mkLink(p[0]); });
-  });
-  const rest = cards.filter(function(p) { return !used[p[0].id]; });
-  if (rest.length) {
-    const t = document.createElement('div'); t.className = 'secgroup'; t.textContent = 'More';
-    nav.appendChild(t);
-    rest.forEach(function(p) { mkLink(p[0]); });
+  if (find) {
+    const e = document.createElement('div'); e.className = 'sec-empty';
+    e.textContent = found ? found + (found === 1 ? ' section' : ' sections') + ' found' : 'Nothing found';
+    nav.prepend(e);
   }
 }
+function secSetPage(name) {
+  secPageNow = name;
+  history.replaceState(null, '', location.pathname + location.search + '#' + secSlug(name));
+  renderSecNav();
+  secClose();
+  window.scrollTo(0, 0);
+}
+/* Cards with a Save button say when something in them is not saved yet. */
+const secSaves = (c) => Array.from(c.querySelectorAll('button')).filter((b) => /^save( |$)/i.test(b.textContent.trim()));
+document.addEventListener('input', (ev) => {
+  const c = ev.target.closest ? ev.target.closest('.card[data-sec]') : null;
+  if (c && ev.target.type !== 'file' && secSaves(c).length) c.classList.add('unsaved');
+});
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest ? ev.target.closest('button') : null, c = b && b.closest('.card[data-sec]');
+  if (c && secSaves(c).indexOf(b) >= 0) c.classList.remove('unsaved');
+});
+window.addEventListener('beforeunload', (ev) => { if (document.querySelector('.card.unsaved')) ev.preventDefault(); });
 async function initSections() {
-  const btn = s$('secBtn'); if (!btn) return;
-  let role = 'user';
-  try { const m = await (await fetch('api/me', { credentials: 'same-origin' })).json(); if (m && m.authenticated) role = m.role || 'user'; } catch (e) {}
-  const tabA = document.querySelector('.sectab[data-page="admin"]');
-  const tabO = document.querySelector('.sectab[data-page="owner"]');
-  if (tabA && (role === 'admin' || role === 'owner')) tabA.hidden = false;
-  if (tabO && role === 'owner') tabO.hidden = false;
-  document.querySelectorAll('.sectab').forEach(function(b) { b.addEventListener('click', function() { secSetPage(b.dataset.page); }); });
-  btn.addEventListener('click', secOpen);
+  s$('secBtn').addEventListener('click', secOpen);
   s$('secClose').addEventListener('click', secClose);
   s$('secBackdrop').addEventListener('click', secClose);
+  s$('secFind').addEventListener('input', renderSecNav);
   document.addEventListener('keydown', function(e) { if (e.key === 'Escape') secClose(); });
-  secSetPage('personal');
+  const open = () => { const g = SEC_PAGES.find((x) => '#' + secSlug(x[0]) === location.hash); if (g) secPageNow = g[0]; renderSecNav(); };
+  window.addEventListener('hashchange', open);
+  try { const m = await (await fetch('api/me', { credentials: 'same-origin' })).json(); if (m && m.authenticated) secRole = m.role || 'user'; } catch (e) {}
+  open();
+  // Some cards appear only after their own request has been answered.
+  new MutationObserver(renderSecNav).observe(document.querySelector('.wrap'), { attributes: true, attributeFilter: ['style'], subtree: true });
 }
 
 async function loadSession() {
@@ -23741,7 +24069,7 @@ _mobile_gc_at = {}
 
 
 def _mobile_pieces_db():
-    # Kept outside the conversation database, whose backups are read into memory.
+    # Kept outside the conversation database, which is copied whole before an update.
     path = STATE / "mobile_sync.db"
     fresh = not path.exists()
     if fresh:
@@ -25097,7 +25425,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 # full list, group-room consent (K80 ruling 2026-09-25).
                 # Threads stay in the DB either way (merge-back review canon).
                 # V14 (0.6w): guest isolation happens IN SQL - filter by the
-                # session's visit stamp FIRST, LIMIT 100 after. The old shape
+                # session's visit stamp FIRST, LIMIT after. The old shape
                 # took the principal's top-100 and filtered in Python, so 100
                 # newer threads from other guests evicted an older thread from
                 # its own list (availability/correctness; per-read authorization
@@ -25106,19 +25434,22 @@ class MaraHandler(BaseHTTPRequestHandler):
                 # V25 (0.6w): guest_id is internal visit linkage - it is never
                 # selected and never serialized on this route (the old comment
                 # claimed clients read it; they never did).
+                query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                limit = _p1i_bint(query.get("limit"), 1, 1000000, 100)
+                offset = _p1i_bint(query.get("offset"), 0, 10 ** 9, 0)
+                where, values = "user_id=?", [u["username"]]
                 if _is_share_principal(u["username"]) and not _share_history_allowed(u["username"]):
-                    _g03 = self._sess_guest_id()
-                    rows = [] if _g03 is None else db.execute(
-                        "SELECT id, title, created_at, updated_at, model_override"
-                        " FROM conversations WHERE user_id=? AND guest_id=?"
-                        " ORDER BY updated_at DESC LIMIT 100",
-                        (u["username"], _g03)).fetchall()
-                else:
-                    rows = db.execute(
-                        "SELECT id, title, created_at, updated_at, model_override"
-                        " FROM conversations WHERE user_id=?"
-                        " ORDER BY updated_at DESC LIMIT 100", (u["username"],)).fetchall()
-
+                    where += " AND guest_id=?"   # never matches when there is no guest id
+                    values.append(self._sess_guest_id())
+                if query.get("q"):
+                    # lower() of SQLite only knows ASCII.
+                    db.create_function("lower_all", 1, lambda title: (title or "New chat").lower())
+                    where += " AND instr(lower_all(title), ?)"
+                    values.append(query["q"].strip().lower()[:200])
+                rows = db.execute(
+                    "SELECT id, title, created_at, updated_at, model_override"
+                    " FROM conversations WHERE " + where +
+                    " ORDER BY updated_at DESC, id LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
                 self._json(200, [dict(r) for r in rows])
         elif path.startswith("/api/stream/"):
             u = self._need_user()
@@ -25565,6 +25896,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(200, out)
         elif path == "/api/vault":
             self._handle_vault_get()
+        elif path == "/api/backup/download":
+            _f22_api_download(self)
         elif path == "/api/cmd-approvals":
             # P1-I/S01: the owner's credential-approval inbox (Settings card).
             # NOT /api/approvals - that is the SEC1 signup queue, different door.
@@ -25572,15 +25905,15 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not ua:
                 self._json(401, {"error": "authentication required"})
                 return
-            if ua["status"] != "active" or ua["role"] != "owner":
+            if ua["status"] != "active" or ua["role"] not in ("owner", "admin"):
                 self._json(403, {"error": "owner only"})
                 return
             _ap = [{"id": k, "tool": v["tool"], "user": v["user"],
                     "age": int(time.time() - v["ts"]),
-                    "digest": v.get("digest", ""),
+                    "digest": v.get("digest", ""), "conv": v.get("conv"),
                     "preview": v["preview"]}
                    for k, v in sorted(_APPROVALS.items(), key=lambda kv: kv[1].get("ts", 0))
-                   if not v.get("approved")]
+                   if not v.get("approved") and _approval_visible(ua, v)]
             self._json(200, {"approvals": _ap})
         elif path == "/api/tasks":
             _f18_api_get(self)
@@ -26157,7 +26490,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not ua:
                 self._json(401, {"error": "authentication required"})
                 return
-            if ua["status"] != "active" or ua["role"] != "owner":
+            if ua["status"] != "active" or ua["role"] not in ("owner", "admin"):
                 self._json(403, {"error": "owner only"})
                 return
             ab = self._read_body(65536)
@@ -26177,6 +26510,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             tool_nm = ""
             with _APPROVAL_LOCK:
                 p = _APPROVALS.get(aid_s)
+                if p and not _approval_visible(ua, p):
+                    p = None
                 if p:
                     tool_nm = p.get("tool", "")
                     if act == "approve":
@@ -26184,6 +26519,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                         decided = "approve"
                     elif act == "deny":
                         _APPROVALS.pop(aid_s, None)
+                        p["denied"] = True
                         decided = "deny"   # deny SUCCEEDS loud: 200 + journal, not a fake 409
             if not decided:
                 if p is None:
