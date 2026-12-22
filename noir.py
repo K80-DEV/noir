@@ -23441,6 +23441,15 @@ def _mobile_sync_append(db, cid, username, body):
 
 
 def _mobile_sync_handler(handler, path, write=False):
+    # This check deliberately ignores forwarded HTTPS headers. A TLS terminator
+    # must pass the connection through so only Android and this daemon decrypt it.
+    from ssl import SSLSocket
+    if not isinstance(handler.connection, SSLSocket):
+        handler._json(426, {"error": "mobile sync requires TLS terminated by the NOIR daemon"})
+        return
+    if path == _MOBILE_SYNC_PATH + "/transport" and not write:
+        handler._json(200, {"transport": "tls"})
+        return
     user = handler._need_user()
     if user is None:
         return
@@ -24725,7 +24734,7 @@ class MaraHandler(BaseHTTPRequestHandler):
         # else still bounces.
         if (p == "/share" or p.startswith("/share/") or p == "/api/share/login"
                 or p == "/setup" or p == "/help" or p.startswith("/help/")
-                or p.startswith("/static/")):
+                or p == _MOBILE_SYNC_PATH + "/transport" or p.startswith("/static/")):
             return False
         # P1-I/S21: whose instance is this? LOCAL truth (/etc/cairn/instance.conf),
         # never a request header.
