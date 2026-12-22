@@ -14,9 +14,9 @@ lives at `updates/<version>/cairn.py` inside its tag, and its bytes are
 attested by the signed manifest that shipped with it
 (`updates/manifest.json` at that tag):
 ```bash
-curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7i/updates/0.7i/cairn.py
+curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7j/updates/0.7j/cairn.py
 sha256sum cairn.py
-# expected: 5c904fd5b89bd468e22e51b0d5ceff2e15b8bc2594684389119f157d4b7fe99d  cairn.py (1701494 bytes)
+# expected: 5dd19fdb056400e5962d90d5428835c4111a3d7096c9b05c93ed7c262e181347  cairn.py (1718480 bytes)
 ```
 > 0.6x-era tags still ship `marahome.py` — that is the era spelling, not an
 > error. Coming from one of those? You arrive through the ferry in §8.
