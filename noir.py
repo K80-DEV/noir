@@ -248,7 +248,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7j"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
+VERSION = "0.7k"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
                    # published, so this release takes 0.7g and nonce 24 rather than colliding with it:
                    # installs accept either order, and anti-rollback makes a later 0.7f a no-op instead
                    # of a downgrade error. BUILD_SERIES/BUILD_NAME stay BASALT/GHOSTLIGHT by ruling -
@@ -1156,6 +1156,49 @@ def _add_col(db, table, col, decl):
         if "duplicate column" in str(_e).lower():
             return False
         raise
+# Prompts that come from Agora get the names that NOIR uses. The Android app follows the same
+# rule. "Agora" is also Portuguese for "now", so Portuguese text only gets the tags. Paths,
+# links, file names and the separate Agora Desktop app keep their names. Chats are never changed.
+_AGORA_TAG = re.compile(r"agora_(user_message|runtime_context|compact_control)")
+_AGORA_NAME = re.compile(r"(?<![A-Za-z0-9_/.:@-])Agora(?![A-Za-z0-9_/]|\.[A-Za-z0-9_]| Desktop)")
+_PORTUGUESE = re.compile(r"(?<![a-zà-ú])(não|você|vocês|uma|são|é)(?![a-zà-ú])")
+_NOIR_NAMED_SETTINGS = ("compaction_prompt", "title_prompt", "custom_instructions")
+
+
+def _noir_names(text):
+    text = _AGORA_TAG.sub(r"noir_\1", text)
+    return text if _PORTUGUESE.search(text.lower()) else _AGORA_NAME.sub("NOIR", text)
+
+
+def _noir_names_migrate(db):
+    """Once per server: rename in the prompts that are already stored."""
+    if db.execute("SELECT 1 FROM settings WHERE username=? AND key='noir_names_applied'", (DAEMON_OWNER,)).fetchone():
+        return
+    for pid, name, body in db.execute("SELECT id,name,body FROM prompts").fetchall():
+        new = _noir_names(name), _noir_names(body)
+        if new != (name, body):
+            db.execute("UPDATE prompts SET name=?,body=? WHERE id=?", (*new, pid))
+    marks = ",".join("?" * len(_NOIR_NAMED_SETTINGS))
+    for user, key, value in db.execute("SELECT username,key,value FROM settings WHERE key IN (%s)" % marks,
+                                       _NOIR_NAMED_SETTINGS).fetchall():
+        if value and _noir_names(value) != value:
+            db.execute("UPDATE settings SET value=? WHERE username=? AND key=?", (_noir_names(value), user, key))
+    if SYSTEM_PROMPT_PATH.is_file() and not SYSTEM_PROMPT_PATH.is_symlink():
+        old = SYSTEM_PROMPT_PATH.read_bytes()
+        try:
+            new = _noir_names(old.decode("utf-8")).encode("utf-8")
+        except UnicodeDecodeError:
+            new = old
+        if new != old:
+            SYSTEM_PROMPT_PATH.with_name("system_prompt.md.bak-before-noir-names").write_bytes(old)
+            tmp = SYSTEM_PROMPT_PATH.with_suffix(".tmp")
+            tmp.write_bytes(new)
+            os.replace(tmp, SYSTEM_PROMPT_PATH)
+            _SP_CACHE.clear()
+            globals()["SYSTEM_PROMPT"] = load_system_prompt()
+    db.execute("INSERT OR REPLACE INTO settings(username,key,value) VALUES(?,'noir_names_applied','1')", (DAEMON_OWNER,))
+
+
 def init_db():
     with sqlite3.connect(DB_PATH) as db:
         db.executescript("""
@@ -1394,6 +1437,7 @@ def init_db():
             except Exception as e:
                 log.error("S4f6: FTS5 index creation failed - recall degrades to clean errors: %s", e)
         _v15_upload_hygiene(db)   # V15: expire unfinished upload reservations, recompute quota
+        _noir_names_migrate(db)
         db.commit()
 
 # ─── API Key ─────────────────────────────────────────────────────────────────
@@ -6793,7 +6837,8 @@ def execute_cred_tool_gated(name, args, username):
 # content from outside, tools that run commands or could plant one wait for a person.
 # NOIR_SHELL_APPROVAL: outside (default), always, or off. This limits what such text
 # can do; it cannot recognise it. Text saved to memory in one chat and read in the
-# next is not tracked - "always" covers that.
+# next is not tracked - "always" covers that. An account can turn the question off for
+# its own chats (on the website or in the app) unless the server is set to "always".
 SHELL_APPROVAL = os.environ.get("NOIR_SHELL_APPROVAL", "outside").strip().lower()
 COMMAND_TOOLS = frozenset(("execute_shell", "write_file", "edit_file", "create_task",
                            "create_skill_file", "edit_skill_file"))
@@ -6852,9 +6897,28 @@ def _approval_visible(u, item):
                                     and item["user"] == u["username"])
 
 
+_APPROVAL_WAIT_MAX = 25
+_ALLOW_COMMANDS_KEY = "commands_without_asking"   # not in _NOIR_SAFE_SETTINGS: an import cannot set it
+
+
+def _commands_allowed(username):
+    """Whether this account chose to run commands without being asked."""
+    return SHELL_APPROVAL != "always" and get_setting(_ALLOW_COMMANDS_KEY, "", username) == "1"
+
+
+def _pending_approvals(u):
+    now = time.time()
+    with _APPROVAL_LOCK:
+        items = sorted(_APPROVALS.items(), key=lambda kv: kv[1].get("ts", 0))
+        return [{"id": k, "tool": v["tool"], "user": v["user"], "age": int(now - v["ts"]),
+                 "left": max(0, int(v["ts"] + APPROVAL_TTL - now)),
+                 "digest": v.get("digest", ""), "conv": v.get("conv"), "preview": v["preview"]}
+                for k, v in items if not v.get("approved") and _approval_visible(u, v)]
+
+
 def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
     """None if the call may run, else the error for the model. Waits for the decision."""
-    if name not in COMMAND_TOOLS or SHELL_APPROVAL == "off":
+    if name not in COMMAND_TOOLS or SHELL_APPROVAL == "off" or _commands_allowed(username):
         return None
     if SHELL_APPROVAL != "always" and not turn.get("outside"):
         turn["outside"] = _chat_has_outside(conv_id)
@@ -6874,7 +6938,7 @@ def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
     with _APPROVAL_LOCK:
         _APPROVALS[aid] = item
     log_event(username, "credshell.approval.requested", tool=name, approval=aid, digest=item["digest"][:16])
-    send_event("status", {"phase": "Waiting for your approval on the NOIR website",
+    send_event("status", {"phase": "Waiting for your approval in NOIR",
                           "approval": {"id": aid, "tool": name, "preview": preview}})
     try:
         while time.time() < item["ts"] + APPROVAL_TTL and not (cancel is not None and cancel.is_set()):
@@ -12025,7 +12089,7 @@ def _imp21_identity_extras(zf, username, stats):
                     if not isinstance(p21, dict):
                         continue
                     pid = str(p21.get("id") or "").strip()
-                    nm = str(p21.get("title") or "untitled")[:120]
+                    nm = _noir_names(str(p21.get("title") or "untitled"))[:120]
                     if not pid:
                         st["prompts"].append({"name": nm, "state": "no-id-skip"})
                         continue
@@ -12046,7 +12110,7 @@ def _imp21_identity_extras(zf, username, stats):
                             txt = "\n\n".join(_imp21_flat_item(i) for i in _imp21_items_of(p21, key) if i)
                             if txt.strip():
                                 parts.append("=== %s ===\n%s" % (sec, txt))
-                        body = "\n\n".join(parts)
+                        body = _noir_names("\n\n".join(parts))
                         if not body.strip():
                             st["prompts"].append({"id": pid[:8], "name": nm, "state": "empty-skip"})
                             continue
@@ -12099,6 +12163,8 @@ def _imp21_settings_translate(zf, username, stats):
                 continue
             if not val.strip():
                 continue
+            if ck in _NOIR_NAMED_SETTINGS:
+                val = _noir_names(val)
             cur = (get_setting(ck, "", username) or "").strip()
             if not cur:
                 set_setting(ck, val, username)
@@ -12141,7 +12207,9 @@ def _imp21_secrets(zf, username, stats):
             vb = str(value).encode("utf-8")
             try:
                 with sqlite3.connect(DB_PATH) as db:
-                    if db.execute("SELECT 1 FROM vault WHERE username=? AND name=?", (username, name)).fetchone():
+                    # Older imports used the name with agora-. Do not save the same secret twice.
+                    if db.execute("SELECT 1 FROM vault WHERE username=? AND name IN (?,?)",
+                                  (username, name, name.replace("noir-import-", "agora-import-", 1))).fetchone():
                         st["keys"].append({"name": name, "state": "vault-exists-skip"})
                         return
                     if master is None:
@@ -12171,13 +12239,13 @@ def _imp21_secrets(zf, username, stats):
             elif cur:
                 st["keys"].append({"name": keyname, "state": "keep-existing-never-clobber",
                                    "cur_len": len(cur), "agora_len": len(v)})
-                seal("agora-import-" + re.sub(r"[^a-z0-9]+", "_", prov) + "-key", v)
+                seal("noir-import-" + re.sub(r"[^a-z0-9]+", "_", prov) + "-key", v)
             else:
                 set_setting(keyname, v, username)
                 st["keys"].append({"name": keyname, "state": "port-to-settings-row", "len": len(v), "fp": _fp21(v)})
         for eid, val in (ak.get("embeddingApiKeys") or {}).items():
             if val:
-                seal("agora-import-embed-" + str(eid)[:8], val)
+                seal("noir-import-embed-" + str(eid)[:8], val)
         devnames = {}
         try:
             s2 = json.loads(zf.read("settings.json"))
@@ -12195,7 +12263,7 @@ def _imp21_secrets(zf, username, stats):
             for fld in ("sshPassword", "apiKey", "token"):
                 val = cfg.get(fld)
                 if val:
-                    seal("agora-import-dev-%s-%s" % (dn, fld.lower()), val)
+                    seal("noir-import-dev-%s-%s" % (dn, fld.lower()), val)
         if st["sealed"]:
             log.warning("U21 import by %s sealed %d vault entries from archive (values never logged)", username, st["sealed"])
     except Exception:
@@ -12768,7 +12836,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                                 break
                     texts = [str(it.get("value")) for it in (_pick21.get("systemItems") or [])
                              if isinstance(it, dict) and it.get("type") == "CUSTOM" and it.get("value")]
-                    new_sp = "\n\n".join(texts)
+                    new_sp = _noir_names("\n\n".join(texts))
                     if new_sp:
                         if SYSTEM_PROMPT_PATH.exists():
                             bak = SYSTEM_PROMPT_PATH.with_name("system_prompt.md.bak-s4f7-import-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime()))
@@ -12797,7 +12865,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         # model_custom. Restore may touch known-safe keys only.
                         if str(k3) not in _NOIR_SAFE_SETTINGS:
                             continue
-                        set_setting(str(k3), v2 if isinstance(v2, str) else json.dumps(v2), username)
+                        v2 = v2 if isinstance(v2, str) else json.dumps(v2)
+                        set_setting(str(k3), _noir_names(v2) if k3 in _NOIR_NAMED_SETTINGS else v2, username)
                         _changed_keys.append(str(k3))
                     restored = True
             except Exception:
@@ -21637,6 +21706,9 @@ body{padding-left:276px}
   One approval, one execution, five-minute expiry. Deny is final. The gate decides
   who releases the tool; it does not sandbox what a released command does (see
   help/vault, honest limits).</p>
+  <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="apAll" disabled>
+    <span><b>Run commands without asking</b><br><span class="hint">For all of your chats. ssh_run and run_with_secret
+    use saved credentials and still ask. Off by default.</span></span></label>
   <div><button id="apRefresh">Refresh</button><span id="apStatus" class="status" style="margin-left:8px"></span></div>
   <div id="apList" style="margin-top:8px"></div>
   </div>
@@ -21671,8 +21743,19 @@ body{padding-left:276px}
         list.appendChild(box);
       });
     }
+    var all = document.getElementById("apAll");
+    all.addEventListener("change", function(){
+      var on = all.checked;
+      if (on && !confirm("Run all commands without asking?\\n\\nIf a web page, mail or file tricks the assistant, its commands also run on this server without a question. You can turn this off at any time.")) { all.checked = false; return; }
+      all.disabled = true;
+      fetch("api/cmd-approvals", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "allow_all", on: on }) })
+        .then(function(r){ return r.json().then(function(j){ apStat(r.ok ? "saved" : ("failed: " + (j.error || ""))); }); })
+        .catch(function(e){ apStat("failed: " + e); }).then(apLoad);
+    });
     function apLoad(){
       fetch("api/cmd-approvals").then(function(r){ return r.json(); }).then(function(j){
+        all.checked = j.allow_all === true; all.disabled = j.can_allow_all !== true;
         apRender(j.approvals || []);
       }).catch(function(){});
     }
@@ -24857,7 +24940,7 @@ def _mobile_sync_handler(handler, path, write=False):
                 items = [{"id": cid, "title": title or "New Chat",
                           "revision": (_mobile_archive_state(db, username, cid) or [None])[0]}
                          for cid, title in rows[:100]]
-                result = {"account": user["id"], "items": items,
+                result = {"account": user["id"], "items": items, "agent": _registry_agent_name(username),
                           "next": items[-1]["id"] if len(rows) > 100 else None}
             elif path == _MOBILE_SYNC_PATH + "/thread":
                 cid = query.get("id", "")
@@ -25908,13 +25991,30 @@ class MaraHandler(BaseHTTPRequestHandler):
             if ua["status"] != "active" or ua["role"] not in ("owner", "admin"):
                 self._json(403, {"error": "owner only"})
                 return
-            _ap = [{"id": k, "tool": v["tool"], "user": v["user"],
-                    "age": int(time.time() - v["ts"]),
-                    "digest": v.get("digest", ""), "conv": v.get("conv"),
-                    "preview": v["preview"]}
-                   for k, v in sorted(_APPROVALS.items(), key=lambda kv: kv[1].get("ts", 0))
-                   if not v.get("approved") and _approval_visible(ua, v)]
-            self._json(200, {"approvals": _ap})
+            # The Android app passes the IDs it already shows and waits here for a change,
+            # so it learns of a request at once without asking every few seconds.
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            known = set((query.get("known") or [""])[0].split(",")) - {""}
+            try:
+                wait = min(max(int((query.get("wait") or ["0"])[0]), 0), _APPROVAL_WAIT_MAX)
+            except ValueError:
+                wait = 0
+            until = time.monotonic() + wait
+            waited = False
+            while True:
+                _ap = _pending_approvals(ua)
+                if {a["id"] for a in _ap} != known or time.monotonic() >= until:
+                    break
+                waited = True
+                time.sleep(0.5)
+            if waited:   # the session may have ended or changed role meanwhile
+                ua = self._auth_user()
+                if not ua:
+                    self._json(401, {"error": "authentication required"})
+                    return
+                _ap = _pending_approvals(ua)
+            self._json(200, {"approvals": _ap, "allow_all": _commands_allowed(ua["username"]),
+                             "can_allow_all": SHELL_APPROVAL != "always"})
         elif path == "/api/tasks":
             _f18_api_get(self)
         elif path == "/api/loops":  # PATCH61/U44
@@ -26503,6 +26603,18 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             if not isinstance(ab, dict):
                 self._json(400, {"error": "JSON body must be an object"})
+                return
+            if ab.get("action") == "allow_all":
+                on = ab.get("on")
+                if not isinstance(on, bool):
+                    self._json(400, {"error": "on must be true or false"})
+                    return
+                if on and SHELL_APPROVAL == "always":
+                    self._json(409, {"error": "This server is set to ask about every command."})
+                    return
+                set_setting(_ALLOW_COMMANDS_KEY, "1" if on else "0", ua["username"])
+                log_event(ua["username"], "credshell.approval.mode", allow_all=on)
+                self._json(200, {"ok": True, "allow_all": on})
                 return
             aid_s = str(ab.get("id") or "")
             act = str(ab.get("action") or "")
@@ -31058,6 +31170,7 @@ LOG_CATALOG["backup.import"] = ("basic", "warning", "A staged backup import repl
 LOG_CATALOG["backup.stage"] = ("basic", "info", "A backup bundle was staged for review (nothing applied yet)", "bytes, parts, created, src_version, via")
 LOG_CATALOG["credshell.approval.requested"] = ("basic", "warning", "A cred-shell tool paused for owner approval (digest recorded, never the command)", "tool, approval, digest")
 LOG_CATALOG["credshell.approval.decided"] = ("basic", "warning", "An owner decided a pending cred-shell approval", "decision, approval, tool")
+LOG_CATALOG["credshell.approval.mode"] = ("basic", "warning", "An account turned running commands without approval on or off", "allow_all")
 LOG_CATALOG["credshell.approval.executed"] = ("basic", "warning", "An approved cred-shell tool was executed (digest matches the frozen request)", "tool, approval, digest")
 LOG_CATALOG["share.create"] = ("basic", "info", "A share was created (memories copied into it are counted, never read here)", "share_id, memories_copied")
 LOG_CATALOG["share.delete"] = ("basic", "warning", "A share was deleted with its conversations and learned memory (irreversible)", "share_id")

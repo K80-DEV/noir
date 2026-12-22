@@ -197,7 +197,7 @@ class ServerTest(unittest.TestCase):
             body = json.dumps({"id": item["id"], "action": "approve"})
             self.assertEqual(self.send("POST", "/api/cmd-approvals", body, cookie=self.base.alice)[0], 403)
             self.assertEqual(self.send("POST", "/api/cmd-approvals", body, cookie=adam)[0], 409)
-            self.assertEqual(json.loads(self.send("GET", "/api/cmd-approvals", cookie=adam)[1]), {"approvals": []})
+            self.assertEqual(json.loads(self.send("GET", "/api/cmd-approvals", cookie=adam)[1])["approvals"], [])
             waiting = json.loads(self.send("GET", "/api/cmd-approvals")[1])["approvals"]
             self.assertEqual([(w["id"], w["conv"]) for w in waiting], [(item["id"], "gate-who")])
             self.decide("deny")(item)
