@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7j/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7k/",
   "files": [
     {
-      "bytes": 1718480,
+      "bytes": 1725112,
       "path": "cairn.py",
-      "sha256": "5dd19fdb056400e5962d90d5428835c4111a3d7096c9b05c93ed7c262e181347"
+      "sha256": "40365a220627e21bf044e6d7c5223cb04a4701912f81c422a2b1a6c857b8136f"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 27,
-  "notes": "NOIR 0.7j - command approval, format-3 encrypted backups, chat-list paging, per-topic settings. Tool calls in a turn that read outside content (web, mail, attachment, another chat, MCP) wait for a human decision via an approval card (5-minute timeout counts as no; one refusal refuses the rest of the turn; NOIR_SHELL_APPROVAL=always|off overrides). Backups: no size limit, AES-256-GCM streaming format 3 (.noirbackup), now include phone-sync data, profile pictures and files above 32 MB; the personal .cairn export rises 512 MB to 3 GB. 'Show older chats' pages beyond the newest 100; search finds every title. Settings become one searchable page per topic with an unsaved-changes guard. No database changes; export a fresh backup after updating. ALPHA build: automatic update from older builds is not supported. If you run an earlier build, please update manually (download and swap) after taking a backup. Nonce 27.",
-  "released_utc": "2026-12-22T19:23:19Z",
+  "nonce": 28,
+  "notes": "NOIR 0.7k - app approvals and names. The NOIR Android app can now wait for command requests (GET /api/cmd-approvals long-poll) and approve or deny in-app; the website card stays and the first answer counts. New per-account 'run commands without asking' mode, off by default (Settings > Passwords & approvals or the app); imports cannot turn it on; NOIR_SHELL_APPROVAL=always still overrides. The app receives the agent's name for its notifications. Imported prompts and already-stored prompts rename Agora to NOIR once; the old system_prompt.md is kept as system_prompt.md.bak-before-noir-names. Imported secrets are named noir-import-...; existing agora-import-... keep their names. ssh_run and run_with_secret still ask the owner every time. No database changes; export a fresh backup after updating. ALPHA build: automatic update from older builds is not supported. If you run an earlier build, please update manually (download and swap) after taking a backup. Nonce 28.",
+  "released_utc": "2026-12-22T20:45:00Z",
   "schema": 1,
-  "version": "0.7j",
-  "sig": "96yMmWmb73BfgxBhA6rbpvi8DJaZVJtCxZJJXiFZ18tzchvEQnOGZ4/8CsIjvnoiEyR9R/pGXsWXWj+9+ZxyDw=="
+  "version": "0.7k",
+  "sig": "uQttaSpczjmcxvA5el6dULp4ESoU+NL+A/H18M6nNpyPMjmvStL2ntjBL8HjIofffPqtigOjFPURcPpw4/BYDQ=="
 }
