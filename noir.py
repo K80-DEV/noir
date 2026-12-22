@@ -12315,6 +12315,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     kind = it.get("type") or "file"
                     if kind not in ("image", "video", "file", "pdf"):
                         kind = "file"
+                    if sync is not None and kind == "file" and _classify_attachment(name, it.get("mime_type")) == "text":
+                        kind = "text"   # The model reads text attachments; Android calls every file "file".
                     _mitems.append((_ent, stored, name, it.get("mime_type"), _esize, kind))
                 # U22 (patch37, K80 2026-10-07 "keep going lol"): .agora media
                 # parity. CLI mirror chain (agora_media.py) landed 527 rows from
@@ -12367,7 +12369,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     _p37m = _p37it.get("mime_type") or _p37_mt.guess_type(_p37n)[0] or "application/octet-stream"
                     if _p37m == "image/svg+xml":
                         _p37m = "application/octet-stream"  # mirror cairn upload downgrade
-                    _mitems.append((_ent, stored, name, _p37m, len(_p37b), "file"))
+                    _mitems.append((_ent, stored, name, _p37m, len(_p37b), "file" if sync is None else "text"))
                 mplans.append((role, content, m, _mitems, _u20_tc, _u20_reason))
             latest_ts = now
             if sync is None:

@@ -291,6 +291,48 @@ class MobileSyncTest(unittest.TestCase):
         with sqlite3.connect(self.noir.DB_PATH) as db:
             self.assertEqual(db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()[0], "Web title")
 
+    def test_files_attached_on_the_web_survive_an_android_update(self):
+        cid = "mobile-files"
+        sent = {"doc.pdf": ("application/pdf", b"%PDF-1.4 " + bytes(2000)), "note.txt": ("text/plain", b"readable")}
+        ids = []
+        for name, (mime, data) in sent.items():
+            status, reply, _ = self.request("/api/upload", cookie=self.alice, body={
+                "conversation_id": cid, "name": name, "mime": mime, "data": base64.b64encode(data).decode()})
+            self.assertEqual(status, 200, reply)
+            ids.append({key: reply[key] for key in ("id", "name", "mime", "size", "kind")})
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            for item in ids:
+                item["stored_name"] = db.execute("SELECT stored_name FROM attachments WHERE id=?",
+                                                 (item["id"],)).fetchone()[0]
+            db.execute("INSERT INTO messages (id, conv_id, role, content, ts, attachments) VALUES (?,?,?,?,?,?)",
+                       ("mobile-files-ask", cid, "user", "See files", time.time() - 1, json.dumps(ids)))
+        with zipfile.ZipFile(io.BytesIO(self.archive(cid, self.alice)[1])) as web:
+            messages = json.loads(web.read("conversations.json"))["messages"]
+            files = {name: web.read(name) for name in web.namelist() if name.startswith("media/")}
+        self.assertEqual(sorted(files.values()), sorted(data for _, data in sent.values()))
+        # Android gives the files new names and keeps the type "file".
+        meta = json.loads(messages[0]["attachmentMeta"])
+        renamed = {}
+        for number, item in enumerate(meta["items"]):
+            new = "media/files/android-%d" % number
+            renamed[new] = files[item["cairn_entry"]]
+            item["cairn_entry"] = new
+        messages[0]["attachmentMeta"] = json.dumps(meta)
+        messages.append({"id": "phone", "participant": "MODEL", "text": "phone", "parentId": messages[0]["id"],
+                         "timestamp": messages[0]["timestamp"] + 1})
+        payload = self.conversation_archive(cid, messages, renamed)[0]
+        base = json.loads(self.sync_request("archive?peek=1&id=" + cid, self.alice)[1])["revision"]
+        status, reply = self.archive(cid, self.alice, payload, base=base)
+        self.assertEqual(status, 200, reply)
+        rows = self.request("/api/conversations/" + cid + "/messages", cookie=self.alice)[1]
+        self.assertEqual([row["content"] for row in rows], ["See files", "phone"])
+        # The model only reads files of the kind "text".
+        self.assertEqual({item["name"]: item["kind"] for item in rows[0]["attachments"]},
+                         {"doc.pdf": "file", "note.txt": "text"})
+        for item in rows[0]["attachments"]:
+            stored = self.noir.UPLOADS_DIR / cid / item["stored_name"]
+            self.assertEqual(stored.read_bytes(), sent[item["name"]][1])
+
     def test_edited_web_history_asks_and_either_version_can_be_kept(self):
         cid = "mobile-edited"
         payload = self.conversation_archive(cid, self.linear("ask", "reply"))[0]
