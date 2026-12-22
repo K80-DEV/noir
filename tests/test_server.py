@@ -3,10 +3,14 @@ import contextlib
 import http.client
 import io
 import json
+import re
+import shutil
 import sqlite3
+import subprocess
 import threading
 import time
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import test_mobile_sync
@@ -206,7 +210,120 @@ class ServerTest(unittest.TestCase):
         disguised = self.gate("gate-who", args={"command": "a\u202eb"}, decide=self.decide("deny"))[1]
         self.assertIn("a\\u202eb", disguised[0]["approval"]["preview"])
 
+    def test_the_app_learns_of_a_command_while_it_waits(self):
+        self.add_chat("gate-app", attachments='[{"id":"1"}]')
+        seen = []
+
+        def listen(known, wait=20):
+            path = "/api/cmd-approvals?wait=%s&known=%s" % (wait, known)
+            started = time.monotonic()
+            code, body = self.send("GET", path)[:2]
+            seen.append((code, json.loads(body)["approvals"], time.monotonic() - started))
+        listener = threading.Thread(target=listen, args=("",))
+        listener.start()
+        time.sleep(0.3)
+
+        def answer(item):
+            listener.join(5)
+            self.assertFalse(listener.is_alive())
+            self.assertEqual([w["id"] for w in seen[0][1]], [item["id"]])
+            self.assertGreater(seen[0][1][0]["left"], 200)
+            listen(item["id"], 1)   # nothing new: answers when the wait is over
+            self.assertEqual([w["id"] for w in seen[1][1]], [item["id"]])
+            self.assertGreaterEqual(seen[1][2], 1)
+            self.decide("approve")(item)
+        self.assertIsNone(self.gate("gate-app", decide=answer)[0])
+        listen("nonsense", "x")
+        self.assertEqual(seen[2][:2], (200, []))
+        self.assertEqual(self.send("GET", "/api/cmd-approvals?wait=20", cookie=self.base.alice)[0], 403)
+
+    def test_an_account_can_run_its_commands_without_being_asked(self):
+        self.noir.registry_create_user("erin", "fixture-password", "Erin", "NOIR", "erin", role="admin", status="active")
+        erin = self.base.login("erin")
+        self.add_chat("gate-all", attachments='[{"id":"1"}]')
+
+        def choose(on, cookie=None):
+            return self.send("POST", "/api/cmd-approvals", json.dumps({"action": "allow_all", "on": on}), cookie=cookie)[0]
+
+        def state():
+            reply = json.loads(self.send("GET", "/api/cmd-approvals")[1])
+            return reply["allow_all"], reply["can_allow_all"]
+        self.assertEqual(state(), (False, True))
+        self.assertEqual(choose(True, self.base.alice), 403)
+        self.assertEqual(choose("yes"), 400)
+        self.assertEqual(choose(True), 200)
+        try:
+            self.assertEqual(state(), (True, True))
+            self.assertEqual(self.gate("gate-all"), (None, []))
+            # Another account still gets the question.
+            self.assertIn("denied", self.gate("gate-all", user="erin", decide=self.decide("deny", erin))[0])
+            with patch.object(self.noir, "SHELL_APPROVAL", "always"):
+                self.assertEqual(state(), (False, False))
+                self.assertEqual(choose(True), 409)
+                self.assertIn("denied", self.gate("gate-all", decide=self.decide("deny"))[0])
+        finally:
+            self.assertEqual(choose(False), 200)
+        self.assertIn("denied", self.gate("gate-all", decide=self.decide("deny"))[0])
+        self.assertNotIn(self.noir._ALLOW_COMMANDS_KEY, self.noir._NOIR_SAFE_SETTINGS)
+
+    def test_stored_agora_names_become_noir_once(self):
+        rename = self.noir._noir_names
+        self.assertEqual(rename("You are in Agora. <agora_user_message>x</agora_user_message>"),
+                         "You are in NOIR. <noir_user_message>x</noir_user_message>")
+        for same in ("Agora você não precisa.", "/home/agora https://github.com/newo-ether/Agora Agora.zip", "Agora Desktop"):
+            self.assertEqual(rename(same), same)
+        path = self.noir.SYSTEM_PROMPT_PATH
+        before = path.read_bytes() if path.exists() else None
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db:
+            db.execute("DELETE FROM settings WHERE key='noir_names_applied'")
+            db.execute("INSERT INTO prompts(id,username,name,body,created,updated) VALUES('old-p','owner','Agora','In Agora.',1,1)")
+            db.commit()
+            path.write_text("An assistant in Agora.")
+            try:
+                self.noir._noir_names_migrate(db)
+                row = "SELECT name,body FROM prompts WHERE id='old-p'"
+                self.assertEqual(db.execute(row).fetchone(), ("NOIR", "In NOIR."))
+                self.assertEqual(path.read_text(), "An assistant in NOIR.")
+                self.assertIn("in Agora", path.with_name("system_prompt.md.bak-before-noir-names").read_text())
+                db.execute("UPDATE prompts SET body='In Agora.' WHERE id='old-p'")
+                self.noir._noir_names_migrate(db)   # an edit made later stays
+                self.assertEqual(db.execute(row).fetchone()[1], "In Agora.")
+            finally:
+                db.execute("DELETE FROM prompts WHERE id='old-p'")
+                db.commit()
+                path.write_bytes(before) if before is not None else path.unlink()
+                self.noir.reload_identity()
+
+    def test_an_import_uses_noir_names(self):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("manifest.json", '{"agora_export_version": 4}')
+            z.writestr("system_prompts.json", json.dumps([{"id": "imp-names", "title": "Agora default",
+                       "systemItems": [{"type": "CUSTOM", "value": "You are in Agora."}],
+                       "userItems": [{"type": "CUSTOM", "value": '<agora_user_message sent_date="'}]}]))
+        with zipfile.ZipFile(archive) as z:
+            self.noir._imp21_identity_extras(z, "owner", {})
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db:
+            name, body = db.execute("SELECT name,body FROM prompts WHERE id='imp-names'").fetchone()
+            db.execute("DELETE FROM prompts WHERE id='imp-names'")
+            db.commit()
+        self.assertEqual(name, "NOIR default")
+        self.assertNotIn("agora", body.lower())
+
+
     # --- chat list -----------------------------------------------------------
+    @unittest.skipUnless(shutil.which("node"), "needs Node.js")
+    def test_scripts_on_the_pages_can_be_read_by_a_browser(self):
+        for path, cookie in (("/login", "none=1"), ("/", None), ("/settings", None)):
+            page = self.send("GET", path, cookie=cookie)[1].decode()
+            scripts = [body for tag, body in re.findall(r"<script([^>]*)>(.*?)</script>", page, re.S)
+                       if "src=" not in tag and "json" not in tag]
+            self.assertTrue(scripts, path)
+            check = "const vm=require('vm');for(const s of JSON.parse(require('fs').readFileSync(0)))new vm.Script(s)"
+            result = subprocess.run(["node", "-e", check], input=json.dumps(scripts), text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, path + result.stderr[:400])
+
+
     def test_every_chat_can_be_listed_and_found(self):
         for number in range(130):
             self.add_chat("list-%d" % number, "Größe %d" % number, user="bob", when=number)
