@@ -10349,9 +10349,9 @@ HELP_BODIES = {
 <tr><td><b>v1 door token</b></td><td>Some other app</td><td>The <code>/v1</code> door</td><td><b>Inbound</b> - "let me chat through your Noir"</td></tr></table>
 <h2>What actually answers when an app knocks</h2>
 <ul>
-<li>The door is exactly one endpoint: <code>POST /v1/chat/completions</code>. It answers with <b>the owner's</b> configured model, provider key and context settings - always the owner's, whoever knocks.</li>
+<li>The door offers <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>. Chat answers with <b>the owner's</b> configured model, provider key and context settings - always the owner's, whoever knocks.</li>
 <li>It is <b>stateless plumbing, not your full agent</b>: no conversation history, no tools, no memory, no persona, and nothing it says is saved. Each call is fresh. When the app sends no system message of its own, the door supplies two sentences saying that this is NOIR answering over an API - <b>not</b> your rules, persona, memory files or selected skills. That is deliberate: a leaked token costs you model spend, not your identity files. An app that sends its own system message replaces even that. If you genuinely want your full agent behind this door (your own first-party app, say), opt in on purpose: on the box, add <code>Environment=NOIR_V1_IDENTITY=full</code> to the service drop-in as root and restart. Root-scope and opt-in because that choice turns the token into a reader of your memory files - treat it like the secret it then becomes.</li>
-<li>The app's "model" field is decorative - the door always uses the model you saved in Settings. There is also <b>no model listing</b> on this door (no <code>/v1/models</code>), so if an app insists on fetching a list, type any name into it by hand; it will be ignored in favor of your saved model.</li>
+<li>The app's "model" field is decorative - the door always uses the model you saved in Settings. <code>/v1/models</code> lists the saved model using the same owner authentication.</li>
 <li>Your provider key <b>never travels back out</b>. The app gets answers, not your wallet's PIN.</li>
 </ul>
 <h2>Setup walkthrough (owner only)</h2>
@@ -11436,17 +11436,27 @@ def _build_cairn_export(username):
         clist = sorted(msgs_by_conv.get(c["id"], []), key=lambda m: m["ts"] or 0)
         if not clist:
             continue
-        run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "cairn-run:" + c["id"]))
-        first_ts = int((clist[0]["ts"] or now) * 1000)
-        last_ts = int((clist[-1]["ts"] or now) * 1000)
-        run_objs.append({
-            "id": run_id, "conversationId": c["id"], "parentRunId": None,
-            "status": "COMPLETED", "startedAt": first_ts, "lastCheckpointAt": last_ts,
-            "stopRequestedAt": None, "endedAt": last_ts, "endReason": None,
-            "currentPass": 0, "legacyAmbiguous": False,
-        })
+        previous_run = None
+        previous_message = None
+        run_id = None
         seq = 0
         for m in clist:
+            timestamp = int((m["ts"] or now) * 1000)
+            if run_id is None or m["role"] == "user":
+                run_id = str(uuid.uuid5(uuid.NAMESPACE_URL, "cairn-run:" + c["id"] + ":" + m["id"]))
+                run = {"id": run_id, "conversationId": c["id"], "parentRunId": previous_run,
+                       "status": "STOPPED", "startedAt": timestamp, "lastCheckpointAt": timestamp,
+                       "endedAt": timestamp, "endReason": "PROCESS_RECOVERED", "currentPass": 0,
+                       "legacyAmbiguous": False}
+                run_objs.append(run)
+                previous_run = run_id
+                seq = 0
+            run.update(lastCheckpointAt=timestamp, endedAt=timestamp)
+            if m["role"] == "assistant":
+                if m.get("stopped"):
+                    run.update(status="STOPPED", endReason="USER_STOPPED")
+                else:
+                    run.update(status="COMPLETED", endReason="MODEL_COMPLETED")
             items = []
             images = []
             if m.get("attachments"):
@@ -11461,21 +11471,33 @@ def _build_cairn_export(username):
                     kind = row.get("kind") or "binary"
                     if kind not in ("image", "video", "file", "pdf"):
                         kind = "file"
-                    entry = "media/%s/%s_%s" % (
-                        "images" if kind == "image" else "files", row["id"], row["name"] or "file")
+                    folder = {"image": "images", "video": "videos"}.get(kind, "files")
+                    entry = "media/%s/%s_%s" % (folder, row["id"], _safe_upload_name(row["name"] or "file"))
                     fpath = UPLOADS_DIR / row["conv_id"] / row["stored_name"]
                     if fpath.is_file():
                         media[entry] = fpath
                     else:
                         stats["missing_files"] += 1
-                    items.append({"type": kind, "file_name": row.get("name") or "file",
-                                  "mime_type": row.get("mime"), "file_size": row.get("size"),
-                                  "cairn_entry": entry})
+                    item = {"type": kind, "file_name": row.get("name") or "file",
+                            "mime_type": row.get("mime"), "file_size": row.get("size"),
+                            "cairn_entry": entry}
+                    if fpath.is_file():
+                        if kind == "image":
+                            item["image_index"] = len(images)
+                            item["imageArtifacts"] = [
+                                {"path": entry, "mimeType": row.get("mime") or "application/octet-stream",
+                                 "sizeBytes": row.get("size") or 0}]
+                            images.append(entry)
+                        elif kind == "video":
+                            item["originalUri"] = entry
+                        elif kind == "file" and (row.get("mime") or "").startswith("text/") and fpath.stat().st_size <= 1024 * 1024:
+                            item["text_content"] = fpath.read_text(encoding="utf-8", errors="replace")
+                    else:
+                        item["unavailable"] = True
+                    items.append(item)
                     stats["attachments"] += 1
-                    if kind == "image":
-                        images.append(entry)
             msg_objs.append({
-                "id": m["id"], "conversationId": m["conv_id"], "parentId": None,
+                "id": m["id"], "conversationId": m["conv_id"], "parentId": previous_message,
                 "text": m.get("content") or "",
                 "images": images,
                 "thoughts": m.get("reasoning") or None,
@@ -11483,18 +11505,15 @@ def _build_cairn_export(username):
                 "inputTokenCount": None, "outputTokenCount": None,
                 "status": "STOPPED" if m.get("stopped") else "SUCCESS",
                 "participant": "USER" if m["role"] == "user" else "MODEL",
-                "timestamp": int((m["ts"] or now) * 1000),
+                "timestamp": timestamp,
                 "modelName": None,
                 "toolCallJson": m.get("tool_calls") or None,
                 "attachmentMeta": json.dumps({"items": items}, ensure_ascii=False) if items else None,
-                # PATCH38/U23: Agora run-relative semantics. A user row opens
-                # a run, so it must carry runSequence 0; otherwise the importer
-                # fidelity skip (role==user and seq>0 and no media) discards
-                # genuine NOIR user turns on a .cairn round-trip.
                 "runId": run_id,
-                "runSequence": 0 if m["role"] == "user" else seq,
-                "consumedAtPass": None,
+                "runSequence": seq,
+                "consumedAtPass": 0 if m["role"] == "user" else None,
             })
+            previous_message = m["id"]
             stats["messages"] += 1
             seq += 1
     comp_objs = [{"conv_id": k["conv_id"], "summary": k["summary"],
@@ -11531,7 +11550,7 @@ def _build_cairn_export(username):
     with os.fdopen(_tmp_fd, "wb") as _tmp_fh, zipfile.ZipFile(_tmp_fh, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps({
             "agora_export_version": NOIR_EXPORT_VERSION,
-            "app_version": "C.A.I.R.N. v" + VERSION,
+            "app_version": "NOIR v" + VERSION,
             "exported_at": stamp,
             "categories": ["conversations", "memories", "system_prompts", "settings"],
             "has_api_keys": False,
@@ -11929,7 +11948,7 @@ _P40_SQL = (
     "  SELECT rowid AS rid, conv_id, ts, role, tool_calls, content,"
     "         SUM(CASE WHEN role='user' THEN 1 ELSE 0 END)"
     "           OVER (PARTITION BY conv_id ORDER BY rowid) AS turn"
-    "  FROM messages),"
+    "  FROM messages WHERE rowid > ?),"
     " win AS (SELECT conv_id, turn, MAX(ts) AS maxts FROM ord"
     "       WHERE role='user' OR (tool_calls IS NOT NULL"
     "         AND (content IS NULL OR trim(content)=''))"
@@ -11944,48 +11963,207 @@ _P40_SQL = (
 )
 
 
-def _p40_run_order_fix(db, stats):
+def _p40_run_order_fix(db, stats, before_import_rowid):
     n = 0
-    for _rid, _conv, _oldts, _maxts, _k in db.execute(_P40_SQL).fetchall():
+    for _rid, _conv, _oldts, _maxts, _k in db.execute(_P40_SQL, (before_import_rowid,)).fetchall():
         db.execute("UPDATE messages SET ts=? WHERE rowid=?", (_maxts + _k * 0.001, _rid))
         n += 1
     stats["run_order_fixed"] = n
 
 
-def _import_cairn_archive(zf, username, restore, restore_identity=False, import_secrets=False):
-    """S4f7: import a .cairn/.agora archive (manifest v1..4) into username's account.
+def _native_agora_records(zf):
+    """Agora v5/v6 store each Room conversation graph in a ZIP member."""
+    def read(name):
+        try:
+            result = json.loads(zf.read(name))
+        except (KeyError, UnicodeError, ValueError, zipfile.BadZipFile) as err:
+            raise ValueError("invalid or missing Agora conversation member: " + name) from err
+        if not isinstance(result, dict):
+            raise ValueError("Agora conversation member must be an object: " + name)
+        return result
+
+    if "conv/index.json" not in zf.namelist():
+        manifest = read("manifest.json")
+        if "conversations" not in (manifest.get("categories") or []):
+            return
+        raise ValueError("Agora conversation index is missing")
+    entries = read("conv/index.json").get("conversations")
+    if not isinstance(entries, list):
+        raise ValueError("invalid Agora conversation index")
+    seen = set()
+    for entry in entries:
+        cid = entry.get("id") if isinstance(entry, dict) else None
+        if not isinstance(cid, str) or not cid or len(cid) > 256 or cid in seen:
+            raise ValueError("invalid or duplicate Agora conversation ID")
+        seen.add(cid)
+        try:
+            name = "conv/items/" + cid.encode("utf-8").hex() + ".json"
+        except UnicodeEncodeError as err:
+            raise ValueError("Agora conversation ID is not valid Unicode") from err
+        if entry.get("entry") != name:
+            raise ValueError("Agora conversation path does not match its ID")
+        record = read(name)
+        conversations, messages = record.get("conversations"), record.get("messages", [])
+        if (not isinstance(conversations, list) or len(conversations) != 1
+                or not isinstance(conversations[0], dict) or conversations[0].get("id") != cid
+                or not isinstance(messages, list)):
+            raise ValueError("invalid Agora conversation or message list")
+        yield conversations[0], messages
+
+
+def _validate_agora_messages(cid, messages):
+    ids = set()
+    for msg in messages:
+        if (not isinstance(msg, dict) or msg.get("conversationId") != cid
+                or not isinstance(msg.get("id"), str) or not msg["id"] or msg["id"] in ids
+                or not isinstance(msg.get("text", ""), str)
+                or type(msg.get("timestamp", 0)) not in (int, float)
+                or not 0 <= msg.get("timestamp", 0) <= 253402300799999
+                or type(msg.get("runSequence", 0)) not in (int, type(None))
+                or msg.get("parentId") is not None and not isinstance(msg["parentId"], str)
+                or not isinstance(msg.get("images", []), list)
+                or any(not isinstance(path, str) for path in msg.get("images", []))):
+            raise ValueError("invalid Agora message in conversation " + cid)
+        ids.add(msg["id"])
+
+
+def _agora_visible_history(conversation, messages):
+    """NOIR histories are linear. Follow the selected child at each Agora branch."""
+    if not messages:
+        return messages
+    try:
+        choices = json.loads(conversation.get("selectedBranchesJson") or "{}")
+    except (TypeError, ValueError):
+        choices = {}
+    if not isinstance(choices, dict):
+        choices = {}
+    ids = {msg["id"] for msg in messages}
+    children = {}
+    for msg in messages:
+        parent = msg.get("parentId")
+        if parent is not None and parent not in ids:
+            raise ValueError("Agora message parent is missing")
+        children.setdefault(parent, []).append(msg)
+    # Reject cycles, including a disconnected loop outside the selected branch.
+    reachable = set()
+    pending = list(children.get(None, []))
+    while pending:
+        msg = pending.pop()
+        reachable.add(msg["id"])
+        pending.extend(children.get(msg["id"], []))
+    if reachable != ids:
+        raise ValueError("Agora conversation has cyclic message ancestry")
+    selected = []
+    parent = None
+    while parent in children:
+        options = children[parent]
+        chosen = choices.get(parent if parent is not None else "null")
+        message = next((m for m in options if m["id"] == chosen), None)
+        if message is None:
+            message = max(options, key=lambda m: (m.get("timestamp") or 0, m["id"]))
+        selected.append(message)
+        parent = message["id"]
+    return selected
+
+
+def _agora_room_records(snapshot):
+    """Project a self-contained Android Room snapshot into ordinary chat rows."""
+    db = sqlite3.connect(":memory:")
+    try:
+        if not hasattr(db, "deserialize"):
+            raise ValueError("SQLite snapshot import is unavailable; export an .agora backup")
+        db.deserialize(snapshot)
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        tables = {row[1] for row in db.execute("PRAGMA table_list")
+                  if row[0] == "main" and row[2] == "table"}
+        if not {"conversations", "messages"}.issubset(tables):
+            raise ValueError("SQLite file is not an Agora conversation database")
+        db.row_factory = sqlite3.Row
+        conversations = db.execute(
+            "SELECT id, title, selectedBranchesJson FROM conversations LIMIT 5001"
+        ).fetchall()
+        if len(conversations) > 5000:
+            raise ValueError("SQLite snapshot has too many conversations; export an .agora backup")
+        total = 0
+        for conversation in conversations:
+            rows = db.execute(
+                "SELECT id, conversationId, parentId, text, thoughts, participant, status, timestamp,"
+                " toolCallJson, attachmentMeta, runSequence FROM messages"
+                " WHERE conversationId=? LIMIT 50001", (conversation["id"],)
+            ).fetchall()
+            total += len(rows)
+            if total > 50000:
+                raise ValueError("SQLite snapshot has too many messages; export an .agora backup")
+            messages = [dict(row) for row in rows]
+            # A database does not carry the files referenced by Android's paths.
+            # Preserve only archive-safe inline text, never resolve device paths.
+            for message in messages:
+                try:
+                    metadata = json.loads(message["attachmentMeta"] or "{}")
+                except (TypeError, ValueError):
+                    metadata = {}
+                items = metadata.get("items") if isinstance(metadata, dict) else []
+                inline = [item for item in (items if isinstance(items, list) else []) if isinstance(item, dict)
+                          and item.get("type") == "file" and isinstance(item.get("text_content"), str)]
+                message["attachmentMeta"] = json.dumps({"items": inline}) if inline else None
+            yield dict(conversation), messages
+    except sqlite3.Error as err:
+        raise ValueError("invalid Agora SQLite snapshot; use a complete snapshot or .agora backup") from err
+    finally:
+        db.close()
+
+
+def _import_cairn_archive(zf, username, restore, restore_identity=False, import_secrets=False,
+                          version=None, native_records=None):
+    """S4f7: import a .cairn/.agora archive (manifest v1..6) into username's account.
     Returns (stats, restored). Conversation ids are always new UUIDs (re-import
     = explicit duplicate); FTS stays in sync via the F6 triggers."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0, "mech_skipped": 0}
-    names = set(zf.namelist())
-    raw = zf.read("conversations.json").decode("utf-8", "replace")
+    names = set(zf.namelist()) if zf is not None else set()
     conv_ids = {}
     msg_list = []
     comp_list = []
-    seen_top = set()   # P1-F/P (round-5 Finding P): _iter_json_doc yields EVERY
-    # occurrence of a duplicate top-level key while json.loads keeps only the last
-    # - two readers, one document, different truths. An archive like this is
-    # malformed by intent, not accident: fail closed (M/N posture, round 4.7).
-    for key, val in _iter_json_doc(raw):
-        if key in seen_top:
-            raise ValueError("duplicate top-level key %r in conversations.json" % key)
-        seen_top.add(key)
-        if key == "conversations":
-            for elem in _iter_json_array(val, 0):
-                o = json.loads(elem)
-                if o.get("id"):
-                    conv_ids[str(o["id"])] = o
-        elif key == "messages":
-            for elem in _iter_json_array(val, 0):
-                msg_list.append(json.loads(elem))
-        elif key == "compactions":
-            for elem in _iter_json_array(val, 0):
-                comp_list.append(json.loads(elem))
     msgs_by_conv = {}
-    for m in msg_list:
-        cid = str(m.get("conversationId") or "")
-        if cid in conv_ids:
-            msgs_by_conv.setdefault(cid, []).append(m)
+    if version is None:
+        version = int(json.loads(zf.read("manifest.json")).get("agora_export_version", 4)) if "manifest.json" in names else 4
+    if version >= 5:
+        restore = restore_identity = import_secrets = False
+        stats["branches_messages_omitted"] = 0
+        records = native_records if native_records is not None else _native_agora_records(zf)
+        for conversation, messages in records:
+            cid = conversation["id"]
+            conv_ids[cid] = conversation
+            _validate_agora_messages(cid, messages)
+            active = _agora_visible_history(conversation, messages)
+            stats["branches_messages_omitted"] += len(messages) - len(active)
+            msgs_by_conv[cid] = active
+    else:
+        raw = zf.read("conversations.json").decode("utf-8", "replace")
+        seen_top = set()   # P1-F/P (round-5 Finding P): _iter_json_doc yields EVERY
+        # occurrence of a duplicate top-level key while json.loads keeps only the last
+        # - two readers, one document, different truths. An archive like this is
+        # malformed by intent, not accident: fail closed (M/N posture, round 4.7).
+        for key, val in _iter_json_doc(raw):
+            if key in seen_top:
+                raise ValueError("duplicate top-level key %r in conversations.json" % key)
+            seen_top.add(key)
+            if key == "conversations":
+                for elem in _iter_json_array(val, 0):
+                    o = json.loads(elem)
+                    if o.get("id"):
+                        conv_ids[str(o["id"])] = o
+            elif key == "messages":
+                for elem in _iter_json_array(val, 0):
+                    msg_list.append(json.loads(elem))
+            elif key == "compactions":
+                for elem in _iter_json_array(val, 0):
+                    comp_list.append(json.loads(elem))
+        msgs_by_conv = {}
+        for m in msg_list:
+            cid = str(m.get("conversationId") or "")
+            if cid in conv_ids:
+                msgs_by_conv.setdefault(cid, []).append(m)
     now = time.time()
     # A5/V10 (round-9 audit): a tiny archive used to multiply on disk -
     # every message reference to the SAME zip entry re-read it and wrote
@@ -12003,8 +12181,11 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
         # commit once after the loop; any failure rolls back every row and
         # unlinks every staged file (no partial imports).
         _db.execute("BEGIN IMMEDIATE")
+        before_import_rowid = _db.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
         for cid, conv in conv_ids.items():
-            clist = sorted(msgs_by_conv.get(cid, []), key=lambda m: m.get("timestamp") or 0)
+            clist = msgs_by_conv.get(cid, [])
+            if version < 5:
+                clist = sorted(clist, key=lambda m: m.get("timestamp") or 0)
             new_cid = str(uuid.uuid4())
             title = str(conv.get("title") or "Imported conversation")[:200]
             first_ts = min([(m.get("timestamp") or now * 1000) / 1000.0 for m in clist], default=now)
@@ -12052,6 +12233,15 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     if not isinstance(it, dict):
                         continue
                     entry = it.get("cairn_entry")
+                    if version >= 5 and it.get("type") == "video":
+                        uri = it.get("originalUri")
+                        if isinstance(uri, str) and uri.startswith("media/videos/"):
+                            entry = uri
+                    if version >= 5 and it.get("type") == "image":
+                        ix = it.get("image_index")
+                        images = m.get("images") or []
+                        if type(ix) is int and 0 <= ix < len(images):
+                            entry = images[ix]
                     if not entry and it.get("type") == "image" and img_queue:
                         entry = img_queue.pop(0)
                     if not entry or entry not in names:
@@ -12125,6 +12315,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             _quota_reserve(_db, username, _conv_total)   # rides the single archive txn
             _db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                         (new_cid, title, first_ts, last_ts, username))
+            previous_ts = first_ts
             for (role, content, m, _mitems, _u20_tc, _u20_reason) in mplans:
                 att_list = []
                 for (_ent, stored, name, mime, size, kind) in _mitems:
@@ -12141,11 +12332,17 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     att_list.append({"id": att_id, "name": name, "stored_name": stored,
                                      "mime": mime, "size": size, "kind": kind})
                     stats["attachments"] += 1
+                timestamp = (m.get("timestamp") or now * 1000) / 1000.0
+                if version >= 5:
+                    # A later edit can have a newer timestamp than its child.
+                    # Keep the selected ancestry order in NOIR's linear transcript.
+                    timestamp = max(timestamp, previous_ts)
+                    previous_ts = timestamp
                 _db.execute("INSERT INTO messages (id, conv_id, role, content, tool_calls, ts, attachments, reasoning, stopped) VALUES (?,?,?,?,?,?,?,?,?)",
                            (str(uuid.uuid4()), new_cid, role,
                             content or ("(attachment)" if _mitems else ""),
                             _u20_tc,
-                            (m.get("timestamp") or now * 1000) / 1000.0,
+                            timestamp,
                             json.dumps(att_list) if att_list else None,
                             _u20_reason,
                             1 if m.get("status") == "STOPPED" else 0))
@@ -12156,7 +12353,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                                (str(uuid.uuid4()), new_cid, str(k2.get("summary") or ""),
                                 int(k2.get("msg_count") or 0), float(k2.get("ts") or now)))
             stats["conversations"] += 1
-        _p40_run_order_fix(_db, stats)   # PATCH40/U24: answers after their cards
+        if version < 5:
+            _p40_run_order_fix(_db, stats, before_import_rowid)  # Legacy archives sort by timestamp.
         _db.commit()   # A5/V10: ONE publish - all conversations or none
     except BaseException:
         try:
@@ -12174,7 +12372,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
     restored = False
     _changed_keys = []
     _identity_written = False
-    if restore_identity:
+    if restore_identity and version < 5:
         # P1-D/B2 (round-3 audit): the identity layer (memory files + system
         # prompt) shapes EVERY future turn of the owner's agent, and the
         # .cairn importer's entire purpose is ingesting FOREIGN archives.
@@ -12298,7 +12496,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
         _imp21_identity_extras(zf, username, stats)
     if restore:
         _imp21_settings_translate(zf, username, stats)
-    if import_secrets:
+    if import_secrets and version < 5:
         _imp21_secrets(zf, username, stats)
     return stats, restored
 
@@ -21180,13 +21378,13 @@ body[data-page="personal"] .card:not([data-sec="personal"]),body[data-page="admi
     <button class="btn" onclick="exportAll()">Download my .cairn export (chats + attachments + memory + system prompt + settings)</button>
   </div>
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
-    <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,application/json,application/zip">
+    <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
     <button class="btn" onclick="importArchive()">Import</button>
     <label style="display:inline-block;margin-left:12px"><input type="checkbox" id="importRestore"> Also restore settings (safe keys only; every changed key is logged)</label>
     <label style="display:inline-block;margin-left:12px"><input type="checkbox" id="importIdentity"> FULL TRUST: also OVERWRITE my memory files and system prompt from this archive (principal only)</label>
     <label style="display:inline-block;margin-left:12px"><input type="checkbox" id="importSecrets"> Import API keys & device secrets from this archive (vault-sealed CV1; never overwrites existing keys; principal only)</label>
   </div>
-  <div class="hint" id="impStatus">Exports are Agora-compatible (.cairn, format v4) - importable here, in Agora, or between accounts. Import accepts Noir/Agora archives, ChatGPT exports, and Claude exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 512&nbsp;MiB; files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
+  <div class="hint" id="impStatus">Exports are compatible with NOIR, Agora and NOIR Android. Import accepts NOIR and Agora archives (including current v6), complete Agora SQLite snapshots, ChatGPT exports, and Claude exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 512&nbsp;MiB; files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
 </div>
 
 <div class="card" data-sec="personal">
@@ -21889,6 +22087,7 @@ async function exportAll() {
 
 function impDone(d, inp) {
   let msg = 'Imported ' + d.conversations + ' conversations / ' + d.messages + ' messages' + (d.attachments ? ' / ' + d.attachments + ' attachments' : '');
+  if (d.branches_messages_omitted) msg += ' - skipped ' + d.branches_messages_omitted + ' messages on alternate branches';
   if (d.identity_restored) msg += ' - memory & system prompt OVERWRITTEN';
   if (d.settings_keys_changed && d.settings_keys_changed.length) msg += ' - settings changed: ' + d.settings_keys_changed.join(', ');
   setStatus('impStatus', 'ok', msg + ' (format: ' + d.format + ')');
@@ -23879,6 +24078,12 @@ class MaraHandler(BaseHTTPRequestHandler):
             _share_approvals_api_get(self)
         elif path == "/api/share-memories":  # C02: my shares\' memories, self-only
             _share_memories_api_get(self)
+        elif path == "/v1/models":
+            if self._v1_authorized():
+                model = get_setting("model", DEFAULT_MODEL, DAEMON_OWNER) or DEFAULT_MODEL
+                self._json(200, {"object": "list", "data": [
+                    {"id": model, "object": "model", "created": 0, "owned_by": "noir"}
+                ]})
         elif path == "/api/me":
             u = self._auth_user()
             if u:
@@ -24712,6 +24917,15 @@ class MaraHandler(BaseHTTPRequestHandler):
         except Exception:
             return False
 
+    def _v1_matches_owner_door(self, path, slug):
+        # These two routes perform their own owner session/bearer check. Only
+        # admit them to that check at the daemon owner's configured door.
+        if (self.command, path) not in (("GET", "/v1/models"), ("POST", "/v1/chat/completions")):
+            return False
+        owner = registry_get_user(DAEMON_OWNER)
+        return bool(owner and owner["slug"] == slug and owner["role"] == "owner"
+                    and owner["status"] == "active")
+
     def _door_bounce(self):
         # P3.3 S3: door identity (K80 2026-09-16, refined 08:26). Caddy tags
         # each door with X-Cairn-Slug (0.7b retired the X-Mara-Slug arm; prod Caddy
@@ -24760,6 +24974,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return True
             u = self._auth_user()
             if not (u and (u["slug"] == _trusted or self._door_guest_ok(u, _trusted))):  # AUDIT/B17
+                if self._v1_matches_owner_door(p, _trusted):
+                    return False
                 self.send_response(302)
                 self.send_header("Location", "/" + _trusted + "/login")
                 self.end_headers()
@@ -24774,6 +24990,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             return False
         u = self._auth_user()
         if not (u and (u["slug"] == door or self._door_guest_ok(u, door))):  # AUDIT/B17
+            if self._v1_matches_owner_door(p, door):
+                return False
             self.send_response(302)
             # B18: same header-derived redirect, same guard.
             _ds = _p1h_pub_slug(door)
@@ -28110,10 +28328,28 @@ class MaraHandler(BaseHTTPRequestHandler):
         zf = None
         chatgpt_convs = None
         claude_convs = None
+        native_records = None
         try:
-            if raw_path is not None or raw[:4] == b"PK\x03\x04":
+            if raw_path is None:
+                magic = raw[:16]
+            else:
+                with open(raw_path, "rb") as uploaded:
+                    magic = uploaded.read(16)
+            if magic == b"SQLite format 3\x00":
+                if raw_path is not None:
+                    with open(raw_path, "rb") as uploaded:
+                        raw = uploaded.read(IMPORT_MAX_BYTES + 1)
+                    if len(raw) > IMPORT_MAX_BYTES:
+                        self._json(413, {"error": "SQLite snapshot exceeds 64 MB; export an .agora backup"})
+                        return
+                fmt, v = "agora-sqlite", 6
+                native_records = _agora_room_records(raw)
+            elif raw_path is not None or magic[:4] == b"PK\x03\x04":
                 zf = zipfile.ZipFile(raw_path) if raw_path is not None else zipfile.ZipFile(io.BytesIO(raw))
                 names = zf.namelist()
+                if len(names) != len(set(names)):
+                    self._json(400, {"error": "archive contains duplicate member names"})
+                    return
                 # P1-B (audit): expansion caps. They trust the ZIP's declared
                 # sizes - which is the point: a bomb must DECLARE its intent
                 # before a single byte inflates. Real streaming deflate bombs
@@ -28135,10 +28371,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                         v = int(man.get("agora_export_version", 0))
                     except Exception:
                         v = 0
-                    if 1 <= v <= 4:
+                    if 1 <= v <= 6:
                         fmt = "cairn"
                     else:
-                        self._json(400, {"error": "unsupported archive version %s (need 1-4)" % v})
+                        self._json(400, {"error": "unsupported archive version %s (need 1-6)" % v})
                         return
                 if fmt is None:
                     cg = [n4 for n4 in names if re.fullmatch(r"conversations(-\d+)?\.json", n4)]
@@ -28184,11 +28420,14 @@ class MaraHandler(BaseHTTPRequestHandler):
                         fmt = "claude"
                         claude_convs = [d]
             if fmt is None:
-                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, ChatGPT export, or Claude export)"})
+                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, Agora SQLite snapshot, ChatGPT or Claude export)"})
                 return
-            if fmt == "cairn":
+            if fmt in ("cairn", "agora-sqlite"):
                 try:
-                    stats, restored = _import_cairn_archive(zf, u["username"], restore, restore_identity, import_secrets)
+                    stats, restored = _import_cairn_archive(
+                        zf, u["username"], restore, restore_identity, import_secrets,
+                        version=v, native_records=native_records,
+                    )
                 except QuotaExceeded as qe:
                     # A5/V10 (round-9): import output now rides the V15 quota
                     # ledger; a refusal is the same 507 the upload path gives.
@@ -28212,6 +28451,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "format": fmt, "conversations": stats["conversations"],
                              "messages": stats["messages"], "attachments": stats["attachments"],
                              "restored": restored,
+                             "branches_messages_omitted": stats.get("branches_messages_omitted", 0),
                              "settings_keys_changed": stats.get("settings_keys_changed", []),
                              "identity_restored": stats.get("identity_restored", False)})
         except zipfile.BadZipFile:
@@ -28220,6 +28460,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             log.exception("Import failed for %s", u["username"])
             self._json(500, {"error": "import failed"})
         finally:
+            if native_records is not None:
+                native_records.close()
             if zf is not None:
                 try:
                     zf.close()
@@ -28295,9 +28537,8 @@ class MaraHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _handle_openai_compat(self):
-
-        """OpenAI-compatible endpoint for phone apps."""
+    def _v1_authorized(self):
+        """Use the same owner credentials and rate limit for the OpenAI-compatible routes."""
         # P1-A/H1 (pass-1 F-1 + both external audits; K80 ruling 2026-09-22):
         # this door had no lock. Now either the daemon owner's own session
         # passes, or Authorization: Bearer <v1_token> matching the owner's
@@ -28320,7 +28561,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(429, {"error": {"message": "Too many failed /v1 attempts from this "
                 "network. Try again in a minute.", "type": "rate_limit_error",
                 "code": "rate_limit_exceeded"}})
-            return
+            return False
         if not (_vsess or (_vwant and _vbear and
                            hmac.compare_digest(str(_vwant).encode("utf-8", "ignore"),
                                                str(_vbear).encode("utf-8", "ignore")))):
@@ -28334,6 +28575,12 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "'Authorization: Bearer <v1 token>' (owner sets it in "
                 "Settings > Session) or sign in.", "type": "authentication_error",
                 "code": "invalid_api_key"}})
+            return False
+        return True
+
+    def _handle_openai_compat(self):
+        """OpenAI-compatible endpoint for phone apps."""
+        if not self._v1_authorized():
             return
         body = self._json_object_body()
         if body is None:
