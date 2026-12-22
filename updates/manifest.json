@@ -1,17 +1,17 @@
 {
-  "schema": 1,
-  "version": "0.7h",
-  "min_allowed_version": "0.6",
-  "nonce": 25,
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7h/",
-  "notes": "NOIR 0.7h - movement ledger + self-evolution campaign. Adds the NOIR movement ledger: an append-only record of the system's own actions (conversations, tool calls, job lane, approvals/grants, refusals, memory and identity edits) with hash-chained receipts, a rebuildable index, and honest staged-disclosure status at GET /api/ledger-status. Adds the self-evolution lane: recorded curation, proposal queue, and bounded self-application behind a verifier gate with auto-rollback. The daemon carries five fail-open ledger hooks plus two wrappers; observer hooks fail open, marks fail visible. Level-independent: the ledger records even with event logging off house-wide. Additive only - no change to serving behavior. The ledger/ directory ships alongside (spec, CLI, record, proposal queue).",
-  "released_utc": "2026-12-22T15:31:54Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7i/",
   "files": [
     {
+      "bytes": 1701494,
       "path": "cairn.py",
-      "sha256": "2d3621f2844cd2845b05ff074aa9081b1ec87c2cab205fd1a3c560debcd75d40",
-      "bytes": 1635260
+      "sha256": "5c904fd5b89bd468e22e51b0d5ceff2e15b8bc2594684389119f157d4b7fe99d"
     }
   ],
-  "sig": "ionOY5d8YlUu/0S9KFy6Nax7r76Aw5EicfxGw3cWNGq1DadU7XUcp3PGEPSh8Kvb1BzqFDWFZnZEHtXcsdMLBA=="
+  "min_allowed_version": "0.6",
+  "nonce": 26,
+  "notes": "NOIR 0.7i - mobile rich-sync daemon + attachment sync fix. Brings the authenticated mobile sync API (conversation archive exchange, piece-wise long-chat sync with revisioned conflict settling, account sync, model discovery, daemon-terminated TLS) and keeps text attachments readable after a phone sync (Android labels every file 'file'; synced text files are stored as kind 'text' again so the model can read them). ALPHA build: automatic update from older builds is not supported. If you run an earlier build, please update manually (download and swap) after taking a backup. Nonce 26.",
+  "released_utc": "2026-12-22T18:44:21Z",
+  "schema": 1,
+  "version": "0.7i",
+  "sig": "QNEviSpLyd7vtiYNIyTKfL4bux9+Qgueq0mtkgrXCjUUTMNSGns/8nJrouwsi3B97hdZuudnWjjOhOquNZwHAA=="
 }
