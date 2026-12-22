@@ -647,6 +647,7 @@ class MobileSyncTest(unittest.TestCase):
         status, listing, _ = self.request("/api/mobile-sync/v1/conversations", cookie=self.alice)
         self.assertEqual(status, 200)
         self.assertIn(cid, [c["id"] for c in listing["items"]])
+        self.assertTrue(listing["agent"])
         _, other, _ = self.request("/api/mobile-sync/v1/conversations", cookie=self.bob)
         self.assertNotEqual(listing["account"], other["account"])
         self.assertNotIn(cid, [c["id"] for c in other["items"]])
