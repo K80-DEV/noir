@@ -1,0 +1,18 @@
+{
+  "actor": "mara",
+  "blast_radius": "one file under ledger/",
+  "body_sha16": "a92bcb051c71d0b5",
+  "content": "will-be-rolled-back",
+  "created": "2026-12-22T10:45:17Z",
+  "decided_at": "2026-12-22T10:45:17Z",
+  "decided_by": "K80",
+  "decision_note": "T11 E3 E2E fail path | auto-rolled-back: verifier rc=1 ",
+  "id": "prop-937a71523dfb",
+  "kind": "file",
+  "rationale": "T11 E3 E2E: verifier fails, auto-rollback must restore absence",
+  "schema_version": 1,
+  "status": "failed",
+  "summary": "Self-apply demo (fail path)",
+  "target": "DEMO-ROLLBACK.txt",
+  "verifier": "grep -q unicorn DEMO-ROLLBACK.txt"
+}
