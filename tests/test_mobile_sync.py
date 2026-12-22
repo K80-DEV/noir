@@ -1,16 +1,20 @@
 """Integration checks for the mobile API with NOIR's real registry and SQLite schema."""
 import base64
+import hashlib
 import http.client
 import io
 import importlib.util
 import json
+import os
 import sqlite3
 import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
+import zlib
 from pathlib import Path
 from unittest.mock import patch
 
@@ -158,18 +162,213 @@ class MobileSyncTest(unittest.TestCase):
         self.assertEqual([m["content"] for m in transcript],
                          ["Question", "Selected answer", "Next question", "Second answer"])
 
-    def archive(self, cid, cookie, payload=None, base="new", operation="1" * 32):
-        headers = {"Cookie": cookie, "X-Noir-Sync-Base": base, "X-Noir-Sync-Operation": operation}
-        if payload is not None:
-            headers["Content-Type"] = "application/zip"
-        client = http.client.HTTPSConnection("127.0.0.1", self.server.server_port, timeout=5, context=self.trust)
+    def sync_request(self, path, cookie, body=None, headers=None):
+        client = http.client.HTTPSConnection("127.0.0.1", self.server.server_port, timeout=60, context=self.trust)
         try:
-            client.request("GET" if payload is None else "POST", "/api/mobile-sync/v1/archive?id=" + cid,
-                           body=payload, headers=headers)
+            client.request("GET" if body is None else "POST", "/api/mobile-sync/v1/" + path, body=body,
+                           headers=dict(headers or {}, Cookie=cookie))
             response = client.getresponse()
-            return response.status, response.read()
+            return response.status, response.read(), response.getheader("ETag")
         finally:
             client.close()
+
+    def send_pieces(self, cookie, pieces):
+        """Send only what the server lacks, as Android does. Returns the number of pieces sent."""
+        status, reply, _ = self.sync_request("pieces/plan", cookie, json.dumps({"pieces": list(pieces)}))
+        self.assertEqual(status, 200, reply)
+        missing = json.loads(reply)["missing"]
+        while missing:
+            group, missing = missing[:8], missing[8:]
+            frames = [zlib.compress(pieces[name]) for name in group]
+            body = b"".join(len(frame).to_bytes(4, "big") + frame for frame in frames)
+            status, reply, _ = self.sync_request("pieces/store", cookie, body)
+            self.assertEqual(status, 200, reply)
+            self.sent += len(group)
+
+    def archive(self, cid, cookie, payload=None, base="new", operation="1" * 32, native=False):
+        """Upload a ZIP as pieces, or download the pieces and return them as a ZIP."""
+        self.sent = 0
+        if payload is not None:
+            members, pieces = [], {}
+            with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+                for name in archive.namelist():
+                    parts = []
+                    for data in self.noir._mobile_split(name, io.BytesIO(archive.read(name))):
+                        digest = hashlib.sha256(data).hexdigest()
+                        pieces[digest] = data
+                        parts.append([digest, len(data)])
+                    members.append({"name": name, "pieces": parts})
+            self.send_pieces(cookie, pieces)
+            return self.sync_request("archive?id=" + cid, cookie, json.dumps({"members": members}),
+                                     {"X-Noir-Sync-Base": base, "X-Noir-Sync-Operation": operation})[:2]
+        status, reply, _ = self.sync_request("archive?id=" + cid + ("&native=1" if native else ""), cookie)
+        if status != 200:
+            return status, reply
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            for member in json.loads(reply)["members"]:
+                data = b""
+                for digest, size in member["pieces"]:
+                    status, frame, _ = self.sync_request("pieces/fetch", cookie, json.dumps({"pieces": [digest]}))
+                    self.assertEqual((status, int.from_bytes(frame[:4], "big")), (200, len(frame) - 4))
+                    part = zlib.decompress(frame[4:])
+                    self.assertEqual((hashlib.sha256(part).hexdigest(), len(part)), (digest, size))
+                    data += part
+                archive.writestr(member["name"], data)
+        return 200, buffer.getvalue()
+
+    def web_turn(self, cid, *texts):
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            for number, text in enumerate(texts):
+                db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
+                           (cid + "-" + text, cid, "assistant" if number % 2 else "user", text, time.time()))
+
+    def row_ids(self, cid):
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            return [r[0] for r in db.execute("SELECT id FROM messages WHERE conv_id=? ORDER BY ts, rowid", (cid,))]
+
+    @staticmethod
+    def linear(*texts, pad=0):
+        return [{"id": text, "participant": "MODEL" if number % 2 else "USER", "text": text + "." * pad,
+                 "timestamp": 1000 + number, "parentId": texts[number - 1] if number else None}
+                for number, text in enumerate(texts)]
+
+    def test_non_conflicting_changes_merge_and_real_conflicts_do_not(self):
+        cid = "mobile-merge"
+        first = self.conversation_archive(cid, self.linear("ask", "reply"))[0]
+        base = json.loads(self.archive(cid, self.alice, first)[1])["revision"]
+        self.web_turn(cid, "web-ask", "web-reply")
+        web_rows = self.row_ids(cid)[2:]
+        # The phone added another branch and a title. The selected history did not move, so both changes stay.
+        messages = self.linear("ask", "reply")
+        messages[0]["text"] = "ask, corrected"
+        messages.append({"id": "alternate", "participant": "MODEL", "text": "alternate", "timestamp": 1005,
+                         "parentId": "ask"})
+        choice = {"title": "Phone title", "selectedBranchesJson": json.dumps({"ask": "reply"})}
+        changed, entry = self.conversation_archive(cid, messages, **choice)
+        status, reply = self.archive(cid, self.alice, changed, base=base, operation="2" * 32)
+        self.assertEqual(status, 200, reply)
+        merged = json.loads(reply)
+        self.assertTrue(merged["merged"])
+        self.assertEqual(self.web_text(cid), ["ask, corrected", "reply", "web-ask", "web-reply"])
+        self.assertEqual(self.row_ids(cid)[2:], web_rows)
+        peek = json.loads(self.sync_request("archive?peek=1&id=" + cid, self.alice)[1])
+        self.assertEqual(peek, {"revision": merged["revision"], "operation": "2" * 32, "merged": True})
+        with zipfile.ZipFile(io.BytesIO(self.archive(cid, self.alice)[1])) as archive:
+            graph = json.loads(archive.read(entry))
+        self.assertEqual(graph["conversations"][0]["title"], "Phone title")
+        self.assertIn("alternate", [m["id"] for m in graph["messages"]])
+        visible = self.noir._agora_visible_history(graph["conversations"][0], graph["messages"])
+        self.assertEqual([m["text"] for m in visible], ["ask, corrected", "reply", "web-ask", "web-reply"])
+        # A phone that never fetched the merge can still send its next change, based on its own upload.
+        choice["title"] = "Phone title 2"
+        again = self.conversation_archive(cid, messages, **choice)[0]
+        status, reply = self.archive(cid, self.alice, again, base="2" * 32, operation="3" * 32)
+        self.assertEqual((status, json.loads(reply)["merged"]), (200, True), reply)
+        self.assertEqual(self.row_ids(cid)[2:], web_rows)
+        # Both sides continued from the same message: nothing may change.
+        before = self.web_text(cid)
+        messages.append({"id": "more", "participant": "USER", "text": "more", "timestamp": 1010, "parentId": "reply"})
+        clash = self.conversation_archive(cid, messages, **choice)[0]
+        status, reply = self.archive(cid, self.alice, clash, base="3" * 32, operation="4" * 32)
+        self.assertEqual(status, 412, reply)
+        self.assertEqual(self.web_text(cid), before)
+        # The user keeps the phone version.
+        current = json.loads(self.sync_request("archive?peek=1&id=" + cid, self.alice)[1])["revision"]
+        self.assertEqual(self.archive(cid, self.alice, clash, base=current, operation="5" * 32)[0], 200)
+        self.assertEqual(self.web_text(cid), ["ask, corrected", "reply", "more"])
+
+    def test_title_change_on_noir_merges_with_new_phone_messages(self):
+        cid = "mobile-title"
+        base = json.loads(self.archive(cid, self.alice, self.conversation_archive(
+            cid, self.linear("ask", "reply"))[0])[1])["revision"]
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            db.execute("UPDATE conversations SET title='Web title' WHERE id=?", (cid,))
+        longer = self.conversation_archive(cid, self.linear("ask", "reply", "next"))[0]
+        status, reply = self.archive(cid, self.alice, longer, base=base, operation="2" * 32)
+        self.assertEqual((status, json.loads(reply)["merged"]), (200, True), reply)
+        self.assertEqual(self.web_text(cid), ["ask", "reply", "next"])
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            self.assertEqual(db.execute("SELECT title FROM conversations WHERE id=?", (cid,)).fetchone()[0], "Web title")
+
+    def test_edited_web_history_asks_and_either_version_can_be_kept(self):
+        cid = "mobile-edited"
+        payload = self.conversation_archive(cid, self.linear("ask", "reply"))[0]
+        base = json.loads(self.archive(cid, self.alice, payload)[1])["revision"]
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            db.execute("UPDATE messages SET content='edited' WHERE conv_id=? AND content='reply'", (cid,))
+        self.assertEqual(self.archive(cid, self.alice)[0], 412)
+        self.assertEqual(self.archive(cid, self.alice, payload, base=base, operation="2" * 32)[0], 412)
+        status, kept = self.archive(cid, self.alice, native=True)
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(kept)) as archive:
+            texts = [m["text"] for m in json.loads(archive.read("conversations.json"))["messages"]]
+        self.assertEqual(texts, ["ask", "edited"])
+
+    def test_long_chat_syncs_in_pieces_and_only_sends_what_changed(self):
+        cid = "mobile-long"
+        photo = os.urandom(3 * 1024 * 1024 + 5)
+        texts = ["%05d" % number for number in range(6000)]
+        def build(names):
+            messages = self.linear(*names, pad=2000)
+            messages[1].update(images=["media/images/a.png"],
+                               attachmentMeta='{"items":[{"type":"image","image_index":0}]}')
+            return self.conversation_archive(cid, messages, {"media/images/a.png": photo})[0]
+        payload = build(texts)
+        # The connection drops after some pieces. The next attempt sends only the rest.
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            head = list(self.noir._mobile_split("a.png", archive.open("media/images/a.png")))
+        self.sent = 0
+        self.send_pieces(self.alice, {hashlib.sha256(d).hexdigest(): d for d in head})
+        self.assertEqual(self.sent, 4)
+        with patch.object(self.noir, "USER_UPLOAD_QUOTA", 1024):
+            status, reply = self.archive(cid, self.alice, payload)
+        self.assertEqual(status, 200, reply)
+        full, base = self.sent, json.loads(reply)["revision"]
+        self.assertGreater(full, 50)
+        rows = self.row_ids(cid)
+        self.assertEqual(len(rows), 6000)
+        self.assertEqual([p.read_bytes() for p in (self.noir.UPLOADS_DIR / cid).iterdir()], [photo])
+        listing = json.loads(self.sync_request("conversations?after=mobile-lon", self.alice)[1])
+        self.assertEqual({"id": cid, "title": "Fixture", "revision": base}, listing["items"][0])
+        status, reply = self.archive(cid, self.alice, build(texts + ["last"]), base=base, operation="2" * 32)
+        self.assertEqual(status, 200, reply)
+        self.assertLessEqual(self.sent, 3)
+        self.assertEqual(self.row_ids(cid)[:6000], rows)  # Existing web messages were not rewritten.
+        self.web_turn(cid, "web")
+        status, merged = self.archive(cid, self.alice)
+        self.assertEqual(status, 200)
+        with zipfile.ZipFile(io.BytesIO(merged)) as archive:
+            self.assertEqual(archive.read("media/images/a.png"), photo)
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            used = db.execute("SELECT used_bytes FROM user_quota WHERE username='alice'").fetchone()
+        self.assertLess(used[0] if used else 0, len(photo))
+
+    def test_pieces_are_private_checked_and_deleted_with_the_chat(self):
+        cid = "mobile-private"
+        payload = self.conversation_archive(cid, self.linear("secret question"))[0]
+        self.assertEqual(self.archive(cid, self.alice, payload)[0], 200)
+        def stored():
+            db = sqlite3.connect(self.noir.STATE / "mobile_sync.db")
+            try:
+                return {h for h, data in db.execute("SELECT hash, data FROM pieces WHERE username='alice'")
+                        if b"secret question" in zlib.decompress(data)}
+            finally:
+                db.close()
+        names = list(stored())
+        self.assertTrue(names)
+        body = json.dumps({"pieces": names})
+        self.assertEqual(json.loads(self.sync_request("pieces/plan", self.bob, body)[1])["missing"], names)
+        self.assertEqual(self.sync_request("pieces/fetch", self.bob, body)[0], 409)
+        self.assertEqual(self.sync_request("pieces/fetch", "", body)[0], 401)
+        bomb = zlib.compress(bytes(8 * 1024 * 1024))
+        self.assertEqual(self.sync_request("pieces/store", self.alice, len(bomb).to_bytes(4, "big") + bomb)[0], 400)
+        for name in ("../escape", "media/images/../../x", "settings.json"):
+            members = json.dumps({"members": [{"name": name, "pieces": []}]})
+            self.assertEqual(self.sync_request("archive?id=x1", self.alice, members, {
+                "X-Noir-Sync-Base": "new", "X-Noir-Sync-Operation": "1" * 32})[0], 400)
+        self.assertEqual(self.request("/api/conversations/" + cid + "/delete", cookie=self.alice, body={})[0], 200)
+        self.assertFalse(stored())
 
     def test_rich_chat_crosses_real_https_in_both_directions(self):
         cid = "mobile-rich"
@@ -202,7 +401,8 @@ class MobileSyncTest(unittest.TestCase):
         base = json.loads(response)["revision"]
         self.assertEqual(self.archive(cid, self.bob)[0], 404)
         peek = "/api/mobile-sync/v1/archive?id=" + cid + "&peek=1"
-        self.assertEqual(self.request(peek, cookie=self.alice)[1], {"revision": base, "operation": "1" * 32})
+        self.assertEqual(self.request(peek, cookie=self.alice)[1],
+                         {"revision": base, "operation": "1" * 32, "merged": False})
         status, web, _ = self.request("/api/conversations/" + cid + "/messages", cookie=self.alice)
         self.assertEqual(status, 200)
         self.assertEqual([m["content"] for m in web], ["Question", "Android answer"])
@@ -216,8 +416,9 @@ class MobileSyncTest(unittest.TestCase):
                 ("web-rich-question", cid, "user", "Web question", 3),
                 ("web-rich-answer", cid, "assistant", "Web answer", 4),
             ])
-        self.assertIsNone(self.request(peek, cookie=self.alice)[1]["operation"])
-        self.assertEqual(self.archive(cid, self.alice, payload, base=base)[0], 409)
+        later = self.request(peek, cookie=self.alice)[1]
+        self.assertEqual((later["operation"], later["merged"]), ("2" * 32, True))
+        self.assertEqual(self.archive(cid, self.alice, payload, base="f" * 64)[0], 412)
         status, merged = self.archive(cid, self.alice)
         self.assertEqual(status, 200, merged[:256])
         with zipfile.ZipFile(io.BytesIO(merged)) as archive:
@@ -255,20 +456,110 @@ class MobileSyncTest(unittest.TestCase):
         self.assertEqual(self.request("/api/prompts", cookie=cookie, body={"action": "get", "id": pid})[0], 404)
 
     def test_agora_sqlite_snapshot_import(self):
-        with sqlite3.connect(":memory:") as db:
-            db.executescript("""
-                CREATE TABLE conversations (id TEXT, title TEXT, selectedBranchesJson TEXT);
-                CREATE TABLE messages (id TEXT, conversationId TEXT, parentId TEXT, text TEXT,
-                                       thoughts TEXT, participant TEXT, status TEXT, timestamp INTEGER,
-                                       toolCallJson TEXT, attachmentMeta TEXT, runSequence INTEGER);
-                INSERT INTO conversations VALUES ('room', 'Room fixture', NULL);
-                INSERT INTO messages VALUES ('first', 'room', NULL, 'Local chat', NULL, 'USER',
-                                             'SUCCESS', 1000, NULL, NULL, 0);
-            """)
-            payload = db.serialize()
-        status, result = self.import_bytes(payload)
-        self.assertEqual(status, 200, result)
-        self.assertEqual((result["format"], result["messages"]), ("agora-sqlite", 1))
+        for mode in ("DELETE", "WAL"):  # Room uses WAL on Android, and a checkpoint keeps the flag.
+            with self.subTest(mode), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "room.db"
+                db = sqlite3.connect(path)
+                db.execute("PRAGMA journal_mode=" + mode)
+                db.executescript("""
+                    CREATE TABLE conversations (id TEXT, title TEXT, selectedBranchesJson TEXT);
+                    CREATE TABLE messages (id TEXT, conversationId TEXT, parentId TEXT, text TEXT,
+                                           thoughts TEXT, participant TEXT, status TEXT, timestamp INTEGER,
+                                           toolCallJson TEXT, attachmentMeta TEXT, runSequence INTEGER);
+                    INSERT INTO conversations VALUES ('room', 'Room fixture', NULL);
+                    INSERT INTO messages VALUES ('first', 'room', NULL, 'Local chat', NULL, 'USER',
+                                                 'SUCCESS', 1000, NULL, NULL, 0);
+                """)
+                db.close()
+                payload = path.read_bytes()
+                self.assertEqual(payload[18], 2 if mode == "WAL" else 1)
+                status, result = self.import_bytes(payload)
+                self.assertEqual(status, 200, result)
+                self.assertEqual((result["format"], result["messages"]), ("agora-sqlite", 1))
+
+    def conversation_archive(self, cid, messages, media=None, **fields):
+        entry = "conv/items/" + cid.encode().hex() + ".json"
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.json", '{"agora_export_version":6,"categories":["conversations"]}')
+            archive.writestr("conv/index.json", json.dumps({"conversations": [{"id": cid, "entry": entry}]}))
+            archive.writestr(entry, json.dumps({
+                "conversations": [dict({"id": cid, "title": "Fixture"}, **fields)], "runs": [], "loops": [],
+                "messages": [dict(message, conversationId=cid) for message in messages],
+            }, separators=(",", ":")))
+            for name, data in (media or {}).items():
+                archive.writestr(name, data)
+        return buffer.getvalue(), entry
+
+    def web_text(self, cid):
+        rows = self.request("/api/conversations/" + cid + "/messages", cookie=self.alice)[1]
+        return [row["content"] for row in rows]
+
+    def test_queued_and_mid_run_user_messages_stay_visible(self):
+        cid = "mobile-guidance"
+        rows = [("ask", "USER", "Plan a trip", 0), ("queued", "USER", "Keep it cheap", 1),
+                ("reply", "MODEL", "Working", 2), ("tool_call", "MODEL", "", 3),
+                ("result_call", "USER", "tool output", 4), ("steer", "USER", "By train", 5),
+                ("final", "MODEL", "Done", 6)]
+        messages = [{"id": key, "participant": who, "text": text, "timestamp": 1000 + i, "runId": "run",
+                     "runSequence": i, "parentId": rows[i - 1][0] if i else None}
+                    for i, (key, who, text, _) in enumerate(rows)]
+        payload, _ = self.conversation_archive(cid, messages)
+        self.assertEqual(self.archive(cid, self.alice, payload)[0], 200)
+        shown = self.web_text(cid)
+        self.assertEqual([t for t in shown if t], ["Plan a trip", "Keep it cheap", "Working", "By train", "Done"])
+        # v4 archives do not mark protocol rows, so the older rule still applies to them.
+        row = {"id": "echo", "runSequence": 3}
+        self.assertTrue(self.noir._agora_fidelity(row, "user")[0])
+        self.assertFalse(self.noir._agora_fidelity(row, "user", 6)[0])
+
+    def test_fast_phone_clock_keeps_web_replies_last(self):
+        cid = "mobile-clock"
+        ahead = int((time.time() + 3600) * 1000)
+        payload, entry = self.conversation_archive(cid, [
+            {"id": "ask", "participant": "USER", "text": "Question", "timestamp": ahead},
+            {"id": "reply", "participant": "MODEL", "text": "Answer", "timestamp": ahead + 1, "parentId": "ask"}])
+        self.assertEqual(self.archive(cid, self.alice, payload)[0], 200)
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            for key, role in (("clock-q", "user"), ("clock-a", "assistant")):
+                db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
+                           (key, cid, role, key, time.time()))
+        expected = ["Question", "Answer", "clock-q", "clock-a"]
+        self.assertEqual(self.web_text(cid), expected)
+        status, merged = self.archive(cid, self.alice)
+        self.assertEqual(status, 200, merged[:256])
+        with zipfile.ZipFile(io.BytesIO(merged)) as archive:
+            graph = json.loads(archive.read(entry))
+        visible = self.noir._agora_visible_history(graph["conversations"][0], graph["messages"])
+        self.assertEqual([m["text"] for m in visible], expected)
+
+    def test_relayed_clients_cannot_choose_their_rate_limit_bucket(self):
+        def attempt(server, client_type, address, **options):
+            client = client_type("127.0.0.1", server.server_port, timeout=5, **options)
+            try:
+                client.request("POST", "/api/login", json.dumps({"username": "nobody", "password": "x"}),
+                               {"Content-Type": "application/json", "X-Forwarded-For": address})
+                response = client.getresponse()
+                response.read()
+                return response.status
+            finally:
+                client.close()
+
+        buckets = []
+        def record(bucket, *_args, **_kwargs):
+            buckets.append(bucket)
+            return False
+        with patch.object(self.noir, "_rate_allow", side_effect=record):
+            for address in ("203.0.113.1", "203.0.113.2"):
+                self.assertEqual(attempt(self.server, http.client.HTTPSConnection, address, context=self.trust), 429)
+            # A plain HTTP connection from loopback is still a local reverse proxy.
+            with self.noir._BoundedHTTPServer(("127.0.0.1", 0), self.noir.MaraHandler) as plain:
+                threading.Thread(target=plain.serve_forever, daemon=True).start()
+                try:
+                    self.assertEqual(attempt(plain, http.client.HTTPConnection, "203.0.113.3"), 429)
+                finally:
+                    plain.shutdown()
+        self.assertEqual(buckets, ["login|127.0.0.1", "login|127.0.0.1", "login|203.0.113.3"])
 
     def test_v1_model_discovery_uses_owner_credentials(self):
         status, _, _ = self.request("/v1/models")

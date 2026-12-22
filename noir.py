@@ -32,6 +32,7 @@ Endpoints:
 """
 
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -1171,6 +1172,8 @@ def init_db():
             projection TEXT NOT NULL,
             payload BLOB NOT NULL
         );
+        -- The first sync preview stored a ZIP here; the phone sends those chats again.
+        DELETE FROM mobile_sync_archives WHERE substr(payload, 1, 2) = X'504B';
         CREATE TRIGGER IF NOT EXISTS mobile_sync_archive_cleanup AFTER DELETE ON conversations
         BEGIN
             DELETE FROM mobile_sync_archives WHERE conv_id=OLD.id;
@@ -3173,6 +3176,12 @@ def _client_ip(handler):
     # header is attacker-choir: ignore it entirely and use the socket truth.
     peer = handler.client_address[0]
     if peer not in ("127.0.0.1", "::1"):
+        return peer
+    # When this daemon terminates TLS there is no HTTP proxy in front of it. A
+    # loopback peer is then a raw TCP relay, and the header was written by the
+    # remote client: trusting it hands out a fresh rate-limit bucket per guess.
+    from ssl import SSLSocket
+    if isinstance(getattr(handler, "connection", None), SSLSocket):
         return peer
     xff = handler.headers.get("X-Forwarded-For") or ""
     hops = [p.strip() for p in xff.split(",") if p.strip()]
@@ -6456,12 +6465,13 @@ def _v15_upload_hygiene(db):
             "INSERT INTO user_quota(username, used_bytes)"
             " SELECT COALESCE(a.user_id, c.user_id), SUM(a.size)"
             " FROM attachments a LEFT JOIN conversations c ON c.id = a.conv_id"
-            " WHERE COALESCE(a.user_id, c.user_id) IS NOT NULL"
+            " WHERE COALESCE(a.user_id, c.user_id) IS NOT NULL AND COALESCE(a.source,'')!='sync'"
             " GROUP BY COALESCE(a.user_id, c.user_id)")
         db.execute(
             "INSERT OR REPLACE INTO user_quota(username, used_bytes) VALUES(?,?)",
             (_QUOTA_GLOBAL,
-             db.execute("SELECT COALESCE(SUM(size),0) FROM attachments").fetchone()[0]))
+             db.execute("SELECT COALESCE(SUM(size),0) FROM attachments"
+                        " WHERE COALESCE(source,'')!='sync'").fetchone()[0]))
         _v15_orphan_upload_dirs(db)   # A5/M29 fold: reaper
     except sqlite3.Error as e:
         log.error("V15 upload hygiene failed (quota recomputed next boot): %s", e)
@@ -11347,7 +11357,7 @@ def _export_tmp_sweep():
     except OSError:
         pass
 
-def _build_cairn_export(username, only_id=None):
+def _build_cairn_export(username, only_id=None, message_ids=None):
     """S4f7: build the .cairn archive for one user's account.
     Returns (tmp_path, stats, filename). Caller unlinks tmp_path."""
     now = time.time()
@@ -11382,6 +11392,8 @@ def _build_cairn_export(username, only_id=None):
                 comps.extend(dict(r) for r in db.execute(
                     "SELECT conv_id, summary, msg_count, ts FROM compactions WHERE conv_id IN (%s) ORDER BY ts" % q, _chunk))
         comps.sort(key=lambda r: r["ts"] or 0)
+    if message_ids is not None:
+        msgs = [m for m in msgs if m["id"] in message_ids]
     settings = {}
     if only_id is not None and not convs:
         raise _MobileSyncError(404, "conversation not found")
@@ -11576,7 +11588,7 @@ def _build_cairn_export(username, only_id=None):
         }))
         z.writestr("conversations.json", conv_json)
         for entry, fpath in media.items():
-            z.write(str(fpath), entry)
+            z.write(str(fpath), entry, zipfile.ZIP_STORED if only_id is not None else None)
         if only_id is None:
             for ns in mem_ns:
                 for name in mem_ns[ns]:
@@ -11588,7 +11600,7 @@ def _build_cairn_export(username, only_id=None):
     # V20/T-B21: hard ceiling. An archive over EXPORT_MAX_BYTES is deleted
     # here so the caller never streams it; the handler surfaces a plain error.
     _sz = os.path.getsize(tmp)
-    if _sz > EXPORT_MAX_BYTES:
+    if only_id is None and _sz > EXPORT_MAX_BYTES:
         try:
             os.unlink(tmp)
         except OSError:
@@ -11597,7 +11609,7 @@ def _build_cairn_export(username, only_id=None):
     return tmp, stats, fname
 
 _AGORA_Btypes = ("tool", "thought", "answer", "error", "transcription")
-def _agora_fidelity(m, role):
+def _agora_fidelity(m, role, version=4):
     # U20 (patch29): translate one Agora v4 message into NOIR-native parts.
     # Returns (skip_row, tool_calls_json, reasoning, extra_text).
     # - skip_row: USER rows with runSequence>0 are agent-loop machinery
@@ -11611,8 +11623,11 @@ def _agora_fidelity(m, role):
     #   already hold chip shape -> pass through UNCHANGED (round-trip safe).
     # - reasoning: Agora thought blocks -> patch16 _rsep-joined timeline.
     # - extra: error/transcription blocks fold into visible, FTS-searchable text.
+    # - v5+: queued and mid-run human messages also carry runSequence>0, so
+    #   position says nothing there. Agora marks its own protocol rows by ID.
     if role == "user" and (m.get("runSequence") or 0) > 0:
-        if not m.get("attachmentMeta") and not m.get("images"):
+        machinery = version < 5 or str(m.get("id") or "").startswith(("tool_", "result_"))
+        if machinery and not m.get("attachmentMeta") and not m.get("images"):
             return True, None, None, ""
     tc_raw = m.get("toolCallJson")
     reason = m.get("thoughts")
@@ -12092,6 +12107,11 @@ def _agora_room_records(snapshot):
     try:
         if not hasattr(db, "deserialize"):
             raise ValueError("SQLite snapshot import is unavailable; export an .agora backup")
+        # Room runs in WAL mode, and the file keeps that flag after a checkpoint.
+        # An in-memory database cannot open a WAL file, so select the rollback
+        # format in this private copy. Bytes 18 and 19 are the format versions.
+        if snapshot[18:20] == b"\x02\x02":
+            snapshot = snapshot[:18] + b"\x01\x01" + snapshot[20:]
         db.deserialize(snapshot)
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
@@ -12205,7 +12225,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
         if sync is not None:
             if set(conv_ids) != {sync["id"]}:
                 raise ValueError("sync archive must contain the linked conversation only")
-            retired_files = _mobile_replace_projection(_db, username, sync)
+            sync_state = _mobile_replace_projection(_db, username, sync)
         before_import_rowid = _db.execute("SELECT coalesce(max(rowid), 0) FROM messages").fetchone()[0]
         for cid, conv in conv_ids.items():
             clist = msgs_by_conv.get(cid, [])
@@ -12215,6 +12235,10 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             title = str(conv.get("title") or "Imported conversation")[:200]
             first_ts = min([(m.get("timestamp") or now * 1000) / 1000.0 for m in clist], default=now)
             last_ts = max([(m.get("timestamp") or now * 1000) / 1000.0 for m in clist], default=now)
+            if version >= 5:
+                # A phone clock can run ahead of this one. A synced row dated in
+                # the future would sort after the next web message.
+                first_ts, last_ts = min(first_ts, now), min(last_ts, now)
             # A5 plan phase: resolve + read (deduped) + size every attachment
             # BEFORE the first INSERT, so the quota charge covers the real
             # output of this conversation and the write phase cannot fail on
@@ -12224,10 +12248,12 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             _conv_total = 0
             _conv_files = {}
             for m in clist:
+                if sync is not None and m["id"] in sync["web"]:
+                    continue   # Written on NOIR since the last sync; its row stays as it is.
                 role = "user" if m.get("participant") == "USER" else "assistant"
                 content = m.get("text") or ""
                 # U20 (patch29): Agora fidelity transform (see _agora_fidelity).
-                _u20_skip, _u20_tc, _u20_reason, _u20_extra = _agora_fidelity(m, role)
+                _u20_skip, _u20_tc, _u20_reason, _u20_extra = _agora_fidelity(m, role, version)
                 if _u20_skip:
                     stats["mech_skipped"] += 1
                     continue
@@ -12271,22 +12297,25 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         entry = img_queue.pop(0)
                     if not entry or entry not in names:
                         continue
-                    if entry not in _entry_bytes:
-                        _entry_bytes[entry] = zf.read(entry)
-                    data = _entry_bytes[entry]
+                    if sync is not None:
+                        _esize = zf.size(entry)   # A synced chat can hold more media than fits in memory.
+                    else:
+                        if entry not in _entry_bytes:
+                            _entry_bytes[entry] = zf.read(entry)
+                        _esize = len(_entry_bytes[entry])
                     name = _safe_upload_name(str(it.get("file_name") or "file"))  # P1-E/J: was dir-strip-only; CR/LF/quote reached the header sink
                     # A5: the quota budget accrues PER REFERENCE (the report's
                     # cumulative decoded-output budget) - boot hygiene recomputes
                     # user_quota as SUM(a.size) over rows, so the charge must
                     # match the row ledger, not the on-disk dedupe.
-                    _conv_total += len(data)
+                    _conv_total += _esize
                     if entry not in _conv_files:
                         _conv_files[entry] = (entry, uuid.uuid4().hex[:8] + "_" + name, name)
                     _ent, stored, name = _conv_files[entry]
                     kind = it.get("type") or "file"
                     if kind not in ("image", "video", "file", "pdf"):
                         kind = "file"
-                    _mitems.append((_ent, stored, name, it.get("mime_type"), len(data), kind))
+                    _mitems.append((_ent, stored, name, it.get("mime_type"), _esize, kind))
                 # U22 (patch37, K80 2026-10-07 "keep going lol"): .agora media
                 # parity. CLI mirror chain (agora_media.py) landed 527 rows from
                 # the Oct-5 export; this door landed 252. Classifier-proven: the
@@ -12303,18 +12332,21 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                 for _p37e in img_queue:
                     if _p37e in _p37_used:
                         continue
-                    if _p37e not in _entry_bytes:
-                        _entry_bytes[_p37e] = zf.read(_p37e)
-                    _p37b = _entry_bytes[_p37e]
+                    if sync is not None:
+                        _esize = zf.size(_p37e)
+                    else:
+                        if _p37e not in _entry_bytes:
+                            _entry_bytes[_p37e] = zf.read(_p37e)
+                        _esize = len(_entry_bytes[_p37e])
                     # A5: charge per REFERENCE (row ledger), like the native path.
-                    _conv_total += len(_p37b)
+                    _conv_total += _esize
                     if _p37e not in _conv_files:
                         _p37n = _safe_upload_name(_p37e.rsplit("/", 1)[-1])
                         _conv_files[_p37e] = (_p37e, uuid.uuid4().hex[:8] + "_" + _p37n, _p37n)
                     _ent, stored, name = _conv_files[_p37e]
                     _mitems.append((_ent, stored, name,
                                     _p37_mt.guess_type(name)[0] or "application/octet-stream",
-                                    len(_p37b), "image"))
+                                    _esize, "image"))
                 for _p37i, _p37it in enumerate(items):
                     if not isinstance(_p37it, dict) or _p37it.get("type") != "file":
                         continue
@@ -12337,7 +12369,20 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         _p37m = "application/octet-stream"  # mirror cairn upload downgrade
                     _mitems.append((_ent, stored, name, _p37m, len(_p37b), "file"))
                 mplans.append((role, content, m, _mitems, _u20_tc, _u20_reason))
-            _quota_reserve(_db, username, _conv_total)   # rides the single archive txn
+            latest_ts = now
+            if sync is None:
+                _quota_reserve(_db, username, _conv_total)   # rides the single archive txn
+            else:
+                # The upload quota is for web uploads. A backed-up chat has no size limit.
+                sync_sources = [_mobile_source(zf, _entry_bytes, plan) for plan in mplans]
+                sync_keep, kept_ts, web_ts, retired_files = _mobile_trim_projection(
+                    _db, username, sync, sync_state, sync_sources)
+                mplans = mplans[sync_keep:]
+                first_ts = max(first_ts, kept_ts)
+                if web_ts is not None:
+                    latest_ts = min(now, web_ts)
+                    if mplans and latest_ts < first_ts:
+                        raise _MobileSyncError(412, "The message times conflict. Both copies were kept.")
             if sync is None or sync["base"] is None:
                 _db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                             (new_cid, title, first_ts, last_ts, username))
@@ -12352,12 +12397,16 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         if not cdir.exists():
                             cdir.mkdir(parents=True, exist_ok=True)
                         fp = cdir / stored
-                        fp.write_bytes(_entry_bytes[_ent])
                         _written.append(fp)
+                        if _ent in _entry_bytes:
+                            fp.write_bytes(_entry_bytes[_ent])
+                        else:
+                            zf.extract(_ent, fp)
                         _p1i_owner_only_file(fp)   # P1-I/S09
                     att_id = str(uuid.uuid4())
                     _db.execute("INSERT INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts, user_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                               (att_id, new_cid, name, stored, mime, size, "file", kind, now, username))
+                               (att_id, new_cid, name, stored, mime, size, "file" if sync is None else "sync",
+                                kind, now, username))
                     att_list.append({"id": att_id, "name": name, "stored_name": stored,
                                      "mime": mime, "size": size, "kind": kind})
                     stats["attachments"] += 1
@@ -12365,7 +12414,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                 if version >= 5:
                     # A later edit can have a newer timestamp than its child.
                     # Keep the selected ancestry order in NOIR's linear transcript.
-                    timestamp = max(timestamp, previous_ts)
+                    timestamp = min(max(timestamp, previous_ts), latest_ts)
                     previous_ts = timestamp
                 _db.execute("INSERT INTO messages (id, conv_id, role, content, tool_calls, ts, attachments, reasoning, stopped) VALUES (?,?,?,?,?,?,?,?,?)",
                            (str(uuid.uuid4()), new_cid, role,
@@ -12383,7 +12432,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                                 int(k2.get("msg_count") or 0), float(k2.get("ts") or now)))
             stats["conversations"] += 1
         if sync is not None:
-            _mobile_finalize_archive(_db, sync)
+            _mobile_finalize_archive(_db, sync, sync_sources)
         if version < 5:
             _p40_run_order_fix(_db, stats, before_import_rowid)  # Legacy archives sort by timestamp.
         _db.commit()   # A5/V10: ONE publish - all conversations or none
@@ -23675,11 +23724,177 @@ def _mobile_sync_append(db, cid, username, body):
     return {"count": db.execute("SELECT count(*) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]}
 
 
-_MOBILE_ARCHIVE_CAP = 128 * 1024 * 1024
-_MOBILE_ARCHIVE_TOTAL = 512 * 1024 * 1024
+# A chat travels as pieces named by their SHA-256. Each side sends only the pieces
+# the other one lacks, so a long chat costs little after its first sync, and an
+# interrupted transfer continues where it stopped. No limit applies to the length of
+# a chat; free disk space is what bounds it.
+_MOBILE_PIECE = 1024 * 1024
+_MOBILE_PIECE_MIN = 32 * 1024
+_MOBILE_BATCH = 9 * 1024 * 1024
+_MOBILE_MANIFEST_CAP = 64 * 1024 * 1024
+_MOBILE_JSON_CAP = 1024 * 1024 * 1024   # Decoded text of one chat; protects server memory.
+_MOBILE_FREE_SPACE = 256 * 1024 * 1024
+_MOBILE_RECORD = re.compile(rb'\{"id":"')
+_mobile_gc_at = {}
 
 
-def _mobile_archive_state(db, username, cid):
+def _mobile_pieces_db():
+    # Kept outside the conversation database, whose backups are read into memory.
+    path = STATE / "mobile_sync.db"
+    fresh = not path.exists()
+    if fresh:
+        os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+    db = sqlite3.connect(path, timeout=30)
+    if fresh:
+        db.execute("PRAGMA auto_vacuum=INCREMENTAL")
+    db.execute("PRAGMA journal_mode=WAL")
+    db.execute("PRAGMA secure_delete=ON")
+    db.execute("CREATE TABLE IF NOT EXISTS pieces(username TEXT NOT NULL, hash TEXT NOT NULL,"
+               " ts REAL NOT NULL, data BLOB NOT NULL, PRIMARY KEY(username, hash))")
+    return db
+
+
+def _mobile_need_space(size):
+    if shutil.disk_usage(STATE).free - size < _MOBILE_FREE_SPACE:
+        raise _MobileSyncError(507, "the NOIR server does not have enough free disk space")
+
+
+def _mobile_split(name, source):
+    if not name.endswith(".json"):
+        yield from iter(lambda: source.read(_MOBILE_PIECE), b"")
+        return
+    # Cut before records chosen by content, so one new message changes one piece.
+    data = source.read()
+    start = 0
+    while start < len(data):
+        end = min(start + _MOBILE_PIECE, len(data))
+        for match in _MOBILE_RECORD.finditer(data, start + _MOBILE_PIECE_MIN, end):
+            if zlib.crc32(data[match.start():match.start() + 64]) & 3 == 0:
+                end = match.start()
+                break
+        yield data[start:end]
+        start = end
+
+
+def _mobile_put(pieces, username, data):
+    name = hashlib.sha256(data).hexdigest()
+    pieces.execute("INSERT INTO pieces(username, hash, ts, data) VALUES(?,?,?,?)"
+                   " ON CONFLICT(username, hash) DO UPDATE SET ts=excluded.ts",
+                   (username, name, time.time(), zlib.compress(data, 1)))
+    return [name, len(data)]
+
+
+def _mobile_store(pieces, username, name, source):
+    return {"name": name, "pieces": [_mobile_put(pieces, username, data) for data in _mobile_split(name, source)]}
+
+
+def _mobile_unpack(frame):
+    inflater = zlib.decompressobj()
+    data = inflater.decompress(frame, _MOBILE_PIECE + 1)
+    if not data or len(data) > _MOBILE_PIECE or not inflater.eof or inflater.unused_data:
+        raise ValueError("invalid sync piece")
+    return data
+
+
+def _mobile_missing(pieces, username, names):
+    found = set()
+    names = list(names)
+    now = time.time()
+    for at in range(0, len(names), 500):
+        group = names[at:at + 500]
+        marks = ",".join("?" * len(group))
+        found.update(row[0] for row in pieces.execute(
+            "SELECT hash FROM pieces WHERE username=? AND hash IN (%s)" % marks, [username] + group))
+        # A planned piece must outlive the cleanup until its chat is committed.
+        pieces.execute("UPDATE pieces SET ts=? WHERE username=? AND hash IN (%s)" % marks, [now, username] + group)
+    return [name for name in names if name not in found]
+
+
+def _mobile_gc(username=None, grace=86400.0):
+    """Delete pieces that no saved chat uses. The grace period protects running transfers."""
+    try:
+        with contextlib.closing(_mobile_pieces_db()) as pieces, contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+            owners = [username] if username else [r[0] for r in pieces.execute("SELECT DISTINCT username FROM pieces")]
+            for owner in owners:
+                live = set()
+                for (payload,) in db.execute(
+                        "SELECT a.payload FROM mobile_sync_archives a JOIN conversations c ON c.id=a.conv_id"
+                        " WHERE c.user_id=?", (owner,)):
+                    live.update(piece[0] for member in json.loads(zlib.decompress(payload))
+                                for piece in member["pieces"])
+                stale = [r[0] for r in pieces.execute("SELECT hash FROM pieces WHERE username=? AND ts<=?",
+                                                      (owner, time.time() - grace)) if r[0] not in live]
+                pieces.executemany("DELETE FROM pieces WHERE username=? AND hash=?", [(owner, h) for h in stale])
+                pieces.commit()
+                _mobile_gc_at[owner] = time.time()
+            pieces.execute("PRAGMA incremental_vacuum").fetchall()
+    except (sqlite3.Error, OSError, ValueError, zlib.error) as err:
+        log.warning("Mobile sync cleanup failed: %s", err)
+
+
+class _MobileArchive:
+    """The part of the ZipFile interface that the importer uses, read from stored pieces."""
+
+    def __init__(self, username, members):
+        self.username, self.members = username, members
+        self.parts = {member["name"]: member["pieces"] for member in members}
+        self.db = _mobile_pieces_db()
+        self.staged = {}
+
+    def close(self):
+        self.db.close()
+
+    def namelist(self):
+        return [member["name"] for member in self.members]
+
+    def size(self, name):
+        return sum(size for _, size in self.parts[name])
+
+    def chunks(self, name):
+        for piece, size in self.parts[name]:
+            row = self.db.execute("SELECT data FROM pieces WHERE username=? AND hash=?",
+                                  (self.username, piece)).fetchone()
+            data = _mobile_unpack(row[0]) if row else b""
+            if len(data) != size:
+                raise _MobileSyncError(409, "some pieces of this chat are missing; sync again")
+            yield data
+
+    def read(self, name):
+        if self.size(name) > _MOBILE_JSON_CAP:
+            raise _MobileSyncError(413, "the text of this chat is larger than 1 GiB")
+        return b"".join(self.chunks(name))
+
+    def extract(self, name, target):
+        ready = self.staged.pop(name, None)
+        if ready is not None:
+            shutil.move(ready, target)
+            return
+        with open(target, "wb") as output:
+            for data in self.chunks(name):
+                output.write(data)
+
+    def stage(self, folder, names):
+        # Copy media before the database is locked, so other chats are not held up.
+        for number, name in enumerate(names):
+            path = os.path.join(folder, str(number))
+            self.extract(name, path)
+            self.staged[name] = path
+
+
+def _mobile_members(value):
+    if not isinstance(value, list) or not value:
+        raise ValueError("invalid sync manifest")
+    for member in value:
+        if (not isinstance(member, dict) or set(member) != {"name", "pieces"}
+                or not isinstance(member["name"], str) or not isinstance(member["pieces"], list)
+                or any(not isinstance(piece, list) or len(piece) != 2 or not isinstance(piece[0], str)
+                       or not re.fullmatch(r"[0-9a-f]{64}", piece[0]) or type(piece[1]) is not int
+                       or not 0 < piece[1] <= _MOBILE_PIECE for piece in member["pieces"])):
+            raise ValueError("invalid sync manifest")
+    return value
+
+
+def _mobile_archive_state(db, username, cid, generation=None):
     row = db.execute("SELECT title, model_override FROM conversations WHERE id=? AND user_id=?",
                      (cid, username)).fetchone()
     if row is None:
@@ -23687,17 +23902,38 @@ def _mobile_archive_state(db, username, cid):
     messages = db.execute(
         "SELECT id, role, content, ts, attachments, reasoning, tool_calls, blocks, stopped"
         " FROM messages WHERE conv_id=? ORDER BY ts, rowid", (cid,),
-    ).fetchall()
+    )
     def digest(value):
         return hashlib.sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
     marks = [[m[0], digest(tuple(m))] for m in messages]
     compactions = db.execute("SELECT id, summary, msg_count, ts FROM compactions WHERE conv_id=? ORDER BY id",
                              (cid,)).fetchall()
-    sidecar = db.execute("SELECT rowid, generation, projection FROM mobile_sync_archives WHERE conv_id=?",
+    sidecar = db.execute("SELECT generation, projection FROM mobile_sync_archives WHERE conv_id=?",
                          (cid,)).fetchone()
-    marker = sidecar[1] if sidecar is not None else None
+    # An empty generation means that Android has only downloaded this chat so far.
+    marker = generation or (sidecar[0] or None if sidecar is not None else None)
     revision = digest([tuple(row), marks, [tuple(c) for c in compactions], marker])
     return revision, marks, tuple(row), sidecar
+
+
+# mobile_sync_archives.projection, as JSON:
+#   marks    the message rows that the saved archive describes, in order
+#   sources  for each row, the digest of the Android message it was made from, or null
+#   synced   the revision that the saved archive describes
+#   accepted the revision created by the last upload; merged tells if it added web changes
+#   known    for each revision a phone may hold: [row count, title, last visible message ID]
+def _mobile_saved(db, cid):
+    row = db.execute("SELECT projection, payload FROM mobile_sync_archives WHERE conv_id=?", (cid,)).fetchone()
+    if row is None:
+        return None, None
+    return json.loads(row[0]), json.loads(zlib.decompress(row[1]))
+
+
+def _mobile_save(db, cid, generation, info, members):
+    db.execute("INSERT INTO mobile_sync_archives(conv_id,generation,projection,payload) VALUES(?,?,?,?)"
+               " ON CONFLICT(conv_id) DO UPDATE SET generation=excluded.generation,"
+               " projection=excluded.projection,payload=excluded.payload",
+               (cid, generation, json.dumps(info), zlib.compress(json.dumps(members).encode())))
 
 
 def _mobile_replace_projection(db, username, sync):
@@ -23706,57 +23942,84 @@ def _mobile_replace_projection(db, username, sync):
         raise _MobileSyncError(409, "wait for the NOIR response to finish before syncing")
     current = _mobile_archive_state(db, username, cid)
     if (None if current is None else current[0]) != sync["base"]:
-        raise _MobileSyncError(409, "this chat changed on NOIR; refresh before syncing")
+        raise _MobileSyncError(409, "this chat changed on NOIR during the sync; sync again")
+    if current is None and db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
+        raise _MobileSyncError(404, "conversation not found")
+    return current
+
+
+def _mobile_source(archive, inline, plan):
+    role, content, message, items, tools, reasoning = plan
+    media = [[archive.parts[entry] if entry in archive.parts else hashlib.sha256(inline[entry]).hexdigest(),
+              name, mime, kind] for entry, _, name, mime, _, kind in items]
+    value = [role, content, message.get("timestamp"), message.get("status") == "STOPPED", tools, reasoning, media]
+    return hashlib.sha256(json.dumps(value).encode()).hexdigest()
+
+
+def _mobile_trim_projection(db, username, sync, current, sources):
+    """Delete the rows that the upload changed. Unchanged leading rows and new web rows stay.
+
+    Returns (kept row count, time of the last kept row, latest time for a new row, files to delete)."""
+    cid = sync["id"]
     if current is None:
-        if db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
-            raise _MobileSyncError(404, "conversation not found")
-        return []
+        return 0, 0.0, None, []
+    marks = current[1]
+    limit = len(marks) - len(sync["web"])
+    info, _ = _mobile_saved(db, cid)
+    keep = 0
+    if info is not None:
+        for old, now, before, after in zip(info["marks"], marks[:limit], info["sources"], sources):
+            if old != now or before != after:
+                break
+            keep += 1
     directory = (UPLOADS_DIR / cid).resolve()
     if directory.parent != UPLOADS_DIR.resolve():
         raise _MobileSyncError(404, "conversation not found")
-    retired = []
-    for owner, size, stored_name in db.execute("SELECT user_id,size,stored_name FROM attachments WHERE conv_id=?", (cid,)):
-        _quota_release(db, owner or username, size)
-        target = (directory / stored_name).resolve()
-        if target.parent == directory:
-            retired.append(target)
-    db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
-    db.execute("DELETE FROM msg_vec WHERE conv_id=?", (cid,))
-    db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
-    return retired
+    rows = [(mark[0],) for mark in marks[keep:limit]]
+    db.executemany("DELETE FROM msg_vec WHERE message_id=?", rows)
+    db.executemany("DELETE FROM messages WHERE id=?", rows)
+    used = set()
+    times = {}
+    for mid, ts, attached in db.execute("SELECT id, ts, attachments FROM messages WHERE conv_id=?", (cid,)):
+        times[mid] = ts
+        used.update(item.get("id") for item in json.loads(attached or "[]") if isinstance(item, dict))
+    retired, files = [], set()
+    for aid, owner, size, stored, source in db.execute(
+            "SELECT id, user_id, size, stored_name, source FROM attachments WHERE conv_id=?", (cid,)).fetchall():
+        if aid in used:
+            files.add(stored)
+            continue
+        if source != "sync":
+            _quota_release(db, owner or username, size)
+        db.execute("DELETE FROM attachments WHERE id=?", (aid,))
+        retired.append(stored)
+    targets = [(directory / stored).resolve() for stored in retired if stored not in files]
+    before = times[marks[limit][0]] - 0.001 if sync["web"] else None
+    return keep, times[marks[keep - 1][0]] if keep else 0.0, before, [t for t in targets if t.parent == directory]
 
 
-def _mobile_finalize_archive(db, sync):
+def _mobile_finalize_archive(db, sync, sources):
     cid = sync["id"]
-    size = os.path.getsize(sync["file"])
-    used = db.execute("SELECT coalesce(sum(length(a.payload)),0) FROM mobile_sync_archives a"
-                      " JOIN conversations c ON c.id=a.conv_id WHERE c.user_id=? AND c.id!=?",
-                      (sync["username"], cid)).fetchone()[0]
-    if used + size > _MOBILE_ARCHIVE_TOTAL:
-        raise QuotaExceeded("account exceeds the rich sync archive quota")
-    state = _mobile_archive_state(db, sync["username"], cid)
-    db.execute("INSERT INTO mobile_sync_archives(conv_id,generation,projection,payload) VALUES(?,?,?,zeroblob(?))"
-               " ON CONFLICT(conv_id) DO UPDATE SET generation=excluded.generation,"
-               " projection=excluded.projection,payload=excluded.payload",
-               (cid, sync["operation"], json.dumps(state[1]), size))
-    rowid = db.execute("SELECT rowid FROM mobile_sync_archives WHERE conv_id=?", (cid,)).fetchone()[0]
-    with open(sync["file"], "rb") as source, db.blobopen("mobile_sync_archives", "payload", rowid) as blob:
-        for chunk in iter(lambda: source.read(256 * 1024), b""):
-            blob.write(chunk)
-    sync["revision"] = _mobile_archive_state(db, sync["username"], cid)[0]
-    db.execute("UPDATE mobile_sync_archives SET projection=? WHERE conv_id=?",
-               (json.dumps({"marks": state[1], "accepted": sync["revision"]}), cid))
+    revision, marks, row, _ = _mobile_archive_state(db, sync["username"], cid, sync["operation"])
+    own = len(marks) - len(sync["web"])
+    if own != len(sources):
+        raise ValueError("the saved chat does not match the upload")
+    sync["revision"] = revision
+    info = {"marks": marks, "sources": sources + [None] * len(sync["web"]),
+            "accepted": revision, "synced": revision, "merged": sync["merged"],
+            "known": {revision: [len(marks), row[0], sync["tail"]],
+                      # What the phone holds until it has fetched a merged result.
+                      sync["operation"]: [own, sync["phone_title"], sync["phone_tail"]]}}
+    _mobile_save(db, cid, sync["operation"], info, sync["members"])
 
 
 def _mobile_check_archive(archive):
-    items = archive.infolist()
-    if (len(items) > 5000 or len(set(archive.namelist())) != len(items)
-            or sum(item.file_size for item in items) > _MOBILE_ARCHIVE_CAP):
-        raise _MobileSyncError(413, "sync archive is too large or has duplicate entries")
+    names = archive.namelist()
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate member in conversation sync archive")
     allowed = ("conv/items/", "media/images/", "media/videos/", "media/drafts/", "media/files/")
-    fixed = {"manifest.json", "conv/index.json", "conv/tasks.json", "conv/raw_crc.json"}
-    for item in items:
-        name = item.filename
+    fixed = {"manifest.json", "conv/index.json", "conv/tasks.json"}
+    for name in names:
         if ((name not in fixed and not name.startswith(allowed)) or chr(92) in name
                 or any(segment in ("", ".", "..") for segment in name.split("/"))):
             raise ValueError("invalid member in conversation sync archive")
@@ -23767,153 +24030,307 @@ def _mobile_check_archive(archive):
     return manifest["agora_export_version"]
 
 
-def _mobile_overlay_archive(cached, projection, marks, native, output, title):
+def _mobile_graph(archive, cid):
+    conversations = list(_native_agora_records(archive))
+    if len(conversations) != 1 or conversations[0][0]["id"] != cid:
+        raise ValueError("sync archive must contain the linked conversation only")
+    conversation, messages = conversations[0]
+    _validate_agora_messages(cid, messages)
+    active = _agora_visible_history(conversation, messages)
+    return str(conversation.get("title") or "Imported conversation")[:200], active[-1]["id"] if active else None
+
+
+def _mobile_native(username, cid, message_ids=None):
+    path, stats, _ = _build_cairn_export(username, only_id=cid, message_ids=message_ids)
+    if stats["missing_files"]:
+        Path(path).unlink(missing_ok=True)
+        raise _MobileSyncError(409, "Some NOIR chat media is missing. Both copies were kept.")
+    return path
+
+
+def _mobile_store_native(username, cid):
+    path = _mobile_native(username, cid)
+    try:
+        with zipfile.ZipFile(path) as web, contextlib.closing(_mobile_pieces_db()) as pieces:
+            _mobile_need_space(sum(item.file_size for item in web.infolist()))
+            members = []
+            for name in web.namelist():
+                with web.open(name) as source:
+                    members.append(_mobile_store(pieces, username, name, source))
+                pieces.commit()
+            messages = json.loads(web.read("conversations.json"))["messages"]
+    finally:
+        Path(path).unlink(missing_ok=True)
+    return members, messages[-1]["id"] if messages else None
+
+
+def _mobile_overlay(username, cid, archive, new_ids, title):
     """Add NOIR's new native turns to the last selected branch without dropping other branches."""
-    if marks[:len(projection)] != projection:
-        raise _MobileSyncError(409, "NOIR edited older history. Both copies were kept.")
-    with zipfile.ZipFile(cached) as old, zipfile.ZipFile(native) as web:
-        index = json.loads(old.read("conv/index.json"))
-        entry = index["conversations"][0]["entry"]
-        graph = json.loads(old.read(entry))
-        conversation = graph["conversations"][0]
-        conversation["title"] = title
-        conversation["lastUpdated"] = max(conversation.get("lastUpdated", 0),
-                                          max((m.get("timestamp", 0) for m in graph["messages"]), default=0))
-        if len(marks) > len(projection):
+    native = _mobile_native(username, cid, set(new_ids))
+    try:
+        with zipfile.ZipFile(native) as web, contextlib.closing(_mobile_pieces_db()) as pieces:
+            index = json.loads(archive.read("conv/index.json"))
+            entry = index["conversations"][0]["entry"]
+            graph = json.loads(archive.read(entry))
             webgraph = json.loads(web.read("conversations.json"))
-            new_ids = {m[0] for m in marks[len(projection):]}
-            incoming = [m for m in webgraph["messages"] if m["id"] in new_ids]
-            if {m["id"] for m in incoming} != new_ids:
-                raise _MobileSyncError(409, "NOIR added records that cannot be appended to this graph")
-            if ({m["id"] for m in graph["messages"]} & new_ids):
-                raise _MobileSyncError(409, "Duplicate message identity. Both copies were kept.")
+            conversation = graph["conversations"][0]
+            conversation["title"] = title
+            conversation["lastUpdated"] = max(conversation.get("lastUpdated", 0),
+                                              max((m.get("timestamp", 0) for m in graph["messages"]), default=0))
             active = _agora_visible_history(conversation, graph["messages"])
             previous = active[-1] if active else None
             parent = previous.get("id") if previous else None
-            previous_run = previous.get("runId") if previous else None
-            selected_messages = json.loads(conversation.get("selectedBranchesJson") or "{}")
-            selected_runs = json.loads(conversation.get("selectedRunBranchesJson") or "{}")
-            scoped_runs = {m["runId"] for m in incoming}
-            # A NOIR run ID is stable for its first native message. If an assistant
-            # arrives after its already-synced question, fork a fresh archive run ID.
-            replacements = {rid: str(uuid.uuid5(uuid.NAMESPACE_URL, "noir-rich:" + next(
-                m["id"] for m in incoming if m["runId"] == rid))) for rid in scoped_runs}
-            for run in webgraph["runs"]:
-                if run["id"] not in scoped_runs:
-                    continue
-                run = dict(run, id=replacements[run["id"]], parentRunId=previous_run)
-                selected_runs[str(previous_run) if previous_run else "null"] = run["id"]
-                previous_run = run["id"]
-                graph.setdefault("runs", []).append(run)
-            counts = {}
-            for message in incoming:
-                rid = replacements[message["runId"]]
-                message.update(parentId=parent, runId=rid, runSequence=counts.get(rid, 0))
-                counts[rid] = message["runSequence"] + 1
-                selected_messages[str(parent) if parent else "null"] = message["id"]
-                parent = message["id"]
-                graph["messages"].append(message)
-            conversation["selectedBranchesJson"] = json.dumps(selected_messages)
-            conversation["selectedRunBranchesJson"] = json.dumps(selected_runs)
-            conversation["lastUpdated"] = max(conversation["lastUpdated"], incoming[-1]["timestamp"])
-        graph["compactions"] = json.loads(web.read("conversations.json")).get("compactions", [])
-        extra = [i for i in web.infolist() if i.filename.startswith("media/") and i.filename not in old.namelist()]
-        keep = [i for i in old.infolist() if i.filename not in (entry, "conv/index.json", "conv/raw_crc.json")]
-        if sum(i.file_size for i in extra + keep) > _MOBILE_ARCHIVE_CAP:
-            raise _MobileSyncError(413, "combined chat media exceeds the sync limit")
-        index["conversations"][0]["mediaEntries"] = sorted(
-            set(index["conversations"][0].get("mediaEntries", [])) | {i.filename for i in extra})
-        # Raw checksums belong to the original ZIP's compressed bytes, so omit
-        # them when repacking. Both readers already support archives without them.
-        with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as result:
-            for archive, items in ((old, keep), (web, extra)):
-                for item in items:
-                    with archive.open(item) as source, result.open(item.filename, "w") as dest:
-                        shutil.copyfileobj(source, dest, 256 * 1024)
-            result.writestr(entry, json.dumps(graph, ensure_ascii=False))
-            result.writestr("conv/index.json", json.dumps(index))
+            if new_ids:
+                incoming = webgraph["messages"]
+                if {m["id"] for m in incoming} != set(new_ids):
+                    raise _MobileSyncError(412, "NOIR added records that cannot be merged. Both copies were kept.")
+                if {m["id"] for m in graph["messages"]} & set(new_ids):
+                    raise _MobileSyncError(412, "Both copies contain the same new message. Both copies were kept.")
+                previous_run = previous.get("runId") if previous else None
+                selected_messages = json.loads(conversation.get("selectedBranchesJson") or "{}")
+                selected_runs = json.loads(conversation.get("selectedRunBranchesJson") or "{}")
+                scoped_runs = {m["runId"] for m in incoming}
+                # A NOIR run ID is stable for its first native message. If an assistant
+                # arrives after its already-synced question, fork a fresh archive run ID.
+                replacements = {rid: str(uuid.uuid5(uuid.NAMESPACE_URL, "noir-rich:" + next(
+                    m["id"] for m in incoming if m["runId"] == rid))) for rid in scoped_runs}
+                for run in webgraph["runs"]:
+                    if run["id"] not in scoped_runs:
+                        continue
+                    run = dict(run, id=replacements[run["id"]], parentRunId=previous_run)
+                    selected_runs[str(previous_run) if previous_run else "null"] = run["id"]
+                    previous_run = run["id"]
+                    graph.setdefault("runs", []).append(run)
+                counts = {}
+                for message in incoming:
+                    rid = replacements[message["runId"]]
+                    message.update(parentId=parent, runId=rid, runSequence=counts.get(rid, 0))
+                    counts[rid] = message["runSequence"] + 1
+                    selected_messages[str(parent) if parent else "null"] = message["id"]
+                    parent = message["id"]
+                    graph["messages"].append(message)
+                conversation["selectedBranchesJson"] = json.dumps(selected_messages)
+                conversation["selectedRunBranchesJson"] = json.dumps(selected_runs)
+                conversation["lastUpdated"] = max(conversation["lastUpdated"], incoming[-1]["timestamp"])
+            graph["compactions"] = webgraph.get("compactions", [])
+            extra = [name for name in web.namelist() if name.startswith("media/") and name not in archive.parts]
+            index["conversations"][0]["mediaEntries"] = sorted(
+                set(index["conversations"][0].get("mediaEntries", [])) | set(extra))
+            _mobile_need_space(sum(web.getinfo(name).file_size for name in extra))
+            members = [member for member in archive.members if member["name"] not in (entry, "conv/index.json")]
+            for name in extra:
+                with web.open(name) as source:
+                    members.append(_mobile_store(pieces, username, name, source))
+            for name, value in ((entry, graph), ("conv/index.json", index)):
+                data = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogatepass")
+                members.append(_mobile_store(pieces, username, name, io.BytesIO(data)))
+            pieces.commit()
+        return members, parent
+    finally:
+        Path(native).unlink(missing_ok=True)
 
 
-def _mobile_archive_handler(handler, username, cid, write, peek=False):
-    if not _valid_conv_id(cid):
-        handler._json(400, {"error": "invalid conversation id"})
-        return
-    temps = []
+_MOBILE_EDITED = "NOIR edited older history. Both copies were kept."
+
+
+def _mobile_download(username, cid, native):
+    """Bring the saved archive up to date with the web chat. Returns (revision, members)."""
+    if cid in _STREAMS:
+        raise _MobileSyncError(409, "wait for the NOIR response to finish before syncing")
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute("BEGIN")
+        state = _mobile_archive_state(db, username, cid)
+        if state is None:
+            raise _MobileSyncError(404, "conversation not found")
+        info, members = _mobile_saved(db, cid)
+    revision, marks, row, sidecar = state
+    rich = members is not None and any(m["name"] == "conv/index.json" for m in members)
+    if members is not None and not native:
+        with contextlib.closing(_mobile_pieces_db()) as pieces:
+            intact = not _mobile_missing(pieces, username, {p[0] for m in members for p in m["pieces"]})
+            pieces.commit()
+        if intact and info["synced"] == revision:
+            return revision, members
+        if rich and not intact:
+            raise _MobileSyncError(412, "NOIR's saved copy of this chat is incomplete. Both copies were kept.")
+    if rich and not native:
+        count = len(info["marks"])
+        if marks[:count] != info["marks"]:
+            raise _MobileSyncError(412, _MOBILE_EDITED)
+        with contextlib.closing(_MobileArchive(username, members)) as archive:
+            members, tail = _mobile_overlay(username, cid, archive, [m[0] for m in marks[count:]], row[0])
+        sources = info["sources"] + [None] * (len(marks) - count)
+    else:
+        members, tail = _mobile_store_native(username, cid)
+        sources = [None] * len(marks)
+    info = info or {"accepted": None, "merged": False, "known": {}}
+    # Only revisions whose rows still lead this history can be merged later.
+    known = {key: value for key, value in list(info["known"].items())[-50:]
+             if marks[:value[0]] == info["marks"][:value[0]]}
+    known[revision] = [len(marks), row[0], tail]
+    info.update(marks=marks, sources=sources, synced=revision, known=known)
+    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        latest = _mobile_archive_state(db, username, cid)
+        if latest is None or latest[0] != revision:
+            raise _MobileSyncError(409, "the chat changed while it was being prepared; sync again")
+        _mobile_save(db, cid, sidecar[0] if sidecar else "", info, members)
+        db.commit()
+    return revision, members
+
+
+def _mobile_commit(username, cid, members, base, operation):
+    """Save an upload. Changes made on NOIR since base are merged when they do not conflict."""
+    folder = None
+    archive = _MobileArchive(username, members)
     try:
-        if write:
-            base = handler.headers.get("X-Noir-Sync-Base", "")
-            if base != "new" and not re.fullmatch(r"[0-9a-f]{64}", base):
-                raise _MobileSyncError(400, "a sync revision is required")
-            operation = handler.headers.get("X-Noir-Sync-Operation", "")
-            if not re.fullmatch(r"[0-9a-f]{32}", operation):
-                raise _MobileSyncError(400, "a valid sync operation is required")
-            upload = handler._read_raw_import(_MOBILE_ARCHIVE_CAP)
-            if upload is None:
-                return
-            temps.append(upload)
-            sync = {"id": cid, "base": None if base == "new" else base, "file": upload,
-                    "username": username, "operation": operation}
-            with zipfile.ZipFile(upload) as archive:
-                version = _mobile_check_archive(archive)
-                _import_cairn_archive(archive, username, False, version=version, sync=sync)
-            handler._json(200, {"revision": sync["revision"]})
-            return
-        if cid in _STREAMS:
-            raise _MobileSyncError(409, "wait for the NOIR response to finish before syncing")
-        with sqlite3.connect(DB_PATH) as db:
+        if _mobile_missing(archive.db, username, {p[0] for m in members for p in m["pieces"]}):
+            raise _MobileSyncError(409, "some pieces of this chat are missing; sync again")
+        archive.db.commit()
+        version = _mobile_check_archive(archive)
+        title, tail = _mobile_graph(archive, cid)
+        with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
             db.execute("BEGIN")
             state = _mobile_archive_state(db, username, cid)
+            info, saved = _mobile_saved(db, cid)
+        current = state[0] if state else None
+        sync = {"id": cid, "base": current, "username": username, "operation": operation, "web": set(),
+                "merged": False, "tail": tail, "phone_tail": tail, "phone_title": title}
+        if base != current:
+            point = info["known"].get(base) if info and base else None
+            if state is None or point is None:
+                raise _MobileSyncError(412, "This chat changed on both Android and NOIR. Both copies were kept.")
+            count, old_title, old_tail = point
+            if state[1][:count] != info["marks"][:count]:
+                raise _MobileSyncError(412, _MOBILE_EDITED)
+            web = [mark[0] for mark in state[1][count:]]
+            if web and tail != old_tail:
+                raise _MobileSyncError(412, "This chat continued on both Android and NOIR. Both copies were kept.")
+            merged_title = state[2][0] if title == old_title else title
+            if web or merged_title != title:
+                merged, sync["tail"] = _mobile_overlay(username, cid, archive, web, merged_title)
+                archive.close()
+                archive = _MobileArchive(username, merged)
+                sync.update(web=set(web), merged=True)
+        sync["members"] = archive.members
+        before = {json.dumps(m["pieces"]) for m in saved or []}
+        fresh = [m["name"] for m in archive.members
+                 if m["name"].startswith("media/") and json.dumps(m["pieces"]) not in before]
+        _mobile_need_space(2 * sum(archive.size(name) for name in fresh))
+        folder = tempfile.mkdtemp(prefix="noir-sync-", dir=STATE)
+        archive.stage(folder, fresh)
+        _import_cairn_archive(archive, username, False, version=version, sync=sync)
+    finally:
+        archive.close()
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+    if time.time() - _mobile_gc_at.get(username, 0) > 3600:
+        _mobile_gc(username)
+    return {"revision": sync["revision"], "merged": sync["merged"]}
+
+
+def _mobile_send(handler, data, mime, headers=()):
+    handler.send_response(200)
+    handler.send_header("Content-Type", mime)
+    handler.send_header("Content-Length", str(len(data)))
+    for name, value in headers:
+        handler.send_header(name, value)
+    handler.end_headers()
+    handler.wfile.write(data)
+
+
+def _mobile_piece_names(handler, limit):
+    body = handler._json_object_body(_MOBILE_BATCH)
+    if body is None:
+        return None
+    names = body.get("pieces")
+    if (not isinstance(names, list) or len(names) > limit
+            or any(not isinstance(name, str) or not re.fullmatch(r"[0-9a-f]{64}", name) for name in names)):
+        raise ValueError("invalid piece list")
+    return names
+
+
+def _mobile_pieces_handler(handler, username, action):
+    with contextlib.closing(_mobile_pieces_db()) as pieces:
+        if action == "plan":
+            names = _mobile_piece_names(handler, 100000)
+            if names is not None:
+                missing = _mobile_missing(pieces, username, names)
+                pieces.commit()
+                handler._json(200, {"missing": missing})
+        elif action == "fetch":
+            names = _mobile_piece_names(handler, 256)
+            if names is None:
+                return
+            frames = []
+            for name in names:
+                row = pieces.execute("SELECT data FROM pieces WHERE username=? AND hash=?", (username, name)).fetchone()
+                if row is None:
+                    raise _MobileSyncError(409, "some pieces of this chat are missing; sync again")
+                frames.append(len(row[0]).to_bytes(4, "big") + row[0])
+                if sum(map(len, frames)) > _MOBILE_BATCH:
+                    raise _MobileSyncError(413, "too many pieces in one request")
+            _mobile_send(handler, b"".join(frames), "application/octet-stream")
+        elif action == "store":
+            body = handler._read_body(_MOBILE_BATCH)
+            if body is None:
+                return
+            _mobile_need_space(len(body))
+            at = count = 0
+            while at < len(body):
+                size = int.from_bytes(body[at:at + 4], "big")
+                frame = body[at + 4:at + 4 + size]
+                if len(frame) != size or not size:
+                    raise ValueError("truncated sync piece")
+                _mobile_put(pieces, username, _mobile_unpack(frame))
+                at += 4 + size
+                count += 1
+            pieces.commit()
+            handler._json(200, {"stored": count})
+        else:
+            raise _MobileSyncError(404, "unknown mobile sync route")
+
+
+def _mobile_archive_handler(handler, username, path, query, write):
+    try:
+        if path.startswith("/pieces"):
+            if not write:
+                raise _MobileSyncError(404, "unknown mobile sync route")
+            _mobile_pieces_handler(handler, username, path[len("/pieces/"):])
+            return
+        cid = query.get("id", "")
+        if not _valid_conv_id(cid):
+            raise _MobileSyncError(400, "invalid conversation id")
+        if write:
+            base = handler.headers.get("X-Noir-Sync-Base", "")
+            operation = handler.headers.get("X-Noir-Sync-Operation", "")
+            if base != "new" and not re.fullmatch(r"[0-9a-f]{64}|[0-9a-f]{32}", base):
+                raise _MobileSyncError(400, "a sync revision is required")
+            if not re.fullmatch(r"[0-9a-f]{32}", operation):
+                raise _MobileSyncError(400, "a valid sync operation is required")
+            body = handler._json_object_body(_MOBILE_MANIFEST_CAP)
+            if body is not None:
+                handler._json(200, _mobile_commit(username, cid, _mobile_members(body.get("members")),
+                                                  None if base == "new" else base, operation))
+        elif query.get("peek") == "1":
+            with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+                db.execute("BEGIN")
+                state = _mobile_archive_state(db, username, cid)
             if state is None:
                 raise _MobileSyncError(404, "conversation not found")
-            revision, marks, row, sidecar = state
-            if peek:
-                accepted = json.loads(sidecar[2]).get("accepted") if sidecar else None
-                handler._json(200, {"revision": revision, "operation": sidecar[1] if accepted == revision else None})
-                return
-            if handler.headers.get("If-None-Match") == '"' + revision + '"':
-                handler.send_response(304)
-                handler.end_headers()
-                return
-            if sidecar is not None:
-                with tempfile.NamedTemporaryFile(prefix="noir-sync-", dir=STATE, delete=False) as tmp:
-                    cached = tmp.name
-                    temps.append(cached)
-                    with db.blobopen("mobile_sync_archives", "payload", sidecar[0], readonly=True) as blob:
-                        for chunk in iter(lambda: blob.read(256 * 1024), b""):
-                            tmp.write(chunk)
-        native, stats, _ = _build_cairn_export(username, only_id=cid)
-        temps.append(native)
-        if stats["missing_files"]:
-            raise _MobileSyncError(409, "Some NOIR chat media is missing. Both copies were kept.")
-        output = native
-        if sidecar is not None:
-            with tempfile.NamedTemporaryFile(prefix="noir-sync-merged-", dir=STATE, delete=False) as tmp:
-                output = tmp.name
-                temps.append(output)
-            _mobile_overlay_archive(cached, json.loads(sidecar[2])["marks"], marks, native, output, row[0])
-        with sqlite3.connect(DB_PATH) as db:
-            latest = _mobile_archive_state(db, username, cid)
-        if latest is None or latest[0] != revision:
-            raise _MobileSyncError(409, "the chat changed while the archive was being prepared")
-        size = os.path.getsize(output)
-        if size > _MOBILE_ARCHIVE_CAP:
-            raise _MobileSyncError(413, "chat archive exceeds the sync limit")
-        handler.send_response(200)
-        handler.send_header("Content-Type", "application/zip")
-        handler.send_header("Content-Length", str(size))
-        handler.send_header("ETag", '"' + revision + '"')
-        handler.end_headers()
-        with open(output, "rb") as source:
-            shutil.copyfileobj(source, handler.wfile, 256 * 1024)
+            info = json.loads(state[3][1]) if state[3] else {}
+            # A phone that lost the reply to its upload recognises it here. merged tells
+            # that NOIR has more than the phone sent, now or already at that time.
+            handler._json(200, {"revision": state[0], "operation": state[3][0] or None if state[3] else None,
+                                "merged": bool(info) and (info["merged"] or info["accepted"] != state[0])})
+        else:
+            revision, members = _mobile_download(username, cid, query.get("native") == "1")
+            _mobile_send(handler, json.dumps({"members": members}).encode(), "application/json",
+                         [("ETag", '"' + revision + '"')])
     except _MobileSyncError as err:
         handler._json(err.status, {"error": str(err)})
-    except QuotaExceeded as err:
-        handler._json(507, {"error": str(err)})
-    except (ValueError, KeyError, zipfile.BadZipFile):
+    except (ValueError, KeyError, TypeError, zlib.error):
         handler._json(400, {"error": "invalid conversation sync archive"})
-    finally:
-        for tmp in temps:
-            Path(tmp).unlink(missing_ok=True)
 
 
 _MOBILE_LIBRARY_CAP = 24 * 1024 * 1024
@@ -24092,8 +24509,8 @@ def _mobile_sync_handler(handler, path, write=False):
         handler._json(403, {"error": "mobile sync requires a regular account"})
         return
     query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(handler.path).query))
-    if path == _MOBILE_SYNC_PATH + "/archive":
-        return _mobile_archive_handler(handler, username, query.get("id", ""), write, query.get("peek") == "1")
+    if path == _MOBILE_SYNC_PATH + "/archive" or path.startswith(_MOBILE_SYNC_PATH + "/pieces/"):
+        return _mobile_archive_handler(handler, username, path[len(_MOBILE_SYNC_PATH):], query, write)
     if path == _MOBILE_SYNC_PATH + "/library":
         return _mobile_library_handler(handler, username, write)
     try:
@@ -24106,7 +24523,10 @@ def _mobile_sync_handler(handler, path, write=False):
                     "SELECT id, title FROM conversations WHERE user_id=? AND id>?"
                     " ORDER BY id LIMIT 101", (username, after)
                 ).fetchall()
-                items = [{"id": cid, "title": title or "New Chat"} for cid, title in rows[:100]]
+                # With its revision, Android can tell which chats need no sync at all.
+                items = [{"id": cid, "title": title or "New Chat",
+                          "revision": (_mobile_archive_state(db, username, cid) or [None])[0]}
+                         for cid, title in rows[:100]]
                 result = {"account": user["id"], "items": items,
                           "next": items[-1]["id"] if len(rows) > 100 else None}
             elif path == _MOBILE_SYNC_PATH + "/thread":
@@ -27627,7 +28047,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # owner via the claim; global sentinel always moves).
             _rel = db.execute(
                 "SELECT user_id, COALESCE(SUM(size),0) FROM attachments"
-                " WHERE conv_id=? GROUP BY user_id", (cid,)).fetchall()
+                " WHERE conv_id=? AND COALESCE(source,'')!='sync' GROUP BY user_id", (cid,)).fetchall()
             db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
             for _up, _sz in _rel:
                 _quota_release(db, _up, _sz)
@@ -27640,9 +28060,11 @@ class MaraHandler(BaseHTTPRequestHandler):
             except sqlite3.Error:
                 pass
             db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
-            db.execute("DELETE FROM mobile_sync_archives WHERE conv_id=?", (cid,))
+            synced = db.execute("DELETE FROM mobile_sync_archives WHERE conv_id=?", (cid,)).rowcount
             db.execute("DELETE FROM conversations WHERE id=?", (cid,))
             db.commit()
+        if synced:
+            _mobile_gc(u["username"], grace=0)   # A deleted chat leaves no synced copy behind.
         d = _d  # containment already proven before the deletes (P1-D/N3)
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
@@ -28526,8 +28948,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             with sqlite3.connect(DB_PATH) as db:
                 row = db.execute(
-                    "SELECT conv_id, stored_name, size, user_id FROM attachments"
-                    " WHERE id=? AND conv_id=?", (aid_in, cid_in)).fetchone()
+                    "SELECT conv_id, stored_name, CASE WHEN source='sync' THEN 0 ELSE size END, user_id"
+                    " FROM attachments WHERE id=? AND conv_id=?", (aid_in, cid_in)).fetchone()
                 if not row:
                     self._json(404, {"error": "not found"})
                     return
@@ -30823,6 +31245,7 @@ def main():
     if "--reset-password" in sys.argv[1:]:  # T-B15 (R9 B15): locked-out recovery
         sys.exit(_cli_reset_password(sys.argv[1:]))
     _p1i_file_mode_sweep()   # P1-I/S09/S20: state 0700, DBs 0600, uploads 0600
+    _mobile_gc()
     _export_tmp_sweep()      # V20/T-B21: reap export temps from crashed builds
     _f26_seed_tier_files()   # F26: seed lore-free Tier-1 base where absent (no-op on NOIR)
     _sp_history_migrate()    # T-A1 (0.6w): archive pre-buckets flat history entries (once)
