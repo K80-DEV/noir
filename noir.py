@@ -23336,6 +23336,162 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
                 _ip_release(client_address[0])  # gate; _TLS_RUNTIME is fixed
                                                 # for the life of the process
             self._worker_sem.release()
+# NOIR Mobile sync v1. The browser and Android store ordinary conversations.
+# This protocol exchanges complete plain-text turns and never replaces history.
+_MOBILE_SYNC_PATH = "/api/mobile-sync/v1"
+_MOBILE_SYNC_MAX_MESSAGES = 1000
+_MOBILE_SYNC_MAX_TEXT = 64 * 1024
+_MOBILE_SYNC_MAX_TOTAL = 1024 * 1024
+_MOBILE_SYNC_BODY_CAP = 7 * 1024 * 1024
+
+
+class _MobileSyncError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def _mobile_sync_validate(messages):
+    if len(messages) > _MOBILE_SYNC_MAX_MESSAGES:
+        raise _MobileSyncError(413, "conversation exceeds the sync limit")
+    if len(messages) % 2:
+        raise _MobileSyncError(422, "sync needs completed user and assistant turns")
+    total = 0
+    for i, message in enumerate(messages):
+        role = "user" if i % 2 == 0 else "assistant"
+        if not isinstance(message, dict) or set(message) != {"role", "text"} or message["role"] != role:
+            raise _MobileSyncError(422, "sync needs alternating user and assistant messages")
+        value = message["text"]
+        if not isinstance(value, str) or not value.strip() or "\x00" in value:
+            raise _MobileSyncError(422, "sync needs nonempty text messages")
+        try:
+            size = len(value.encode("utf-8"))
+        except UnicodeEncodeError:
+            raise _MobileSyncError(422, "invalid message text") from None
+        total += size
+        if size > _MOBILE_SYNC_MAX_TEXT or total > _MOBILE_SYNC_MAX_TOTAL:
+            raise _MobileSyncError(413, "conversation exceeds the sync text limit")
+
+
+def _mobile_sync_snapshot(db, row):
+    cid, title = row
+    if cid in _STREAMS:
+        raise _MobileSyncError(409, "conversation is generating, try again after it finishes")
+    if (db.execute("SELECT 1 FROM attachments WHERE conv_id=? LIMIT 1", (cid,)).fetchone()
+            or db.execute("SELECT 1 FROM compactions WHERE conv_id=? LIMIT 1", (cid,)).fetchone()):
+        raise _MobileSyncError(422, "attachment and compaction records are outside plain-text sync")
+    count, total = db.execute(
+        "SELECT count(*), coalesce(sum(length(CAST(content AS BLOB))), 0)"
+        " FROM messages WHERE conv_id=?", (cid,)
+    ).fetchone()
+    if count > _MOBILE_SYNC_MAX_MESSAGES or total > _MOBILE_SYNC_MAX_TOTAL:
+        raise _MobileSyncError(413, "conversation exceeds the sync limit")
+    rows = db.execute(
+        "SELECT role, content, stopped, compacted_at,"
+        " attachments IS NOT NULL AND attachments NOT IN ('', '[]', 'null'),"
+        " tool_calls IS NOT NULL AND tool_calls NOT IN ('', '[]', 'null')"
+        " FROM messages WHERE conv_id=? ORDER BY ts, rowid", (cid,)
+    )
+    messages = []
+    for role, text, stopped, compacted_at, attached, tools in rows:
+        if stopped or compacted_at is not None or attached or tools:
+            raise _MobileSyncError(422, "this history contains records outside plain-text sync")
+        messages.append({"role": role, "text": text})
+    _mobile_sync_validate(messages)
+    revision = hashlib.sha256(json.dumps(messages, separators=(",", ":")).encode()).hexdigest()
+    return {"id": cid, "title": title or "New Chat", "revision": revision, "messages": messages}
+
+
+def _mobile_sync_append(db, cid, username, body):
+    append = body.get("append")
+    base = body.get("base")
+    if not isinstance(append, list) or not append:
+        raise _MobileSyncError(400, "append must contain at least one complete turn")
+    _mobile_sync_validate(append)
+    row = db.execute(
+        "SELECT id, title FROM conversations WHERE id=? AND user_id=?", (cid, username)
+    ).fetchone()
+    now = time.time()
+    if row is None:
+        if base is not None or db.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone():
+            raise _MobileSyncError(404, "conversation not found")
+        title = body.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title) > 200 or "\x00" in title:
+            raise _MobileSyncError(400, "invalid title")
+        try:
+            title.encode("utf-8")
+        except UnicodeEncodeError:
+            raise _MobileSyncError(400, "invalid title") from None
+        db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id)"
+                   " VALUES (?,?,?,?,?)", (cid, title, now, now, username))
+    else:
+        snapshot = _mobile_sync_snapshot(db, row)
+        if base != snapshot["revision"]:
+            raise _MobileSyncError(409, "conversation changed, refresh and retry")
+        _mobile_sync_validate(snapshot["messages"] + append)
+    # Preserve order even for rows imported with timestamps in the future.
+    latest = db.execute("SELECT max(ts) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]
+    stamp = max(now, latest if latest is not None else now)
+    db.executemany(
+        "INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
+        ((str(uuid.uuid4()), cid, m["role"], m["text"], stamp) for m in append),
+    )
+    db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, cid))
+    return {"count": db.execute("SELECT count(*) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]}
+
+
+def _mobile_sync_handler(handler, path, write=False):
+    user = handler._need_user()
+    if user is None:
+        return
+    username = user["username"]
+    if user["role"] == "guest" or _is_share_principal(username):
+        handler._json(403, {"error": "mobile sync requires a regular account"})
+        return
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(handler.path).query))
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            if path == _MOBILE_SYNC_PATH + "/conversations" and not write:
+                after = query.get("after", "")
+                if after and not _valid_conv_id(after):
+                    raise _MobileSyncError(400, "invalid cursor")
+                rows = db.execute(
+                    "SELECT id, title FROM conversations WHERE user_id=? AND id>?"
+                    " ORDER BY id LIMIT 101", (username, after)
+                ).fetchall()
+                items = [{"id": cid, "title": title or "New Chat"} for cid, title in rows[:100]]
+                result = {"account": user["id"], "items": items,
+                          "next": items[-1]["id"] if len(rows) > 100 else None}
+            elif path == _MOBILE_SYNC_PATH + "/thread":
+                cid = query.get("id", "")
+                if not _valid_conv_id(cid):
+                    raise _MobileSyncError(400, "invalid conversation id")
+                if write:
+                    body = handler._json_object_body(_MOBILE_SYNC_BODY_CAP)
+                    if body is None:
+                        return
+                    if "base" not in body or (body["base"] is not None and (
+                            not isinstance(body["base"], str)
+                            or not re.fullmatch(r"[0-9a-f]{64}", body["base"]))):
+                        raise _MobileSyncError(400, "invalid base revision")
+                    db.execute("BEGIN IMMEDIATE")
+                    result = _mobile_sync_append(db, cid, username, body)
+                else:
+                    db.execute("BEGIN")
+                    row = db.execute(
+                        "SELECT id, title FROM conversations WHERE id=? AND user_id=?", (cid, username)
+                    ).fetchone()
+                    if row is None:
+                        raise _MobileSyncError(404, "conversation not found")
+                    result = _mobile_sync_snapshot(db, row)
+            else:
+                raise _MobileSyncError(404, "unknown mobile sync route")
+    except _MobileSyncError as err:
+        handler._json(err.status, {"error": str(err)})
+        return
+    handler._json(200, result)
+
+
 class MaraHandler(BaseHTTPRequestHandler):
     _ui_base = "/"  # T-A6: per-request UI base; _clean_route() owns it
     timeout = HEADER_TIMEOUT_S  # R9/B9/V12: header deadline. The P1-B/H16
@@ -23561,6 +23717,9 @@ class MaraHandler(BaseHTTPRequestHandler):
         if self._door_bounce():
             return
         path = self._clean_route()
+        if path.startswith(_MOBILE_SYNC_PATH + "/"):
+            _mobile_sync_handler(self, path)
+            return
         # S06 (0.6q): share pages. /shares = management (any signed-in
         # principal; the API scopes rows), /share/<id> = the guest door.
         if path == "/shares":
@@ -24848,6 +25007,9 @@ class MaraHandler(BaseHTTPRequestHandler):
                     or _oh != _hh or not _ok_port):
                 self._json(403, {"error": "cross-origin request refused"})
                 return
+        if path.startswith(_MOBILE_SYNC_PATH + "/"):
+            _mobile_sync_handler(self, path, write=True)
+            return
         if path == "/api/share/login":  # S06 guest door (rate-limited inside)
             _share_login(self)
             return
