@@ -3,6 +3,8 @@ import http.client
 import importlib.util
 import json
 import sqlite3
+import ssl
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -18,15 +20,33 @@ class MobileSyncTest(unittest.TestCase):
         root = Path(cls.scratch.name)
         spec = importlib.util.spec_from_file_location("noir_test", Path(__file__).resolve().parents[1] / "noir.py")
         noir = importlib.util.module_from_spec(spec)
-        with patch.dict("os.environ", {"NOIR_HOME": str(root), "NOIR_REGISTRY": str(root / "users.db")}):
-            spec.loader.exec_module(noir)
+        env = patch.dict("os.environ", {
+            "NOIR_HOME": str(root),
+            "NOIR_REGISTRY": str(root / "users.db"),
+            "LEDGER_DATA": str(root / "ledger"),
+        })
+        env.start()
+        cls.addClassCleanup(env.stop)
+        spec.loader.exec_module(noir)
         cls.noir = noir
         noir.STATE.mkdir(parents=True, exist_ok=True)
         noir.init_db()
         noir.init_registry()
         for name in ("alice", "bob"):
             noir.registry_create_user(name, "fixture-password", name, "NOIR", name, status="active")
+        server_key = root / "fixture.key"
+        server_cert = root / "fixture.crt"
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-noenc", "-days", "1",
+             "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1",
+             "-addext", "basicConstraints=critical,CA:FALSE",
+             "-keyout", str(server_key), "-out", str(server_cert)],
+            check=True, capture_output=True,
+        )
+        cls.trust = ssl.create_default_context(cafile=str(server_cert))
         cls.server = noir._BoundedHTTPServer(("127.0.0.1", 0), noir.MaraHandler)
+        cls.server._tls_ctx = noir._tls_ctx_from(server_cert, server_key)
+        noir.TLS_SERVED = True
         cls.addClassCleanup(cls.server.server_close)
         thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         thread.start()
@@ -39,7 +59,9 @@ class MobileSyncTest(unittest.TestCase):
         headers = {"Content-Type": "application/json"}
         if cookie:
             headers["Cookie"] = cookie
-        client = http.client.HTTPConnection("127.0.0.1", cls.server.server_port, timeout=5)
+        client = http.client.HTTPSConnection(
+            "127.0.0.1", cls.server.server_port, timeout=5, context=cls.trust
+        )
         try:
             client.request("GET" if body is None else "POST", path,
                            body=None if body is None else json.dumps(body), headers=headers)
@@ -95,6 +117,25 @@ class MobileSyncTest(unittest.TestCase):
         status, web_messages, _ = self.request("/api/conversations/" + cid + "/messages", cookie=self.alice)
         self.assertEqual(status, 200)
         self.assertEqual([m["content"] for m in web_messages], [m["text"] for m in final["messages"]])
+
+    def test_requires_daemon_tls_even_if_proxy_marks_plain_http_secure(self):
+        status, body, _ = self.request("/api/mobile-sync/v1/transport")
+        self.assertEqual((status, body), (200, {"transport": "tls"}))
+        with self.noir._BoundedHTTPServer(("127.0.0.1", 0), self.noir.MaraHandler) as plain:
+            thread = threading.Thread(target=plain.serve_forever, daemon=True)
+            thread.start()
+            try:
+                client = http.client.HTTPConnection("127.0.0.1", plain.server_port, timeout=5)
+                try:
+                    client.request("GET", "/api/mobile-sync/v1/conversations",
+                                   headers={"Cookie": self.alice, "X-Forwarded-Proto": "https"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 426)
+                    self.assertIn("terminated by the NOIR daemon", response.read().decode())
+                finally:
+                    client.close()
+            finally:
+                plain.shutdown()
 
     def test_invalid_turn_and_active_conversation_are_safe(self):
         cid = "mobile-validation"
