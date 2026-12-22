@@ -158,6 +158,102 @@ class MobileSyncTest(unittest.TestCase):
         self.assertEqual([m["content"] for m in transcript],
                          ["Question", "Selected answer", "Next question", "Second answer"])
 
+    def archive(self, cid, cookie, payload=None, base="new", operation="1" * 32):
+        headers = {"Cookie": cookie, "X-Noir-Sync-Base": base, "X-Noir-Sync-Operation": operation}
+        if payload is not None:
+            headers["Content-Type"] = "application/zip"
+        client = http.client.HTTPSConnection("127.0.0.1", self.server.server_port, timeout=5, context=self.trust)
+        try:
+            client.request("GET" if payload is None else "POST", "/api/mobile-sync/v1/archive?id=" + cid,
+                           body=payload, headers=headers)
+            response = client.getresponse()
+            return response.status, response.read()
+        finally:
+            client.close()
+
+    def test_rich_chat_crosses_real_https_in_both_directions(self):
+        cid = "mobile-rich"
+        entry = "conv/items/" + cid.encode().hex() + ".json"
+        image = "media/images/sync.png"
+        graph = {
+            "conversations": [{"id": cid, "title": "From Android",
+                               "selectedBranchesJson": '{"start":"selected"}'}],
+            "messages": [
+                {"id": "start", "conversationId": cid, "participant": "USER", "text": "Question",
+                 "timestamp": 1000},
+                {"id": "selected", "conversationId": cid, "participant": "MODEL", "text": "Android answer",
+                 "parentId": "start", "timestamp": 2000, "images": [image],
+                 "attachmentMeta": '{"items":[{"type":"image","image_index":0}]}'},
+                {"id": "alternate", "conversationId": cid, "participant": "MODEL", "text": "Alternate answer",
+                 "parentId": "start", "timestamp": 2200},
+            ],
+            "runs": [],
+            "loops": [],
+        }
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.json", '{"agora_export_version":6,"categories":["conversations"]}')
+            archive.writestr("conv/index.json", json.dumps({"conversations": [{"id": cid, "entry": entry}]}))
+            archive.writestr(entry, json.dumps(graph))
+            archive.writestr(image, b"image bytes")
+        payload = buffer.getvalue()
+        status, response = self.archive(cid, self.alice, payload)
+        self.assertEqual(status, 200, response)
+        base = json.loads(response)["revision"]
+        self.assertEqual(self.archive(cid, self.bob)[0], 404)
+        peek = "/api/mobile-sync/v1/archive?id=" + cid + "&peek=1"
+        self.assertEqual(self.request(peek, cookie=self.alice)[1], {"revision": base, "operation": "1" * 32})
+        status, web, _ = self.request("/api/conversations/" + cid + "/messages", cookie=self.alice)
+        self.assertEqual(status, 200)
+        self.assertEqual([m["content"] for m in web], ["Question", "Android answer"])
+        self.assertTrue(web[1]["attachments"])
+        status, response = self.archive(cid, self.alice, payload, base=base, operation="2" * 32)
+        self.assertEqual(status, 200, response)
+        base = json.loads(response)["revision"]
+        with sqlite3.connect(self.noir.DB_PATH) as db:
+            db.execute("UPDATE conversations SET title='Renamed in NOIR' WHERE id=?", (cid,))
+            db.executemany("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)", [
+                ("web-rich-question", cid, "user", "Web question", 3),
+                ("web-rich-answer", cid, "assistant", "Web answer", 4),
+            ])
+        self.assertIsNone(self.request(peek, cookie=self.alice)[1]["operation"])
+        self.assertEqual(self.archive(cid, self.alice, payload, base=base)[0], 409)
+        status, merged = self.archive(cid, self.alice)
+        self.assertEqual(status, 200, merged[:256])
+        with zipfile.ZipFile(io.BytesIO(merged)) as archive:
+            self.assertEqual(archive.read(image), b"image bytes")
+            full = json.loads(archive.read(entry))
+        saved = full["conversations"][0]
+        self.assertEqual(saved["title"], "Renamed in NOIR")
+        self.assertIn("Alternate answer", [m["text"] for m in full["messages"]])
+        visible = self.noir._agora_visible_history(saved, full["messages"])
+        self.assertEqual([m["text"] for m in visible], ["Question", "Android answer", "Web question", "Web answer"])
+
+    def test_account_library_uses_native_stores_and_revisions(self):
+        path = "/api/mobile-sync/v1/library"
+        cookie = self.alice
+        _, before, _ = self.request(path, cookie=cookie)
+        pid = "mobile-library-test"
+        changes = {
+            "memory:mobile.md": {"label": "Mobile description", "text": "Android note"},
+            "prompt:" + pid: {"label": "Mobile prompt", "text": "Android profile"},
+        }
+        body = {"base": before["revision"], "changes": changes}
+        self.assertEqual(self.request(path, cookie=cookie, body=body)[0], 200)
+        self.assertEqual(self.request(path, cookie=cookie, body=body)[0], 409)
+        self.assertEqual(self.request("/api/prompts", cookie=cookie, body={"action": "get", "id": pid})[1]["body"],
+                         "Android profile")
+        self.assertEqual(self.noir._memory_file_path("mobile.md", "alice").read_text(), "Android note")
+        self.assertNotIn("memory:mobile.md", self.request(path, cookie=self.bob)[1]["entries"])
+        edit = {"action": "save", "id": pid, "name": "Web prompt", "body": "Web profile"}
+        self.assertEqual(self.request("/api/prompts", cookie=cookie, body=edit)[0], 200)
+        _, after, _ = self.request(path, cookie=cookie)
+        self.assertEqual(after["entries"]["prompt:" + pid], {"label": "Web prompt", "text": "Web profile"})
+        remove = {"base": after["revision"], "changes": {"memory:mobile.md": None, "prompt:" + pid: None}}
+        self.assertEqual(self.request(path, cookie=cookie, body=remove)[0], 200)
+        self.assertFalse(self.noir._memory_file_path("mobile.md", "alice").exists())
+        self.assertEqual(self.request("/api/prompts", cookie=cookie, body={"action": "get", "id": pid})[0], 404)
+
     def test_agora_sqlite_snapshot_import(self):
         with sqlite3.connect(":memory:") as db:
             db.executescript("""
