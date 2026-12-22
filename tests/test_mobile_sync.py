@@ -1,5 +1,7 @@
 """Integration checks for the mobile API with NOIR's real registry and SQLite schema."""
+import base64
 import http.client
+import io
 import importlib.util
 import json
 import sqlite3
@@ -8,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -43,6 +46,8 @@ class MobileSyncTest(unittest.TestCase):
              "-keyout", str(server_key), "-out", str(server_cert)],
             check=True, capture_output=True,
         )
+        noir.registry_create_user("owner", "fixture-password", "Owner", "NOIR", "owner",
+                                  role="owner", status="active")
         cls.trust = ssl.create_default_context(cafile=str(server_cert))
         cls.server = noir._BoundedHTTPServer(("127.0.0.1", 0), noir.MaraHandler)
         cls.server._tls_ctx = noir._tls_ctx_from(server_cert, server_key)
@@ -83,6 +88,123 @@ class MobileSyncTest(unittest.TestCase):
     @staticmethod
     def turn(question, answer):
         return [{"role": "user", "text": question}, {"role": "assistant", "text": answer}]
+
+    def import_bytes(self, payload, cookie=None):
+        return self.request("/api/import", cookie=cookie or self.alice, body={
+            "data": base64.b64encode(payload).decode(),
+        })[:2]
+
+    def test_agora_v6_import_and_noir_v4_export_round_trip(self):
+        cid = "agora-v6-fixture"
+        entry = "conv/items/" + cid.encode().hex() + ".json"
+        image = "media/images/fixture.png"
+        clip = "media/videos/fixture.mp4"
+        conversations = [{"id": cid, "title": "Agora v6 fixture",
+                          "selectedBranchesJson": json.dumps({"first": "chosen"})}]
+        messages = [
+            {"id": "first", "conversationId": cid, "text": "Question",
+             "participant": "USER", "timestamp": 1000},
+            {"id": "chosen", "parentId": "first", "conversationId": cid, "text": "Selected answer",
+             "participant": "MODEL", "timestamp": 2000, "images": [image],
+             "attachmentMeta": json.dumps({"items": [{"type": "image", "image_index": 0},
+                                                    {"type": "video", "originalUri": clip,
+                                                     "file_name": "fixture.mp4"}]})},
+            {"id": "alternate", "parentId": "first", "conversationId": cid, "text": "Alternate",
+             "participant": "MODEL", "timestamp": 3000},
+            {"id": "next", "parentId": "chosen", "conversationId": cid, "text": "Next question",
+             "participant": "USER", "timestamp": 4000, "runSequence": 0,
+             "sourceJson": '{"type":"loop"}'},
+            {"id": "last", "parentId": "next", "conversationId": cid, "text": "Second answer",
+             "participant": "MODEL", "timestamp": 5000},
+        ]
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("manifest.json", json.dumps({"agora_export_version": 6,
+                                                         "categories": ["conversations"]}))
+            archive.writestr("conv/index.json", json.dumps({"conversations": [{"id": cid, "entry": entry}]}))
+            archive.writestr(entry, json.dumps({"conversations": conversations,
+                                               "messages": messages, "runs": [], "loops": []}))
+            archive.writestr(image, b"fixture image bytes")
+            archive.writestr(clip, b"fixture video bytes")
+        status, result = self.import_bytes(buffer.getvalue())
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["messages"], result["attachments"], result["branches_messages_omitted"]), (4, 2, 1))
+        tmp, _, filename = self.noir._build_cairn_export("alice")
+        self.addCleanup(Path(tmp).unlink, missing_ok=True)
+        self.assertTrue(filename.endswith(".cairn"))
+        with zipfile.ZipFile(tmp) as exported:
+            self.assertEqual(json.loads(exported.read("manifest.json"))["agora_export_version"], 4)
+            graph = json.loads(exported.read("conversations.json"))
+            saved = next(c for c in graph["conversations"] if c["title"] == "Agora v6 fixture")
+            ordered = [m for m in graph["messages"] if m["conversationId"] == saved["id"]]
+            self.assertEqual([m["text"] for m in ordered],
+                             ["Question", "Selected answer", "Next question", "Second answer"])
+            self.assertEqual([m["parentId"] for m in ordered], [None] + [m["id"] for m in ordered[:-1]])
+            self.assertEqual([m["runSequence"] for m in ordered], [0, 1, 0, 1])
+            runs = [r for r in graph["runs"] if r["conversationId"] == saved["id"]]
+            self.assertEqual([r["endReason"] for r in runs], ["MODEL_COMPLETED", "MODEL_COMPLETED"])
+            self.assertEqual(runs[1]["parentRunId"], runs[0]["id"])
+            items = json.loads(ordered[1]["attachmentMeta"])["items"]
+            photo = next(item for item in items if item["type"] == "image")
+            video = next(item for item in items if item["type"] == "video")
+            self.assertIn(photo["imageArtifacts"][0]["path"], exported.namelist())
+            self.assertIn(video["originalUri"], exported.namelist())
+        status, result = self.import_bytes(Path(tmp).read_bytes(), self.bob)
+        self.assertEqual(status, 200, result)
+        self.assertGreaterEqual(result["messages"], 4)
+        _, listing, _ = self.request("/api/conversations", cookie=self.bob)
+        imported = next(c for c in listing if c["title"] == "Agora v6 fixture")
+        _, transcript, _ = self.request("/api/conversations/" + imported["id"] + "/messages", cookie=self.bob)
+        self.assertEqual([m["content"] for m in transcript],
+                         ["Question", "Selected answer", "Next question", "Second answer"])
+
+    def test_agora_sqlite_snapshot_import(self):
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("""
+                CREATE TABLE conversations (id TEXT, title TEXT, selectedBranchesJson TEXT);
+                CREATE TABLE messages (id TEXT, conversationId TEXT, parentId TEXT, text TEXT,
+                                       thoughts TEXT, participant TEXT, status TEXT, timestamp INTEGER,
+                                       toolCallJson TEXT, attachmentMeta TEXT, runSequence INTEGER);
+                INSERT INTO conversations VALUES ('room', 'Room fixture', NULL);
+                INSERT INTO messages VALUES ('first', 'room', NULL, 'Local chat', NULL, 'USER',
+                                             'SUCCESS', 1000, NULL, NULL, 0);
+            """)
+            payload = db.serialize()
+        status, result = self.import_bytes(payload)
+        self.assertEqual(status, 200, result)
+        self.assertEqual((result["format"], result["messages"]), ("agora-sqlite", 1))
+
+    def test_v1_model_discovery_uses_owner_credentials(self):
+        status, _, _ = self.request("/v1/models")
+        self.assertEqual(status, 401)
+        status, _, _ = self.request("/v1/models", cookie=self.alice)
+        self.assertEqual(status, 401)
+        self.noir.set_setting("model", "fixture-model", self.noir.DAEMON_OWNER)
+        original = self.noir.get_setting
+        token = "fixture-token-used-for-discovery-only"
+        def setting(key, *args, **kwargs):
+            return token if key == "v1_token" else original(key, *args, **kwargs)
+        with patch.object(self.noir, "get_setting", side_effect=setting):
+            client = http.client.HTTPSConnection(
+                "127.0.0.1", self.server.server_port, timeout=5, context=self.trust
+            )
+            try:
+                client.request("GET", "/v1/models", headers={"Authorization": "Bearer " + token})
+                response = client.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.loads(response.read())["data"][0]["id"], "fixture-model")
+                with patch.object(self.noir, "_instance_principal", return_value="owner"):
+                    client.request("GET", "/v1/models", headers={"Authorization": "Bearer " + token})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())["data"][0]["id"], "fixture-model")
+                    client.request("GET", "/v1/models", headers={"Authorization": "Bearer " + token,
+                                                                 "X-Cairn-Slug": "wrong"})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 302)
+                    response.read()
+            finally:
+                client.close()
 
     def test_roundtrip_retry_concurrency_and_account_scope(self):
         cid = "mobile-roundtrip"
