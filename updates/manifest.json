@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7i/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7j/",
   "files": [
     {
-      "bytes": 1701494,
+      "bytes": 1718480,
       "path": "cairn.py",
-      "sha256": "5c904fd5b89bd468e22e51b0d5ceff2e15b8bc2594684389119f157d4b7fe99d"
+      "sha256": "5dd19fdb056400e5962d90d5428835c4111a3d7096c9b05c93ed7c262e181347"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 26,
-  "notes": "NOIR 0.7i - mobile rich-sync daemon + attachment sync fix. Brings the authenticated mobile sync API (conversation archive exchange, piece-wise long-chat sync with revisioned conflict settling, account sync, model discovery, daemon-terminated TLS) and keeps text attachments readable after a phone sync (Android labels every file 'file'; synced text files are stored as kind 'text' again so the model can read them). ALPHA build: automatic update from older builds is not supported. If you run an earlier build, please update manually (download and swap) after taking a backup. Nonce 26.",
-  "released_utc": "2026-12-22T18:44:21Z",
+  "nonce": 27,
+  "notes": "NOIR 0.7j - command approval, format-3 encrypted backups, chat-list paging, per-topic settings. Tool calls in a turn that read outside content (web, mail, attachment, another chat, MCP) wait for a human decision via an approval card (5-minute timeout counts as no; one refusal refuses the rest of the turn; NOIR_SHELL_APPROVAL=always|off overrides). Backups: no size limit, AES-256-GCM streaming format 3 (.noirbackup), now include phone-sync data, profile pictures and files above 32 MB; the personal .cairn export rises 512 MB to 3 GB. 'Show older chats' pages beyond the newest 100; search finds every title. Settings become one searchable page per topic with an unsaved-changes guard. No database changes; export a fresh backup after updating. ALPHA build: automatic update from older builds is not supported. If you run an earlier build, please update manually (download and swap) after taking a backup. Nonce 27.",
+  "released_utc": "2026-12-22T19:23:19Z",
   "schema": 1,
-  "version": "0.7i",
-  "sig": "QNEviSpLyd7vtiYNIyTKfL4bux9+Qgueq0mtkgrXCjUUTMNSGns/8nJrouwsi3B97hdZuudnWjjOhOquNZwHAA=="
+  "version": "0.7j",
+  "sig": "96yMmWmb73BfgxBhA6rbpvi8DJaZVJtCxZJJXiFZ18tzchvEQnOGZ4/8CsIjvnoiEyR9R/pGXsWXWj+9+ZxyDw=="
 }
