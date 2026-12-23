@@ -3401,6 +3401,11 @@ def init_registry():
                    " note TEXT, status TEXT NOT NULL DEFAULT 'pending',"
                    " requested_by TEXT, created_at REAL NOT NULL,"
                    " decided_at REAL, decided_by TEXT)")
+        # One phone per session, so that its messages end together with the session.
+        db.execute("CREATE TABLE IF NOT EXISTS push_devices (session TEXT PRIMARY KEY, endpoint TEXT NOT NULL,"
+                   " p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at REAL NOT NULL, last_ok REAL, last_error TEXT)")
+        db.execute("CREATE TRIGGER IF NOT EXISTS push_device_cleanup AFTER DELETE ON sessions"
+                   " BEGIN DELETE FROM push_devices WHERE session=OLD.token; END")
         _scols = [r[1] for r in db.execute("PRAGMA table_info(sessions)").fetchall()]
         if "expires_at" not in _scols:
             if _add_col(db, "sessions", "expires_at", "REAL"):
@@ -6898,6 +6903,7 @@ def execute_cred_tool_gated(name, args, username):
                 }
             log_event(username, "credshell.approval.requested",
                       tool=name, approval=aid, digest=_APPROVALS[aid]["digest"][:16])
+            _push_command(aid, _APPROVALS[aid])
             return ("Error: PENDING OWNER APPROVAL. " + name +
                     " waits for the instance owner to bless it in Settings > "
                     "Credential approvals. approval_id=" + aid +
@@ -7021,6 +7027,7 @@ def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
     with _APPROVAL_LOCK:
         _APPROVALS[aid] = item
     log_event(username, "credshell.approval.requested", tool=name, approval=aid, digest=item["digest"][:16])
+    _push_command(aid, item)
     send_event("status", {"phase": "Waiting for your approval in NOIR",
                           "approval": {"id": aid, "tool": name, "preview": preview}})
     try:
@@ -21480,6 +21487,7 @@ body{padding-left:276px}
 <div class="card" id="appCard" data-sec="personal">
   <h2>NOIR app</h2>
   <div class="hint" id="appBody">Loading&hellip;</div>
+  <div class="hint" id="pushBody"></div>
 </div>
 <div class="card" id="mcpCard" data-sec="admin">
   <h2>MCP Servers</h2>
@@ -22653,6 +22661,32 @@ async function loadAppCard() {
   try { const r = await fetch('api/tls/app.crt', {credentials:'same-origin'}); if (r.ok) file = await r.blob(); } catch (e) {}
   link.className = 'btn'; link.style.textDecoration = 'none'; link.download = 'noir-app.crt';
   link.href = file ? URL.createObjectURL(file) : 'api/tls/app.crt';
+}
+async function loadPush(change) {
+  const el = document.getElementById('pushBody'); if (!el) return;
+  let s = null, status = 0;
+  try {
+    const r = await fetch('api/push', change ? {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body: JSON.stringify(change)} : {credentials:'same-origin'});
+    status = r.status; s = await r.json();
+  } catch (e) {}
+  if (!s || (status !== 200 && !change)) return;   // only the owner sees this part
+  if (status !== 200) { document.getElementById('pushMsg').textContent = s.error || 'That did not work.'; return; }
+  el.textContent = '';
+  const add = (tag, text, to) => { const n = document.createElement(tag); n.textContent = text; (to || el).appendChild(n); return n; };
+  add('h3', 'Push messages');
+  add('p', 'Turn them on in the app: Settings, Data Control, NOIR Sync.');
+  for (const d of s.devices) add('p', 'Your phone, over ' + d.server + ': ' + (d.error || (d.last_ok ? 'last message sent ' + new Date(d.last_ok * 1000).toLocaleString() : 'ready')));
+  add('p', 'Push servers in your own network, such as Nextcloud or ntfy, need your permission. NOIR may then send messages to:');
+  if (!s.hosts.length) add('p', 'None yet.');
+  for (const h of s.hosts) {
+    const row = add('div', ''); row.className = 'row';
+    add('code', h, row);
+    const b = add('button', 'Remove', row); b.className = 'btn'; b.onclick = () => loadPush({host: h, allow: false});
+  }
+  const row = add('div', ''); row.className = 'row';
+  const input = add('input', '', row); input.placeholder = 'cloud.example.lan:443'; input.setAttribute('aria-label', 'Push server'); input.autocomplete = 'off'; input.style.maxWidth = '320px';
+  const b = add('button', 'Allow', row); b.className = 'btn'; b.onclick = () => loadPush({host: input.value, allow: true});
+  add('span', '', row).id = 'pushMsg';
 }
 async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'saved - restart the daemon to apply' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
 async function tlsSaveAppProxy() { const r = await tlsPost({action: 'app-proxy', allow: document.getElementById('tlsAppProxy').checked}); await loadTlsCard(); loadAppCard(); tlsMsg('tlsAppMsg', r.st === 200, r.st === 200 ? 'saved' : 'failed: ' + ((r.j && r.j.error) || r.st)); }
@@ -24041,7 +24075,7 @@ document.getElementById('tzSaveBtn').onclick = async () => {
   } catch (e) { st.textContent = '\u2717 network'; }
 };
 loadTasks();
-loadSettings(); loadMemory(); loadSkills(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
+loadSettings(); loadMemory(); loadSkills(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadPush(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
 </script>
 </body>
 </html>
@@ -25109,6 +25143,346 @@ def _mobile_sync_from_proxy(handler):
             and [v.strip().lower() for v in handler.headers.get_all("X-Forwarded-Proto") or []] == ["https"])
 
 
+# --- Push notifications for the app (UnifiedPush / Web Push) -------------------
+# The phone gets its messages from a push provider that the user picked, so the app
+# needs no connection of its own. The provider sees that a message comes, never what is
+# in it: it is encrypted for that phone (RFC 8291) and padded to one size. A message
+# only announces a request; the answer still goes to NOIR over the app's own session.
+# A phone may name a push server in the local network. NOIR sends there only after the
+# owner allowed that host, or any account could use NOIR to reach into the network.
+_PUSH_HOSTS_KEY = "push_allowed_hosts"   # JSON list of host:port, DAEMON_OWNER only
+_PUSH_KEY_PATH = SECRETS / "push-vapid.pem"
+_PUSH_KEY_LOCK = Lock()
+_PUSH_PLAIN = 3000        # every message has this size before encryption; 4096 is the limit after it
+_PUSH_DEVICES_MAX = 20    # per account
+_PUSH_TIMEOUT = 10
+_push_tested = {}
+
+
+class _PushError(ValueError):
+    """[host] is set when the owner could allow it. [gone] when the provider has dropped the phone."""
+
+    def __init__(self, message, host=None, gone=False, retry=None):
+        super().__init__(message)
+        self.host, self.gone, self.retry = host, gone, retry
+
+
+def _push_b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def _push_unb64(text, size):
+    if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,200}", text):
+        raise _PushError("The push keys of the phone are not valid.")
+    try:
+        data = base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+    except ValueError:
+        data = b""
+    if len(data) != size:
+        raise _PushError("The push keys of the phone are not valid.")
+    return data
+
+
+def _push_server_key():
+    """The key that identifies this server to push providers (RFC 8292). Made once."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    with _PUSH_KEY_LOCK:
+        if not _PUSH_KEY_PATH.exists():
+            pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+            part = _PUSH_KEY_PATH.with_name(_PUSH_KEY_PATH.name + ".new")
+            part.unlink(missing_ok=True)
+            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+                out.write(pem)
+            os.replace(part, _PUSH_KEY_PATH)
+        return serialization.load_pem_private_key(_PUSH_KEY_PATH.read_bytes(), None)
+
+
+def _push_public(key):
+    from cryptography.hazmat.primitives import serialization
+    return key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+def _push_encrypt(plain, phone_key, auth, own=None, salt=None):
+    """RFC 8291 in one record. [own] and [salt] are only for the test with the RFC's example."""
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    def derive(secret, salted, info, size):
+        return HKDF(algorithm=hashes.SHA256(), length=size, salt=salted, info=info).derive(secret)
+
+    own = own or ec.generate_private_key(ec.SECP256R1())
+    salt = salt or os.urandom(16)
+    public = _push_public(own)
+    shared = own.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), phone_key))
+    secret = derive(shared, auth, b"WebPush: info\0" + phone_key + public, 32)
+    sealed = AESGCM(derive(secret, salt, b"Content-Encoding: aes128gcm\0", 16)).encrypt(
+        derive(secret, salt, b"Content-Encoding: nonce\0", 12), plain, None)
+    return salt + (4096).to_bytes(4, "big") + bytes([len(public)]) + public + sealed
+
+
+def _push_authorization(origin):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    key = _push_server_key()
+    text = ".".join(_push_b64(json.dumps(part, separators=(",", ":")).encode()) for part in (
+        {"typ": "JWT", "alg": "ES256"}, {"aud": origin, "exp": int(time.time()) + 12 * 3600}))
+    r, s = decode_dss_signature(key.sign(text.encode(), ec.ECDSA(hashes.SHA256())))
+    return "vapid t=%s.%s, k=%s" % (text, _push_b64(r.to_bytes(32, "big") + s.to_bytes(32, "big")),
+                                    _push_b64(_push_public(key)))
+
+
+def _push_hosts():
+    try:
+        hosts = json.loads(get_setting(_PUSH_HOSTS_KEY, "", DAEMON_OWNER) or "[]")
+    except ValueError:
+        return []
+    return [h for h in hosts if isinstance(h, str)] if isinstance(hosts, list) else []
+
+
+def _push_host_name(text):
+    """host:port as the owner types it, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        parts = urllib.parse.urlsplit("//" + text.strip().lower())
+        host, port = parts.hostname, parts.port or 443
+    except ValueError:
+        return None
+    if not host or parts.path or parts.query or parts.fragment or parts.username is not None \
+            or not re.fullmatch(r"[a-z0-9._-]{1,253}|[0-9a-f:.]{2,45}", host):
+        return None
+    return ("[%s]:%d" if ":" in host else "%s:%d") % (host, port)
+
+
+def _push_allow_host(host, allow):
+    hosts = [h for h in _push_hosts() if h != host]
+    if allow:
+        if len(hosts) >= 20:
+            raise _PushError("There are already 20 allowed push servers.")
+        hosts.append(host)
+    set_setting(_PUSH_HOSTS_KEY, json.dumps(hosts), DAEMON_OWNER)
+
+
+def _push_target(endpoint):
+    """(url parts, port, address to dial). Checked again for each message, because DNS can change."""
+    import ipaddress
+    import socket
+    if not isinstance(endpoint, str) or not re.fullmatch(r"[!-~]{1,2048}", endpoint):
+        raise _PushError("The push address of the phone is not valid.")
+    try:
+        url = urllib.parse.urlsplit(endpoint)
+        port = url.port or (443 if url.scheme == "https" else 80)
+    except ValueError:
+        raise _PushError("The push address of the phone is not valid.") from None
+    if not url.hostname:
+        raise _PushError("The push address of the phone is not valid.")
+    name = _push_host_name("%s:%d" % ("[%s]" % url.hostname if ":" in url.hostname else url.hostname, port))
+    if url.scheme not in ("http", "https") or not name or url.username is not None or url.fragment:
+        raise _PushError("The push address of the phone is not valid.")
+    try:
+        found = {info[4][0] for info in socket.getaddrinfo(url.hostname, port, proto=socket.IPPROTO_TCP)}
+        addresses = sorted((ipaddress.ip_address(a.split("%")[0]) for a in found), key=lambda a: (a.version, a))
+    except (OSError, UnicodeError, ValueError):
+        raise _PushError("NOIR could not find the push server %s." % name) from None
+    addresses = [getattr(a, "ipv4_mapped", None) or a for a in addresses]
+    if not addresses or any(a.is_link_local or a.is_multicast or a.is_unspecified or a.is_reserved for a in addresses):
+        raise _PushError("NOIR does not send to the address of %s." % name)
+    if all(a.is_global for a in addresses):
+        if url.scheme != "https":
+            raise _PushError("The push server %s has to use HTTPS." % name)
+    elif any(a.is_loopback for a in addresses) and port == PORT:
+        raise _PushError("NOIR does not send push messages to itself.")
+    elif name not in _push_hosts():
+        raise _PushError("%s is in your own network. The owner of this NOIR server has to allow it." % name, host=name)
+    return url, port, str(addresses[0])
+
+
+def _push_post(device, message, ttl):
+    """Sends one message. Raises _PushError with a text that the user can read."""
+    url, port, address = _push_target(device["endpoint"])
+    plain = json.dumps(message, ensure_ascii=False).encode()
+    body = _push_encrypt(plain + b"\x02" + bytes(_PUSH_PLAIN - len(plain)),
+                         _push_unb64(device["p256dh"], 65), _push_unb64(device["auth"], 16))
+    origin = "%s://%s" % (url.scheme, url.netloc)
+    connection = (_PinnedHTTPS if url.scheme == "https" else _PinnedHTTP)(url.hostname, port, timeout=_PUSH_TIMEOUT)
+    connection.pinned = address
+    try:
+        # A redirect is not followed: it could lead to an address that nobody checked.
+        connection.request("POST", (url.path or "/") + ("?" + url.query if url.query else ""), body=body, headers={
+            "Host": url.netloc, "TTL": str(max(0, int(ttl))), "Urgency": "high", "Content-Encoding": "aes128gcm",
+            "Content-Type": "application/octet-stream", "Authorization": _push_authorization(origin)})
+        reply = connection.getresponse()
+        status, later = reply.status, reply.getheader("Retry-After") or ""
+    except (OSError, http.client.HTTPException) as err:
+        detail = "its certificate is not trusted" if "CERTIFICATE_VERIFY_FAILED" in str(err) else "it did not answer"
+        raise _PushError("NOIR could not reach the push server %s: %s." % (url.hostname, detail), retry=5) from None
+    finally:
+        connection.close()
+    if 200 <= status < 300:
+        return
+    if status in (404, 410):
+        raise _PushError("The push service has removed this phone.", gone=True)
+    wait = int(later) if later.isdigit() else 5
+    raise _PushError("The push server %s refused the message (HTTP %d)." % (url.hostname, status),
+                     retry=wait if status == 429 or status >= 500 else None)
+
+
+def _push_result(device, error):
+    with _reg_db() as db:
+        if error is not None and error.gone:
+            db.execute("DELETE FROM push_devices WHERE session=? AND endpoint=?", (device["session"], device["endpoint"]))
+        elif error is not None:
+            db.execute("UPDATE push_devices SET last_error=? WHERE session=? AND endpoint=?",
+                       (str(error), device["session"], device["endpoint"]))
+        else:
+            db.execute("UPDATE push_devices SET last_error=NULL, last_ok=? WHERE session=? AND endpoint=?",
+                       (time.time(), device["session"], device["endpoint"]))
+
+
+def _push_deliver(device, message, until):
+    try:
+        for attempt in range(3):
+            try:
+                _push_post(device, message, until - time.time())
+                return _push_result(device, None)
+            except _PushError as err:
+                pause = err.retry if err.retry is not None else 0
+                if attempt == 2 or err.retry is None or time.time() + pause + _PUSH_TIMEOUT > until or pause > 60:
+                    return _push_result(device, err)
+            time.sleep(pause)
+    except Exception:
+        log.exception("push message failed")
+
+
+def _push_devices():
+    """Phones whose NOIR session is still valid. Signing out or a new password ends the messages too."""
+    now = time.time()
+    with _reg_db() as db:
+        return [dict(row) for row in db.execute(
+            "SELECT p.*, s.username FROM push_devices p JOIN sessions s ON s.token=p.session"
+            " WHERE COALESCE(s.expires_at, s.created_at+?)>=? AND COALESCE(s.last_seen, s.created_at)>=?",
+            (SESSION_MAX_AGE, now, now - SESSION_IDLE_MAX))]
+
+
+def _push_command(aid, item):
+    """Tells the phones of everyone who may decide about this command. Never delays or fails the request."""
+    try:
+        users, message = {}, None
+        for device in _push_devices():
+            name = device["username"]
+            if name not in users:
+                user = registry_get_user(name)
+                users[name] = user is not None and _approval_visible(user, item)
+            if not users[name]:
+                continue
+            if message is None:
+                message = {"type": "command", "id": aid, "tool": item["tool"], "user": item["user"],
+                           "until": int(item["ts"] + APPROVAL_TTL), "preview": item["preview"]}
+                if len(json.dumps(message, ensure_ascii=False).encode()) > _PUSH_PLAIN:
+                    del message["preview"]   # the app then has to show it before anyone can approve
+            Thread(target=_push_deliver, args=(device, message, item["ts"] + APPROVAL_TTL), daemon=True).start()
+    except Exception:
+        log.exception("push messages could not be prepared")
+
+
+def _mobile_push_handler(handler, user, action, write):
+    """GET /push, POST /push (register this phone), /push/remove and /push/test."""
+    if user["role"] not in ("owner", "admin"):
+        raise _MobileSyncError(403, "only an account that may approve commands gets push messages")
+    match = re.search(r"(?:^|;\s*)cairn-session=([a-z0-9-]+)", handler.headers.get("Cookie", ""))
+    session = _tok_hash(match.group(1))
+    with _reg_db() as db:
+        row = db.execute("SELECT * FROM push_devices WHERE session=?", (session,)).fetchone()
+    device = dict(row) if row else None
+    if not write and action == "":
+        try:
+            key = _push_b64(_push_public(_push_server_key()))
+        except ImportError:
+            raise _MobileSyncError(501, "this NOIR server cannot send push messages: python3-cryptography is missing") from None
+        return {"key": key, "registered": device is not None, "error": device["last_error"] if device else None}
+    if not write or action not in ("", "remove", "test"):
+        raise _MobileSyncError(404, "unknown mobile sync route")
+    body = handler._json_object_body(8192)
+    if body is None:
+        return None
+    if action == "remove":
+        with _reg_db() as db:
+            db.execute("DELETE FROM push_devices WHERE session=?", (session,))
+        return {"ok": True}
+    if action == "test":
+        if device is None:
+            raise _MobileSyncError(409, "this phone is not registered for push messages")
+        if time.monotonic() - _push_tested.get(session, -60) < 5:
+            raise _MobileSyncError(429, "wait a few seconds before the next test")
+        if len(_push_tested) > 1000:
+            _push_tested.clear()
+        _push_tested[session] = time.monotonic()
+        error = None
+        try:
+            _push_post(device, {"type": "test"}, 60)
+        except _PushError as err:
+            error = err
+        _push_result(device, error)
+        return {"ok": error is None, "error": str(error) if error else None}
+    endpoint = body.get("endpoint")
+    try:
+        _push_unb64(body.get("auth"), 16)
+        phone_key = _push_unb64(body.get("p256dh"), 65)
+        from cryptography.hazmat.primitives.asymmetric import ec
+        try:
+            ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), phone_key)
+        except ValueError:
+            raise _PushError("The push keys of the phone are not valid.") from None
+        try:
+            _push_target(endpoint)
+        except _PushError as err:
+            # The owner confirms the host in the app. It has to be the one that was shown.
+            if err.host is None or user["role"] != "owner" or body.get("allow_host") != err.host:
+                if err.host is None:
+                    raise
+                return {"registered": False, "host": err.host, "can_allow": user["role"] == "owner", "error": str(err)}
+            _push_allow_host(err.host, True)
+            log_event(user["username"], "push.host", host=err.host, allowed=True)
+            _push_target(endpoint)
+    except _PushError as err:
+        raise _MobileSyncError(400, str(err)) from None
+    with _reg_db() as db:
+        count = db.execute("SELECT COUNT(*) FROM push_devices p JOIN sessions s ON s.token=p.session"
+                           " WHERE s.username=? AND p.session<>?", (user["username"], session)).fetchone()[0]
+        if count >= _PUSH_DEVICES_MAX:
+            raise _MobileSyncError(409, "this account has too many phones with push messages")
+        db.execute("INSERT OR REPLACE INTO push_devices(session,endpoint,p256dh,auth,created_at) VALUES(?,?,?,?,?)",
+                   (session, endpoint, body["p256dh"], body["auth"], time.time()))
+    return {"registered": True}
+
+
+def _push_api(handler, body=None):
+    """The website: the owner sees and changes which push servers in the own network are allowed."""
+    user = handler._auth_user()
+    if not user or user["status"] != "active":
+        return handler._json(401, {"error": "authentication required"})
+    if user["role"] != "owner":
+        return handler._json(403, {"error": "owner only"})
+    if body is not None:
+        host = _push_host_name(body.get("host"))
+        if host is None or not isinstance(body.get("allow"), bool):
+            return handler._json(400, {"error": "Enter a host and, if it is not 443, its port."})
+        try:
+            _push_allow_host(host, body["allow"])
+        except _PushError as err:
+            return handler._json(409, {"error": str(err)})
+        log_event(user["username"], "push.host", host=host, allowed=body["allow"])
+    devices = [d for d in _push_devices() if d["username"] == user["username"]]
+    handler._json(200, {"hosts": _push_hosts(), "devices": [
+        {"server": urllib.parse.urlsplit(d["endpoint"]).hostname, "last_ok": d["last_ok"], "error": d["last_error"]}
+        for d in devices]})
+
+
 def _mobile_sync_handler(handler, path, write=False):
     # Normally only Android and this daemon may decrypt the connection, so
     # forwarded HTTPS headers count only after the owner allowed the local proxy.
@@ -25137,6 +25511,14 @@ def _mobile_sync_handler(handler, path, write=False):
         return _mobile_archive_handler(handler, username, path[len(_MOBILE_SYNC_PATH):], query, write)
     if path == _MOBILE_SYNC_PATH + "/library":
         return _mobile_library_handler(handler, username, write)
+    if path == _MOBILE_SYNC_PATH + "/push" or path.startswith(_MOBILE_SYNC_PATH + "/push/"):
+        try:
+            result = _mobile_push_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/push"):].lstrip("/"), write)
+        except _MobileSyncError as err:
+            return handler._json(err.status, {"error": str(err)})
+        if result is not None:
+            handler._json(200, result)
+        return
     try:
         with sqlite3.connect(DB_PATH) as db:
             if path == _MOBILE_SYNC_PATH + "/conversations" and not write:
@@ -26223,6 +26605,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._handle_vault_get()
         elif path == "/api/backup/download":
             _f22_api_download(self)
+        elif path == "/api/push":
+            _push_api(self)
         elif path == "/api/cmd-approvals":
             # P1-I/S01: the owner's credential-approval inbox (Settings card).
             # NOT /api/approvals - that is the SEC1 signup queue, different door.
@@ -26826,6 +27210,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._handle_vault_post()
         elif path == "/api/vault/delete":
             self._handle_vault_delete()
+        elif path == "/api/push":
+            body = self._json_object_body(4096)
+            if body is not None:
+                _push_api(self, body)
         elif path == "/api/cmd-approvals":
             # P1-I/S01: approve OR deny - deny is as loud as approve.
             ua = self._auth_user()
@@ -31451,6 +31839,7 @@ LOG_CATALOG["backup.stage"] = ("basic", "info", "A backup bundle was staged for 
 LOG_CATALOG["credshell.approval.requested"] = ("basic", "warning", "A cred-shell tool paused for owner approval (digest recorded, never the command)", "tool, approval, digest")
 LOG_CATALOG["credshell.approval.decided"] = ("basic", "warning", "An owner decided a pending cred-shell approval", "decision, approval, tool")
 LOG_CATALOG["credshell.approval.mode"] = ("basic", "warning", "An account turned running commands without approval on or off", "allow_all")
+LOG_CATALOG["push.host"] = ("basic", "warning", "The owner allowed or removed a push server in the own network", "host, allowed")
 LOG_CATALOG["credshell.approval.executed"] = ("basic", "warning", "An approved cred-shell tool was executed (digest matches the frozen request)", "tool, approval, digest")
 LOG_CATALOG["share.create"] = ("basic", "info", "A share was created (memories copied into it are counted, never read here)", "share_id, memories_copied")
 LOG_CATALOG["share.delete"] = ("basic", "warning", "A share was deleted with its conversations and learned memory (irreversible)", "share_id")
