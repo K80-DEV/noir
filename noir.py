@@ -22629,19 +22629,21 @@ async function loadAppCard() {
   el.textContent = '';
   const add = (tag, text, to) => { const n = document.createElement(tag); n.textContent = text; (to || el).appendChild(n); return n; };
   if (!s || !s.ready) { add('p', s ? s.problem : 'The connection status is unavailable.'); return; }
-  add('p', 'Open this page on your phone to sync the app with this server. The download contains no key and no password.');
+  add('p', 'Sync the NOIR app with this server:');
   const steps = add('ol', ''); steps.style.cssText = 'padding-left:22px;line-height:2';
-  const link = add('a', 'Download certificate for the NOIR app', add('li', '', steps));
+  add('li', 'In the app, open Settings, Data Control, NOIR Sync.', steps);
+  add('code', new URL('.', location.href).href.slice(0, -1), add('li', 'Enter this address: ', steps));
+  add('li', 'Sign in with your NOIR username and password.', steps);
+  add('p', 'Use the address that your phone uses, for example over your VPN.');
+  add('p', 'With a public certificate that is all. Otherwise the app shows a code. Continue only if it is this one:');
+  add('p', '').appendChild(document.createElement('code')).textContent = s.fingerprint;
+  add('p', 'Compare it on a device that already trusts this website. Older app versions ask for a file instead. It contains no key and no password.');
+  const link = add('a', 'Download certificate for the NOIR app', add('p', ''));
   // Browsers stop a normal download while they do not trust the server yet. The page may still read the file.
   let file = null;
   try { const r = await fetch('api/tls/app.crt', {credentials:'same-origin'}); if (r.ok) file = await r.blob(); } catch (e) {}
   link.className = 'btn'; link.style.textDecoration = 'none'; link.download = 'noir-app.crt';
   link.href = file ? URL.createObjectURL(file) : 'api/tls/app.crt';
-  add('li', 'In the app, open Settings, Data Control, NOIR Sync. Choose the file as the server certificate.', steps);
-  const third = add('li', 'Enter this address: ', steps);
-  add('code', new URL('.', location.href).href.slice(0, -1), third);
-  add('li', 'Sign in with your NOIR username and password.', steps);
-  add('p', 'Use the address that your phone uses, for example over your VPN. When the certificate is renewed, download it again.');
 }
 async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'saved - restart the daemon to apply' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
 async function tlsGenerate() { tlsMsg('tlsGenMsg', null, 'generating (RSA keygen can take a few seconds)...'); const r = await tlsPost({action: 'generate', san: document.getElementById('tlsSan').value}); tlsMsg('tlsGenMsg', r.st === 200, r.st === 200 ? ('issued for: ' + ((r.j.sans || []).join(', ')) + (r.j.ca_created ? ' - new CA created' : ' - existing CA kept')) : ('failed: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
@@ -26017,7 +26019,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             cert, problem = _tls_app_cert()
             if path == "/api/tls/app":
-                self._json(200, {"ready": problem is None, "problem": problem})
+                self._json(200, {"ready": problem is None, "problem": problem,
+                                 "fingerprint": _tls_fingerprint(cert) if cert else None})
                 return
             if problem:
                 self._json(409, {"error": problem})
@@ -31511,6 +31514,11 @@ def _tls_leaf(path):
     with open(path, encoding="ascii", errors="replace") as f:
         found = _re.search(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", f.read())
     return found.group(0) + "\n" if found else None
+def _tls_fingerprint(pem):
+    """SHA-256 of the certificate in groups of four, exactly as the NOIR app shows it."""
+    import ssl as _ssl
+    code = hashlib.sha256(_ssl.PEM_cert_to_DER_cert(pem)).hexdigest().upper()
+    return " ".join(code[i:i + 4] for i in range(0, len(code), 4))
 def _tls_app_cert():
     """(certificate, None) for the NOIR app, or (None, what to do first)."""
     if not TLS_SERVED or not _TLS_SERVED_LEAF:
