@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7m",
+  "version": "0.7n",
   "min_allowed_version": "0.6",
-  "nonce": 30,
-  "released_utc": "2026-12-23T14:51:37Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7m/",
+  "nonce": 31,
+  "released_utc": "2026-12-23T19:51:50Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7n/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "0ad49f9731a8e005381eb006517f1b7133a7f9420f6722fcb3e6570f310327b2",
-      "bytes": 1745258
+      "sha256": "8e5eec727840524b82f3e3b865a5b40ae53573c0fe652e5ef904dab978b61f6d",
+      "bytes": 1765960
     }
   ],
-  "notes": "NOIR 0.7m - app sync through a local TLS proxy, plus the certificate the app needs. New owner-only setting (Settings, Connection & TLS, off by default): with it on, a proxy on the same machine that reports HTTPS (X-Forwarded-For present and exactly one X-Forwarded-Proto: https) may carry app sync through Caddy; /transport then answers proxy-tls. The website shows the address to enter and, when NOIR serves its own HTTPS, the certificate fingerprint and a download for older app versions. Fixed: the app address no longer carries the account path, which only works after sign-in. Nonce 30.",
-  "sig": "Y5ye7OuKbVJ2D/3r0vPNx2I1KjLKHFgLMKv3UG/u24isyY8orKKfHLg/ukON0K+/ISosffcOjYb8GLW2OUeVBA=="
+  "notes": "NOIR 0.7n - command requests to the NOIR app as push messages, Chutes as a model provider, and the app's NOIR Sync entry moved into the main settings list. Push (UnifiedPush) is off until the user chooses a push app; each message is encrypted for that one phone (RFC 8291) and signed by the server (RFC 8292) and padded; the provider sees only that and when one was sent. A push host on a private address is used only when the owner allows that host and port; public push servers need HTTPS and redirects are not followed. New table push_devices, created by the daemon itself. Needs python3-cryptography, which encrypted backups already use. Nonce 31.",
+  "sig": "glJ2lwqXvpMFSRRCXWgct0pyOAoUn4rS4fVBg1cETKDkZZaoeTnhms666rONEuXPIFGQdfRelt6q4qB633XyCw=="
 }
