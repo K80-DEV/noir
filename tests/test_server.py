@@ -4,6 +4,7 @@ import contextlib
 import http.client
 import http.server
 import io
+import hashlib
 import json
 import re
 import shutil
@@ -67,7 +68,10 @@ class ServerTest(unittest.TestCase):
             status, body = self.send("GET", "/api/tls/app.crt", cookie=self.base.alice)
             self.assertEqual((status, ssl.PEM_cert_to_DER_cert(body.decode())), (200, live))
             self.assertEqual((body.count(b"BEGIN"), b"PRIVATE" in body), (1, False))
-            self.assertEqual(json.loads(self.send("GET", "/api/tls/app")[1]), {"ready": True, "problem": None})
+            state = json.loads(self.send("GET", "/api/tls/app")[1])
+            self.assertEqual((state["ready"], state["problem"]), (True, None))
+            self.assertRegex(state["fingerprint"], r"^([0-9A-F]{4} ){15}[0-9A-F]{4}$")
+            self.assertEqual(state["fingerprint"].replace(" ", ""), hashlib.sha256(live).hexdigest().upper())
             self.assertEqual(self.send("GET", "/api/tls/app.crt", cookie="none=1")[0], 401)
             # A new certificate is on disk, but the server still uses the old one.
             cert.write_text(original.replace("A", "B", 1))
