@@ -1362,6 +1362,11 @@ def init_db():
         if "blocks" not in cols:
             if _add_col(db, "messages", "blocks", "TEXT"):
                 log.info("DB migration: added messages.blocks")
+        if "usage" not in cols:   # JSON of _usage_add: what the provider counted for this reply
+            _add_col(db, "messages", "usage", "TEXT")
+        db.execute("CREATE TABLE IF NOT EXISTS usage_days (username TEXT NOT NULL, day TEXT NOT NULL, provider TEXT NOT NULL,"
+                   " model TEXT NOT NULL, requests INTEGER NOT NULL, input INTEGER NOT NULL, told INTEGER NOT NULL,"
+                   " cached INTEGER NOT NULL, output INTEGER NOT NULL, PRIMARY KEY (username, day, provider, model))")
         # One-time P3.3 S2 migration: per-user ownership (backfill to owner)
         ccols = {r[1] for r in db.execute("PRAGMA table_info(conversations)")}
         if "user_id" not in ccols:
@@ -1766,6 +1771,7 @@ def _v19_cleanup_namespace(principal):
                     errs.append("attachments/quota for " + str(cid) + ": " + str(_e))
                 db.execute("DELETE FROM conversations WHERE id=?", (cid,))
             db.execute("DELETE FROM settings WHERE username=?", (principal,))
+            db.execute("DELETE FROM usage_days WHERE username=?", (principal,))
             db.commit()
     except Exception as _e:
         errs.append("content database: " + str(_e))
@@ -8204,18 +8210,18 @@ def _f18_task_turn(t, between=None):
         def _sink(ev_type, data):
             if ev_type == "error":
                 errs.append(str(data)[:200])
-        files = []
+        files, usage = [], {}
         text, tool_log, used, failed = _task_agent(
             t, msgs, models, errs, between or (lambda: None), send_event=_sink, allow_tools=_tallow, tool_names=tools,
-            conv_id=conv_id, files_sink=files)
+            conv_id=conv_id, files_sink=files, usage=usage)
         t["last_model"], t["tools"] = used, len(tool_log)
         with sqlite3.connect(DB_PATH) as db:
             if text:
                 db.execute(
-                    "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, stopped, ts, attachments) VALUES (?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, stopped, ts, attachments, usage) VALUES (?,?,?,?,?,?,?,?,?,?)",
                     (str(uuid.uuid4()), conv_id, "assistant", text, None,
                      json.dumps(tool_log) if tool_log else None, 0, time.time(),
-                     json.dumps(files) if files else None))
+                     json.dumps(files) if files else None, json.dumps(usage) if usage else None))
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
             db.commit()
         res = "ok" if text else "no model answered: " + "; ".join(failed)
@@ -9224,11 +9230,11 @@ def _u44_cycle(L):
         # real chronology. Dispatch still takes _SSE_LOCK = correct.
         rec = {"content": [], "reasoning": [], "tools": [], "listeners": [],
                "owner": owner, "full": False, "blocks": [], "bmap": {}}
-        files = []
+        files, usage = [], {}
         text, reasoning, tool_log = agent_loop(
             msgs, cfg, lambda et, da: (_sink(et, da), _p1i_dispatch(rec, (et, da))),
             username=owner, allow_tools=_allow, tool_names=tools,
-            conv_id=conv_id, files_sink=files)
+            conv_id=conv_id, files_sink=files, usage=usage)
         blocks_json = None
         try:
             _bl = []
@@ -9246,11 +9252,12 @@ def _u44_cycle(L):
             if text:
                 db.execute(
                     "INSERT INTO messages (id, conv_id, role, content, reasoning,"
-                    " tool_calls, blocks, stopped, ts, attachments)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    " tool_calls, blocks, stopped, ts, attachments, usage)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     (str(uuid.uuid4()), conv_id, "assistant", text, reasoning or None,
                      json.dumps(tool_log) if tool_log else None, blocks_json,
-                     0, time.time(), json.dumps(files) if files else None))
+                     0, time.time(), json.dumps(files) if files else None,
+                     json.dumps(usage) if usage else None))
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
             db.commit()
         if not text:
@@ -17589,6 +17596,146 @@ def build_model_request(cfg, payload):
     return urllib.request.Request(cfg["base"] + "/chat/completions", data=data, headers=model_headers(cfg))
 
 
+# ── What a request cost, and how much of it the provider had in its cache ───
+_USAGE_REFUSED = set()   # addresses that refuse to be asked for usage figures
+_CACHE_LOCK = threading.Lock()
+_CACHE_LAST = {}         # chat -> the shape of its last request: hashes, in memory only
+_CACHE_TIMES = re.compile(r"\d{4}-\d{2}-\d{2}( (Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b)?|\d{1,2}:\d{2}(:\d{2})?")
+CACHE_LOW = 0.5          # below this share, say why
+
+
+def _open_model(cfg, payload, timeout=300):
+    """Opens a chat request and asks for the usage figures. Some servers refuse the question: those are asked without."""
+    ask = not cfg["native"] and cfg["base"] not in _USAGE_REFUSED
+    if ask:
+        try:
+            return _provider_urlopen(cfg, build_model_request(
+                cfg, dict(payload, stream_options={"include_usage": True})), timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 422):
+                raise
+            e.close()
+    resp = _provider_urlopen(cfg, build_model_request(cfg, payload), timeout=timeout)
+    if ask:
+        _USAGE_REFUSED.add(cfg["base"])
+    return resp
+
+
+def _usage_read(told, before=None):
+    """The figures of one request, whatever the provider calls them: {"in", "cached", "out"}. None = not reported."""
+    out = dict(before or {"in": None, "cached": None, "out": None})
+    if not isinstance(told, dict):
+        return before
+
+    def num(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    details = told.get("prompt_tokens_details")
+    if num(told.get("input_tokens")) is not None and num(told.get("prompt_tokens")) is None:   # Anthropic
+        read, wrote = num(told.get("cache_read_input_tokens")), num(told.get("cache_creation_input_tokens"))
+        out["in"], out["cached"] = told["input_tokens"] + (read or 0) + (wrote or 0), read
+    elif num(told.get("prompt_tokens")) is not None:
+        out["in"] = told["prompt_tokens"]
+        found = num(details.get("cached_tokens")) if isinstance(details, dict) else None
+        out["cached"] = num(told.get("prompt_cache_hit_tokens")) if found is None else found
+    for key in ("completion_tokens", "output_tokens"):
+        if num(told.get(key)) is not None:
+            out["out"] = told[key]
+    if out["cached"] is not None and out["cached"] > (out["in"] or 0):
+        out["cached"] = None
+    return out
+
+
+def _cache_part(message):
+    text = json.dumps([message.get("content"), message.get("tool_calls")], ensure_ascii=False)
+    return (message.get("role"), bool(message.get("tool_calls")), hash(text), hash(_CACHE_TIMES.sub("", text)))
+
+
+def _cache_why(conv_id, cfg, payload, use, now=None):
+    """Compares a request with the one before it in the same chat. A provider reuses only what is the same from the very
+    start, so the first difference tells why it did not. "" = enough was cached, or nothing is known."""
+    if not conv_id:
+        return ""
+    now = {"model": (cfg["base"], payload.get("model")), "tools": hash(json.dumps(payload.get("tools") or [])),
+           "parts": [_cache_part(m) for m in payload["messages"]], "at": now or time.time()}
+    with _CACHE_LOCK:
+        last = _CACHE_LAST.pop(conv_id, None)
+        _CACHE_LAST[conv_id] = now
+        while len(_CACHE_LAST) > 64:
+            _CACHE_LAST.pop(next(iter(_CACHE_LAST)))
+    if not use or not use["in"] or use["cached"] is None or use["cached"] >= use["in"] * CACHE_LOW:
+        return ""
+    if last is None:
+        return "" if any(p[0] == "assistant" for p in now["parts"]) else "first"
+    if last["model"] != now["model"]:
+        return "model"
+    if last["tools"] != now["tools"]:
+        return "tools"
+    for i, old in enumerate(last["parts"]):
+        new = now["parts"][i] if i < len(now["parts"]) else None
+        if new == old:
+            continue
+        if new and new[3] == old[3] and new[:2] == old[:2]:
+            return "time"
+        if old[0] == "system":
+            return "prompt"
+        return "steps" if old[1] or old[0] == "tool" else "history"
+    if use["in"] < 1024:
+        return "short"
+    return "pause" if now["at"] - last["at"] > 300 else "provider"
+
+
+def _usage_add(total, use, why, username, cfg, model):
+    """Adds one request to its reply (total) and to the day of its account."""
+    if not use or use["in"] is None:
+        return
+    if total is not None:
+        for key in ("in", "out"):
+            total[key] = total.get(key, 0) + (use[key] or 0)
+        # Input whose provider says nothing about its cache is not counted as "nothing cached".
+        if use["cached"] is not None:
+            total["told"] = total.get("told", 0) + use["in"]
+            total["cached"] = total.get("cached", 0) + use["cached"]
+        if why and not total.get("why"):
+            total["why"] = why
+    if not username:
+        return
+    told = use["in"] if use["cached"] is not None else 0
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            db.execute("INSERT INTO usage_days VALUES (?,?,?,?,1,?,?,?,?) ON CONFLICT (username, day, provider, model) DO UPDATE SET"
+                       " requests=requests+1, input=input+excluded.input, told=told+excluded.told,"
+                       " cached=cached+excluded.cached, output=output+excluded.output",
+                       (username, _f18_local(_f18_dt.now(), username).strftime("%Y-%m-%d"), cfg.get("provider") or "", model or "",
+                        use["in"], told, use["cached"] or 0, use["out"] or 0))
+    except sqlite3.Error:
+        log.exception("usage could not be written down")
+
+
+def _usage_of_chat(conv_id):
+    """{"told", "cached"} over all replies of a chat whose provider reports its cache."""
+    sums = {"told": 0, "cached": 0}
+    with sqlite3.connect(DB_PATH) as db:
+        for (raw,) in db.execute("SELECT usage FROM messages WHERE conv_id=? AND usage IS NOT NULL", (conv_id,)):
+            try:
+                use = json.loads(raw)
+                for key in sums:
+                    sums[key] += int(use.get(key) or 0)
+            except (ValueError, TypeError, AttributeError):
+                continue
+    return sums
+
+
+def _usage_days(username, days):
+    since = (_f18_local(_f18_dt.now(), username) - _f18_td(days=days - 1)).strftime("%Y-%m-%d")
+    with sqlite3.connect(DB_PATH) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(r) for r in db.execute(
+            "SELECT provider, model, SUM(requests) requests, SUM(input) input, SUM(told) told, SUM(cached) cached,"
+            " SUM(output) output FROM usage_days WHERE username=? AND day>=? GROUP BY provider, model"
+            " ORDER BY SUM(input) DESC", (username, since))]
+
+
 # ── Anthropic native adapter (the only non-conformist) ──────────────────────
 
 def _anthropic_parts(parts):
@@ -17676,6 +17823,18 @@ def _anthropic_body(payload):
         body["max_tokens"] = 16384
     if system:
         body["system"] = "\n\n".join(s for s in system if s)
+    # Anthropic caches only what is marked: here everything up to the system prompt, and up to the newest
+    # message. Only for chats. A single question would pay for storing and never read it back.
+    if body["stream"]:
+        mark = {"type": "ephemeral"}
+        if body.get("system"):
+            body["system"] = [{"type": "text", "text": body["system"], "cache_control": mark}]
+        if msgs and msgs[-1]["content"]:
+            blocks = msgs[-1]["content"]
+            blocks = [{"type": "text", "text": blocks}] if isinstance(blocks, str) else list(blocks)
+            if blocks[-1].get("type") != "text" or str(blocks[-1].get("text") or "").strip():
+                blocks[-1] = dict(blocks[-1], cache_control=mark)
+                msgs[-1] = dict(msgs[-1], content=blocks)
     if payload.get("temperature") is not None:
         body["temperature"] = payload["temperature"]
     if payload.get("top_p") is not None:
@@ -17756,6 +17915,10 @@ def iter_anthropic_chunks(lines):
             d = json.loads(line[6:])
         except json.JSONDecodeError:
             continue
+        if event in ("message_start", "message_delta"):
+            told = (d.get("message") or {}).get("usage") if event == "message_start" else d.get("usage")
+            if isinstance(told, dict):
+                yield {"choices": [], "usage": told}
         if event == "content_block_start":
             cb = d.get("content_block", {})
             if cb.get("type") == "tool_use":
@@ -18430,7 +18593,7 @@ def _p26_pinger(wfile, wlock, stop):
         except Exception:
             return  # connection gone; the owning handler will notice too
 
-def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None, tool_log=None, own_params=True):
+def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None, tool_log=None, own_params=True, usage=None):
     """
     Run the agent loop: send to model, execute tools, loop until final text.
     send_event(type, data) is called for each SSE event to send to the client.
@@ -18632,7 +18795,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
 
             # S4e: the provider layer builds the request (URL + auth + native
             # body conversion). The shared file key is not consulted.
-            req = build_model_request(model_cfg, payload)
+            use = None
 
             # Parse streaming response — forward tokens as they arrive
             full_content = []
@@ -18644,7 +18807,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             ended = False
 
             try:
-                _b7_resp = _provider_urlopen(model_cfg, req, timeout=300)  # P1-C/F2
+                _b7_resp = _open_model(model_cfg, payload)  # P1-C/F2
             except Exception:
                 # AUDIT/B7: Stop pressed before the provider sent a single
                 # header - the watchdog shut the socket and the open failed.
@@ -18665,6 +18828,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     chunk_iter = _iter_oai_chunks(resp, _s4e_lines)
                 for chunk in chunk_iter:
                     ended = ended or chunk.get("done") is True
+                    if chunk.get("usage"):
+                        use = _usage_read(chunk["usage"], use)
                     choices = chunk.get("choices", [])
                     if not choices:
                         continue
@@ -18722,6 +18887,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                                     if len(_ta_prev) - _p1g_tsent.get(idx, 0) >= 64:
                                         _p1g_tsent[idx] = len(_ta_prev)
                                         send_event("tool_args", {"idx": idx, "name": tool_calls_acc[idx]["name"], "arguments": _ta_prev})
+
+            _usage_add(usage, use, _cache_why(conv_id, model_cfg, payload, use), username, model_cfg, model)
 
             if cancel is not None and cancel.is_set():
                 send_event("stopped", {})
@@ -19134,6 +19301,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .send-btn:hover{filter:brightness(1.12);box-shadow:0 0 14px var(--glow)}
 .send-btn:active{transform:scale(0.96)}
 .send-btn:disabled{opacity:0.4;cursor:default}
+.replyuse{margin-top:8px;font-size:11px;line-height:1.5;color:var(--dim)}
+.replyuse summary{cursor:pointer;list-style:none;display:inline-block}
+.replyuse summary::-webkit-details-marker{display:none}
+.replyuse summary:hover{text-decoration:underline}
+.replyuse p{margin:4px 0 0}
 .stoppedmark{display:block;margin-top:10px;font-size:11px;line-height:1.4;opacity:0.55;font-family:ui-monospace,monospace}
 .nokey{margin-top:4px;padding:14px 16px;border:1px solid var(--border);border-left:3px solid var(--accent2);border-radius:10px;background:var(--bg)}
 .nokey .nk-t{font-size:14px;font-weight:600;color:var(--accent2);margin-bottom:6px}
@@ -19878,6 +20050,7 @@ var ctxBudget = 0;
 var _ctxPoll28 = 0;  // PATCH44/U28: repaint loop while a manual fold is in flight
 function _paintCtx27(c) {
   if (!c || typeof c.est_tokens !== 'number') return;
+  chatCache = c.cache || null;
   ctxBudget = c.context_budget || ctxBudget;
   var _job = c.compact_job || null;
   var _fresh = !!(_job && (Date.now() / 1000 - (_job.ts || 0) < 300));
@@ -19897,6 +20070,7 @@ function _paintCtx27(c) {
   ctxMeter.textContent = (_near ? '\u26a0 ' : '') + '~' + (c.est_tokens / 1000).toFixed(1) + 'K / ' + ((c.context_budget || 0) / 1000).toFixed(0) + 'K tokens';
   ctxMeter.style.color = _near ? '#e0a030' : '';
   ctxMeter.title = (c.compact_at ? ('this conversation: ~' + (c.est_tokens / 1000).toFixed(1) + 'K \u00b7 system prompt adds ~' + ((c.prompt_tokens || 0) / 1000).toFixed(0) + 'K \u00b7 compaction fires when they pass ~' + (c.compact_at / 1000).toFixed(0) + 'K (' + _pct + '% of the window now) \u00b7 ' + (c.has_summary ? 'continuity handoff exists' : 'no handoff yet')) : '')
+    + (cachePct(chatCache) ? ' \u00b7 ' + cachePct(chatCache) + ' of the input came from the cache' : '')
     + (_fresh && _job.state === 'done' ? ' \u00b7 just folded: ' + (_job.detail || 'handoff saved') : '')
     + (_fresh && _job.state === 'failed' ? ' \u00b7 last fold did not land: ' + (_job.detail || 'unknown') + ' (history untouched)' : '');
 }
@@ -19950,6 +20124,41 @@ function mountOlder47() {
   b.onclick = function () { older47(b); };
   chatCol.insertBefore(b, chatCol.firstChild);
 }
+/* What the provider counted for a reply, and how much of it was in its cache. */
+const CACHE_WHY = {
+  first: 'This was the first request of the chat. There was nothing to reuse yet.',
+  model: 'The model or provider changed. Each has a cache of its own.',
+  tools: 'The tools changed, for example one that was switched on or off, or an MCP server that came or went.',
+  time: 'The prompt contains the current time or date, so it is different every time.',
+  prompt: 'The system prompt changed: its text, a memory or a skill.',
+  steps: 'The reply before used tools. NOIR leaves those steps out of later requests, which saves tokens, but what follows them has to be read again.',
+  history: 'Earlier messages changed: edited, compacted, or left out because the chat no longer fits.',
+  short: 'The request is short. Most providers cache only from about 1,000 tokens.',
+  pause: 'More than 5 minutes passed since the last request. Many providers forget by then.',
+  provider: 'Nothing changed on the side of NOIR. The provider did not use its cache.'
+};
+let chatCache = null;
+const cachePct = (c) => c && c.told ? Math.round(100 * c.cached / c.told) + '%' : null;
+function replyUse(b, use) {
+  if (!b || !use || !use.in) return;
+  const box = document.createElement('details'), sum = document.createElement('summary');
+  box.className = 'replyuse';
+  const pct = cachePct(use);
+  sum.textContent = use.in.toLocaleString() + ' tokens in \u00b7 ' + (use.out || 0).toLocaleString() + ' out \u00b7 ' + (pct ? pct + ' from cache' : 'cache not reported');
+  box.appendChild(sum);
+  box.ontoggle = () => {
+    box.querySelectorAll('p').forEach((p) => p.remove());
+    if (!box.open) return;
+    const lines = [], all = cachePct(chatCache);
+    if (!pct) lines.push('The provider does not say how much of the request it had in its cache.');
+    if (all) lines.push('This whole chat: ' + all + ' from cache.');
+    if (pct && use.cached < use.told / 2 && CACHE_WHY[use.why]) lines.push('Likely cause: ' + CACHE_WHY[use.why]);
+    if (!lines.length) lines.push('The part from the cache is cheaper and answered faster.');
+    lines.forEach((t) => { const p = document.createElement('p'); p.textContent = t; box.appendChild(p); });
+  };
+  b.body.parentElement.appendChild(box);
+}
+
 async function renderMsgs47(id, data, fresh) {
   chatCol.querySelectorAll('.msg, .toolrow, .thinking, .thinkcard').forEach((n) => n.remove());
   if (!data.length) { showEmpty(); exportBtn.hidden = true; return; }
@@ -20001,6 +20210,7 @@ async function renderMsgs47(id, data, fresh) {
             lastB.body.appendChild(sm2);
           }
         }
+        replyUse(lastB, m.usage);
       } else if (sessArr.length > 1) {
         for (let sk = 0; sk < sessArr.length; sk++) {
           if (sessArr[sk].trim()) { const tcx = mkThinkCard(); tcx.add(sessArr[sk]); }
@@ -20038,6 +20248,7 @@ async function renderMsgs47(id, data, fresh) {
         }
         if (m.reasoning && sessArr.length <= 1) { b.thoughts.textContent = m.reasoning; b.prev.textContent = String(m.reasoning).slice(0, 140); }
         else b.det.remove();
+        replyUse(b, m.usage);
       } else if (!blArr && sessArr.length === 1 && String(m.reasoning).trim()) {
         const tcx2 = mkThinkCard(); tcx2.add(sessArr[0]);
       }
@@ -21332,6 +21543,7 @@ function send() {
         } else if (cur === 'done') {
           sweepArgChips();
           if (payload.conversation_id) currentConv = payload.conversation_id;
+          if (payload.usage) replyUse(ensureBubble(), payload.usage);
           if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .ct'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
@@ -21499,6 +21711,7 @@ async function attachStream(id) {
         } else if (cur === 'done') {
           sweepArgChips();
           if (payload.conversation_id) currentConv = payload.conversation_id;
+          if (payload.usage) replyUse(ensureBubble(), payload.usage);
           if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .ct'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
@@ -22133,6 +22346,12 @@ body{padding:10px;padding-bottom:44px}
 .card hr{border:0;border-top:1px solid var(--border);margin:16px 0}
 .card.unsaved h2::after{content:"Unsaved changes";margin-left:auto;color:#ffb454;text-transform:none;letter-spacing:0;font-weight:400}
 .row .btn{margin-top:0}
+.useRow{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:12px 0;border-top:1px solid var(--border)}
+.useRow:first-child{border-top:0}
+.useName{overflow-wrap:anywhere}
+.useBar{grid-column:1/-1;height:4px;border-radius:2px;background:var(--border);overflow:hidden}
+.useBar>div{height:100%;background:var(--accent)}
+.useRow .hint{grid-column:1/-1;margin:0}
 .taskCard{border:1px solid var(--border);border-radius:12px;background:var(--bg);padding:14px;margin:10px 0}
 .taskCard.off b{color:var(--dim)}
 .taskTop{display:flex;align-items:flex-start;gap:12px}.taskTop>div{flex:1;min-width:0;overflow-wrap:anywhere}
@@ -22615,6 +22834,14 @@ body{padding-left:276px}
   <div class="status" id="f27Status" style="margin-top:8px"></div>
   <div id="f27List" style="margin-top:10px"></div>
   </div>
+  <div class="card" data-sec="personal" id="usageCard">
+  <h2>Usage</h2>
+  <div class="hint">What your providers counted for chats and tasks on this server. A high share from the cache makes requests cheaper and faster. Open the line under a reply to see why its share was low.</div>
+  <div class="row" style="margin-top:8px"><label for="usageDays">Period</label><select id="usageDays">
+    <option value="1">Today</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="365">Last 365 days</option>
+  </select></div>
+  <div id="usageList"></div>
+</div>
   <div class="card" data-sec="personal">
   <h2>System</h2>
   <div id="status"><div class="status">Loading…</div></div>
@@ -23783,6 +24010,30 @@ function fmtUptime(s) {
   return sec + 's';
 }
 
+async function loadUsage() {
+  const box = document.getElementById('usageList');
+  let d = null;
+  try { const r = await fetch('api/usage?days=' + document.getElementById('usageDays').value); if (r.ok) d = await r.json(); } catch (e) { /* said below */ }
+  box.textContent = '';
+  const line = (cls, text, to) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; (to || box).appendChild(e); return e; };
+  if (!d) { line('status', 'Could not load the usage.'); return; }
+  if (!d.models.length) { line('hint', 'Nothing counted in this period yet.'); return; }
+  const n = (x) => Number(x).toLocaleString();
+  const share = (m) => m.told ? Math.round(100 * m.cached / m.told) + '% from cache' : 'cache not reported';
+  const all = { input: 0, output: 0, told: 0, cached: 0, requests: 0 };
+  d.models.forEach((m) => Object.keys(all).forEach((k) => { all[k] += m[k]; }));
+  const show = (name, m) => {
+    const row = line('useRow', '');
+    line('useName', name, row);
+    line('useShare', share(m), row);
+    if (m.told) { const bar = line('useBar', '', row); line('', '', bar).style.width = (100 * m.cached / m.told) + '%'; }
+    line('hint', n(m.input) + ' tokens in \u00b7 ' + n(m.output) + ' out \u00b7 ' + n(m.requests) + (m.requests === 1 ? ' request' : ' requests'), row);
+  };
+  if (d.models.length > 1) show('All models', all);
+  d.models.forEach((m) => show(m.model + (m.provider ? ' (' + m.provider + ')' : ''), m));
+}
+document.getElementById('usageDays').onchange = loadUsage;
+loadUsage();
 async function loadStatus() {
   // P1-B: DOM build with textContent. Also: anonymous health is now just
   // {"status":"ok"} - the fields below only exist for signed-in users.
@@ -24117,6 +24368,7 @@ const SEC_PAGES = [
   ["Tools & connections", ["NOIR app", "Tools", "Web Search", "Media generation", "MCP Servers", "Connectors", "Scheduled Tasks"]],
   ["Passwords & approvals", ["Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
+  ["Usage", ["Usage"]],
   ["Backup & data", ["Backup & Restore", "Export / Import"]],
   ["People", ["Pending Access", "Invites"]],
   ["System", ["System", "Session", "Connection & TLS", "Updates", "Instance Logs"]]
@@ -27168,7 +27420,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                         except Exception:
                             pass  # junk cursor = first page, never a 500
                     rows = db.execute(
-                        "SELECT rowid AS _rid47, role, content, ts, attachments, reasoning, tool_calls, blocks, stopped, compacted_at "
+                        "SELECT rowid AS _rid47, role, content, ts, attachments, reasoning, tool_calls, blocks, stopped, usage, compacted_at "
                         "FROM messages WHERE " + _w47 + " ORDER BY ts DESC, rowid DESC LIMIT ?",
                         _a47 + [_lim47 + 1]
                     ).fetchall()
@@ -27179,7 +27431,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                         (conv_id,)).fetchone()[0]
                 else:
                     rows = db.execute(
-                        "SELECT role, content, ts, attachments, reasoning, tool_calls, blocks, stopped, compacted_at FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY ts, rowid",  # U10 + U37a + U42
+                        "SELECT role, content, ts, attachments, reasoning, tool_calls, blocks, stopped, usage, compacted_at FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY ts, rowid",  # U10 + U37a + U42
                         (conv_id,)
                     ).fetchall()
                 out = []
@@ -27209,6 +27461,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                         d["blocks"] = None
                     if not d.get("reasoning"):
                         d["reasoning"] = None
+                    try:
+                        d["usage"] = json.loads(d.get("usage") or "null")
+                    except ValueError:
+                        d["usage"] = None
                     out.append(d)
                 if _lim47:
                     _old47 = None
@@ -27218,6 +27474,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                                      "has_more": _more47, "total": _tot47})
                 else:
                     self._json(200, out)
+        elif path == "/api/usage":   # what the providers counted for this account, by model
+            u = self._need_user()
+            if not u:
+                return
+            asked = dict(_nc_up.parse_qsl(_nc_up.urlsplit(self.path).query)).get("days") or ""
+            days = min(max(int(asked), 1), 366) if asked.isdecimal() and len(asked) < 5 else 30
+            self._json(200, {"days": days, "models": _usage_days(u["username"], days)})
         elif path == "/api/ctx":  # PATCH41/U25: honest numbers for the top-bar context meter
             # What the NEXT request would actually carry: effective system
             # prompt (identity + memory + persona + skills, same estimator
@@ -27269,6 +27532,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                              "trigger_left": _at25 - _conv25 - _prompt25,
                              "threshold": _thr25,
                              "has_summary": bool(_sum25 and _sum25[0]),
+                             "cache": _usage_of_chat(_cid25),
                              "compact_job": (_j28 or None)})
         elif path == "/api/settings":
             u = self._need_user()
@@ -29227,7 +29491,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                         "INSERT INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts, user_id, folder) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (aid, new_cid, ar[1], ar[2], ar[3], ar[4], ar[5], ar[6], ar[7], u["username"], ar[8]))
                 for mr in db.execute(
-                        "SELECT role, content, tool_calls, ts, attachments, reasoning, stopped, blocks FROM messages WHERE conv_id=? ORDER BY ts, rowid",  # U37a2; AUDIT/F2: + blocks (U42 chronology used to be dropped by a fork)
+                        "SELECT role, content, tool_calls, ts, attachments, reasoning, stopped, blocks, usage FROM messages WHERE conv_id=? ORDER BY ts, rowid",  # U37a2; AUDIT/F2: + blocks (U42 chronology used to be dropped by a fork)
                         (cid_in,)).fetchall():
                     att_col = mr[4]
                     if att_col and id_map:
@@ -29241,8 +29505,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                         except Exception:
                             pass  # unreadable manifest rides along untouched
                     db.execute(
-                        "INSERT INTO messages (id, conv_id, role, content, tool_calls, ts, attachments, reasoning, stopped, compacted_at, blocks) VALUES (?,?,?,?,?,?,?,?,?,NULL,?)",
-                        (str(uuid.uuid4()), new_cid, mr[0], mr[1], mr[2], mr[3], att_col, mr[5], mr[6], mr[7]))
+                        "INSERT INTO messages (id, conv_id, role, content, tool_calls, ts, attachments, reasoning, stopped, compacted_at, blocks, usage) VALUES (?,?,?,?,?,?,?,?,?,NULL,?,?)",
+                        (str(uuid.uuid4()), new_cid, mr[0], mr[1], mr[2], mr[3], att_col, mr[5], mr[6], mr[7], mr[8]))
                 db.commit()
             try:
                 src_dir = UPLOADS_DIR / cid_in
@@ -30433,10 +30697,11 @@ class MaraHandler(BaseHTTPRequestHandler):
                         if event_type == "reasoning":
                             return
                         return _se(event_type, data)
+                usage = {}
                 assistant_text, assistant_reasoning, tool_log = agent_loop(messages, model_cfg, _qs_send, cancel,
                                                                            username=uname, allow_tools=allow_tools,
                                                                            tool_names=eff_tools,
-                                                                           conv_id=conv_id, files_sink=turn_files)
+                                                                           conv_id=conv_id, files_sink=turn_files, usage=usage)
             except Exception as e:
                 log.exception("Chat agent loop failed")
                 _f4_failed = True
@@ -30472,14 +30737,15 @@ class MaraHandler(BaseHTTPRequestHandler):
                     except Exception:
                         _u42_blocks = None
                     db.execute(
-                        "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, blocks, stopped, ts, attachments) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, blocks, stopped, ts, attachments, usage) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                         (str(uuid.uuid4()), conv_id, "assistant", assistant_text,
                          (None if qs_off_think else (assistant_reasoning or None)),
                          json.dumps(tool_log) if tool_log else None,
                          _u42_blocks,
                          stopped_flag,
                          time.time(),
-                         json.dumps(turn_files) if turn_files else None))
+                         json.dumps(turn_files) if turn_files else None,
+                         json.dumps(usage) if usage else None))
                 db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
                 db.commit()
 
@@ -30530,6 +30796,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname)}
             if turn_files:
                 _done["attachments"] = turn_files
+            if assistant_text and usage:
+                _done["usage"] = usage
             if _f16_new:
                 _done["title"] = _f16_new
             send_event("done", _done)
