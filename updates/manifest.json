@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7l/",
+  "schema": 1,
+  "version": "0.7m",
+  "min_allowed_version": "0.6",
+  "nonce": 30,
+  "released_utc": "2026-12-23T14:51:37Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7m/",
   "files": [
     {
-      "bytes": 1736384,
       "path": "cairn.py",
-      "sha256": "afe06662e0c93e4e654d4e935f1a6bd911b2b4d8439e7ace38012c056b81376e"
+      "sha256": "0ad49f9731a8e005381eb006517f1b7133a7f9420f6722fcb3e6570f310327b2",
+      "bytes": 1745258
     }
   ],
-  "min_allowed_version": "0.6",
-  "nonce": 29,
-  "notes": "NOIR 0.7l - splash and full video. The sign-in page can play a short NOIR splash (about 1.5 seconds, once per browser tab; a click or any key skips it; off with reduced motion or without JavaScript; drawn in the page, nothing extra downloaded). On the website, attaching a video now offers Send full video (with sound) next to Send snapshots; if the model cannot take video, the chat and the /v1 address show the reason the model server gave instead of a bare HTTP error, and Stop sending video below the message ends the per-message clip. Backups and exports keep the choice. Nonce 29.",
-  "released_utc": "2026-12-23T04:00:08Z",
-  "schema": 1,
-  "version": "0.7l",
-  "sig": "2gN+ekOxOBVzBg10ktJcNA0sHk0jlxWTlYkP/STrm5An82rAqnUlhPHr/RT8PrUs9DXrNyumpi26VmUIQ7PvCw=="
+  "notes": "NOIR 0.7m - app sync through a local TLS proxy, plus the certificate the app needs. New owner-only setting (Settings, Connection & TLS, off by default): with it on, a proxy on the same machine that reports HTTPS (X-Forwarded-For present and exactly one X-Forwarded-Proto: https) may carry app sync through Caddy; /transport then answers proxy-tls. The website shows the address to enter and, when NOIR serves its own HTTPS, the certificate fingerprint and a download for older app versions. Fixed: the app address no longer carries the account path, which only works after sign-in. Nonce 30.",
+  "sig": "Y5ye7OuKbVJ2D/3r0vPNx2I1KjLKHFgLMKv3UG/u24isyY8orKKfHLg/ukON0K+/ISosffcOjYb8GLW2OUeVBA=="
 }
