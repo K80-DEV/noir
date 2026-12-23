@@ -17537,9 +17537,12 @@ def _model_catalog(username, provider=""):
             return ent[1], None, True
         if isinstance(e, urllib.error.HTTPError):
             try:
-                detail = e.read(200).decode("utf-8", "replace")
+                detail = e.read(200).decode("utf-8", "replace").strip()
             except Exception:
                 detail = ""
+            if detail[:1] == "<":  # an error page for browsers says nothing useful here
+                detail = {401: "the provider did not accept the API key", 403: "the provider refused access",
+                          404: "this address has no model list"}.get(e.code, "the provider answered with an error page")
             return None, "upstream HTTP %s: %s" % (e.code, detail), False
         return None, "could not list models: %s" % e, False
     with _model_cat_lock:
@@ -22346,6 +22349,20 @@ body{padding:10px;padding-bottom:44px}
 .card hr{border:0;border-top:1px solid var(--border);margin:16px 0}
 .card.unsaved h2::after{content:"Unsaved changes";margin-left:auto;color:#ffb454;text-transform:none;letter-spacing:0;font-weight:400}
 .row .btn{margin-top:0}
+/* One bright button per group: what most people press. The rest is outlined, and what cuts something off is red. */
+.btn.alt{background:var(--surface);color:var(--accent);border:1px solid var(--border)}.btn.alt:hover{border-color:var(--accent);box-shadow:none}
+.btn.risk{background:var(--surface);color:var(--accent2);border:1px solid var(--border)}.btn.risk:hover{border-color:var(--accent2);box-shadow:none}
+.status:empty{display:none}
+.row+.hint,.row+.status{margin-top:4px}.hint+.row,.status+.row{margin-top:14px}.hint{margin-bottom:0}
+.row:not(:has(>label)):not(:has(>textarea)){justify-content:flex-start;flex-wrap:wrap}
+.row label.chk{display:flex;align-items:center;gap:6px;margin:0}
+.card details[open]>summary{margin-bottom:10px}.card details.conn[open]>summary{margin-bottom:0}
+.row[hidden]{display:none!important}
+.saveRow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-top:16px}.saveRow .btn,.saveRow .status{margin:0}
+.lead{font-size:12.5px;color:var(--dim);line-height:1.5;margin:0 0 12px}
+.row:has(>textarea){flex-direction:column;align-items:stretch}.row>textarea{max-width:none!important}.row:has(>label+textarea)>label{flex:none}
+.row:has(>label.check){justify-content:flex-start}
+.fields{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin-top:12px}.fields label{display:block;font-size:13px;color:var(--dim);margin-bottom:6px}
 .useRow{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:12px 0;border-top:1px solid var(--border)}
 .useRow:first-child{border-top:0}
 .useName{overflow-wrap:anywhere}
@@ -22375,21 +22392,22 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none}
 #secBtn,#secClose{display:none}
 body{padding-left:276px}
 }
-.conn{border-top:1px solid rgba(255,255,255,.07);padding:12px 0}
-.conn>b{margin-right:8px}
+.card details.conn{margin-top:0;padding:0}.card details.conn:first-of-type{margin-top:12px}
+.conn>summary{display:flex;align-items:center;gap:10px;padding:14px 0}.conn>summary .conn-pill{margin-left:auto}
+.conn>summary::before{content:"\\203A";color:var(--dim);font-size:18px;line-height:1;transition:transform .15s}.conn[open]>summary::before{transform:rotate(90deg)}
+.conn>summary::-webkit-details-marker{display:none}.conn[open]{padding-bottom:16px}
 .conn-pill{font-size:12px;padding:2px 10px;border-radius:999px;border:1px solid;white-space:nowrap;display:inline-block}
 .conn-pill.on{color:#4ade80;border-color:rgba(74,222,128,.35)}
 .conn-pill.mid{color:#facc15;border-color:rgba(250,204,21,.35)}
 .conn-pill.off{color:#9ca3af;border-color:rgba(156,163,175,.28)}
 .conn code{word-break:break-all}
-.conn .chk{margin-left:10px}
 </style>
 </head>
 <body>
 <div class="sbackdrop" id="secBackdrop"></div>
 <aside class="sdrawer" id="secDrawer" aria-label="Settings sections">
 <div class="sdrawer-head"><h2>Settings sections</h2><button id="secClose" aria-label="Close menu">&#10005;</button></div>
-<span class="secchatbox"><a class="secchat" href="." onclick="secClose()">&#8592; Back to chat</a><a class="sechelp" href="help" onclick="secClose()">Questions about your data? <b>Help Center &#8594;</b></a></span>
+<span class="secchatbox"><a class="secchat" href="." onclick="secClose()">&#8592; Back to chat</a><a class="sechelp" href="help" onclick="secClose()"><b>Help</b></a></span>
   <input class="secfind" id="secFind" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off">
   <div class="secnav" id="secNav"></div>
 </aside>
@@ -22419,19 +22437,21 @@ body{padding-left:276px}
   </div>
   <div class="row" id="modelCustomRow" style="display:none"><label>Base URL</label><input id="model_custom" value="" placeholder="http://127.0.0.1:11434/v1" autocomplete="off"></div>
   <div class="hint" id="ollamaHint" style="display:none"><b>Ollama / LM Studio / llama.cpp — local models, no API key.</b> The Base URL above already points at Ollama on this machine; for a model server on another box use its LAN address, e.g. <i>http://192.0.2.10:11434/v1</i> (the /v1 is not optional), and make it listen on the LAN first — Ollama needs <i>OLLAMA_HOST=0.0.0.0</i>. Prove the wire before saving: from this box run <i>curl http://that-ip:11434/v1/models</i>; JSON back = wired. The API key box can stay empty (or type <i>none</i>; local servers ignore it either way). Then press <b>Load models</b> and pick from what you pulled. This door is owner-only by design — local URLs are refused for other accounts.</div>
-  <div class="row"><label>Model</label><input id="model" value="" autocomplete="off" placeholder="type to search ALL provider models - or paste any model id" oninput="modelSearchInput()" onfocus="modelSearchInput()">
-  <button class="btn" style="margin-top:0;padding:0 12px" onclick="loadModels()">Load models</button></div>
+  <div class="row"><label>Model</label><input id="model" value="" autocomplete="off" placeholder="type to search, or paste a model id" oninput="modelSearchInput()" onfocus="modelSearchInput()">
+  <button class="btn alt" onclick="loadModels()">Load models</button></div>
   <div class="model-drop" id="modelDrop" style="display:none"></div>
   <div class="status" id="modelLoadStatus"></div>
   <div class="row"><label>API key</label>
-    <input id="model_key" type="password" autocomplete="off" oninput="modelKeyTouched = true" placeholder="write-only — never returned by the server">
-    <button class="btn" id="modelClearKeyBtn" onclick="clearModelKey()">clear</button>
+    <input id="model_key" type="password" autocomplete="off" oninput="modelKeyTouched = true" placeholder="paste to set or replace">
+    <button class="btn alt" id="modelClearKeyBtn" onclick="clearModelKey()">Remove</button>
   </div>
   <div class="status" id="modelKeyStatus"></div>
   <div class="row"><label>Context window</label><input id="context_budget" type="number" step="8192" min="1" list="ctxList" placeholder="pick or type any value" style="max-width:180px">
   <datalist id="ctxList"><option value="4096"></option><option value="8192"></option><option value="16384"></option><option value="32768"></option><option value="65536"></option><option value="131072"></option><option value="196608"></option><option value="262144"></option><option value="393216"></option><option value="524288"></option><option value="786432"></option><option value="1048576"></option></datalist></div>
-  <div class="hint">No floor, no ceiling — pick a common size or type any value (small local models included). <span id="budgetWarn"></span></div>
-  <div class="hint" style="margin-top:12px"><b>Model shortcuts</b>: named models you use often. They show as one-tap chips in the chat model bar and as autocomplete suggestions - no typing 64-char ids on a phone. Free-text model ids always work too.</div>
+  <div class="hint">How many tokens the model can read at once. Pick a size or type your own. <span id="budgetWarn"></span></div>
+  <div class="saveRow"><button class="btn" id="modelSaveBtn" onclick="saveSettings(this)">Save</button><span class="status" id="saveStatus" role="status"></span></div>
+  <details><summary>Model shortcuts</summary>
+  <div class="hint">Models that you use often. You can pick them with one tap below the chat.</div>
   <div id="smList" class="hint"></div>
   <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><label>Add</label>
     <select id="smProv" style="max-width:150px">
@@ -22450,12 +22470,11 @@ body{padding-left:276px}
     <input id="smModel" list="smModelList" placeholder="model id" autocomplete="off" style="max-width:300px;flex:2">
     <datalist id="smModelList"></datalist>
     <input id="smLabel" placeholder="label (optional)" autocomplete="off" style="max-width:170px;flex:1">
-    <button class="btn" onclick="smAdd()">+ add</button>
-    <button class="btn" onclick="smLoad()" title="Fetch model ids from your account provider (needs its API key)">load ids</button>
+    <button class="btn alt" onclick="smAdd()">Add</button>
+    <button class="btn alt" onclick="smLoad()" title="Needs the API key of this provider">Suggest models</button>
   </div>
   <div class="status" id="smStatus"></div>
-  <button class="btn" id="saveBtn" onclick="saveSettings()">Save</button>
-  <div class="status" id="saveStatus"></div>
+  </details>
 </div>
 
 <div class="card" data-sec="personal">
@@ -22463,9 +22482,9 @@ body{padding-left:276px}
   <div class="row"><label>Custom instructions</label>
     <textarea id="custom_instructions" rows="5" style="width:100%;max-width:520px" placeholder="Standing directions for your agent (voice, focus, standing rules). Shapes how it works - it can never grant or remove tools."></textarea>
   </div>
-  <p style="font-size:12px;opacity:.6;margin:0">Shown to your agent in every conversation. <span id="ciCount" style="opacity:.7"></span></p>
+  <p class="hint">Your agent sees this in every chat. <span id="ciCount" style="opacity:.7"></span></p>
   <div id="plWrap" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px">
-    <div style="font-size:12px;opacity:.6;margin-bottom:4px">Prompt library - named persona prompts. The selected prompt replaces the inline instructions above while it is active; nothing else changes.</div>
+    <div class="lead">Prompt library: other personas to switch to. The selected one is used instead of the instructions above.</div>
     <div id="plList"></div>
     <div class="status" id="plStatus"></div>
     <div id="plEdit" style="display:none;margin-top:8px">
@@ -22473,32 +22492,35 @@ body{padding-left:276px}
       <textarea id="plBody" rows="6" style="width:100%;max-width:520px" placeholder="The full text of this persona prompt"></textarea>
       <div class="row" style="margin-top:6px;gap:8px">
         <button class="btn" onclick="plSave()">Save prompt</button>
-        <button class="btn" onclick="plHideEd()">Cancel</button>
+        <button class="btn alt" onclick="plHideEd()">Cancel</button>
       </div>
     </div>
-    <div class="row" style="margin-top:8px"><button class="btn" onclick="plNew()">+ New prompt</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn alt" onclick="plNew()">New prompt</button></div>
   </div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="savePersonaCard()">Save persona</button></div>
   <div class="status" id="personaStatus"></div>
 </div>
 <div class="card" id="memoryCard" data-sec="personal">
   <h2>Conversation memory</h2>
-  <div class="hint">Keyword recall is always on. Semantic recall embeds your past messages and searches by meaning - it uses your chat provider&rsquo;s base URL and key with an embedding model id (e.g. <code>BAAI/bge-large-en-v1.5</code>). Leave the model blank to keep it off.</div>
-  <div class="row" style="margin-top:8px"><label for="conv_search">Recall search</label>
+  <div class="hint">How your agent finds things in earlier chats. By keyword always works. By meaning also finds other words for the same thing: it needs an embedding model of your chat provider, such as <code>BAAI/bge-large-en-v1.5</code>, which then reads your past messages.</div>
+  <div class="row" style="margin-top:8px"><label for="conv_search">Search</label>
     <select id="conv_search">
-      <option value="keyword">Keyword (full-text, always available)</option>
-      <option value="semantic">Semantic (embeddings, needs a model below)</option>
+      <option value="keyword">By keyword</option>
+      <option value="semantic">By meaning</option>
     </select>
   </div>
-  <div class="row" style="margin-top:8px"><label for="embed_model">Embedding model id</label>
-    <input id="embed_model" type="text" style="max-width:340px" placeholder="blank = semantic search off" autocomplete="off">
+  <div class="row" style="margin-top:8px"><label for="embed_model">Embedding model</label>
+    <input id="embed_model" type="text" style="max-width:340px" placeholder="empty: only by keyword" autocomplete="off">
   </div>
   <div class="row" style="margin-top:8px"><label for="conv_sim_min">Min similarity <span id="simVal">0.50</span></label>
     <input id="conv_sim_min" type="range" min="0" max="0.95" step="0.05" value="0.50" style="max-width:220px">
   </div>
   <div class="status" id="embedStatus"></div>
-  <div class="row" style="margin-top:8px"><button class="btn" onclick="embedCacheBtn(false)">Build cache</button> <button class="btn" onclick="embedCacheBtn(true)">Re-cache everything</button></div>
-  <div class="hint">Building runs in batches (up to 240 per click) - press again until it says complete. Changing or clearing the model id discards old vectors on save.</div>
+  <div class="saveRow"><button class="btn" onclick="saveSettings(this)">Save</button><span class="status" role="status"></span></div>
+  <details><summary>Search index</summary>
+  <div class="hint">The index is what the search by meaning uses. One click adds up to 240 messages; press again until it says complete. A new embedding model starts a new index.</div>
+  <div class="row" style="margin-top:8px"><button class="btn alt" onclick="embedCacheBtn(false)">Add messages</button> <button class="btn alt" onclick="embedCacheBtn(true)">Start over</button></div>
+  </details>
 </div>
 
 <div class="card" id="appCard" data-sec="personal">
@@ -22508,40 +22530,46 @@ body{padding-left:276px}
 </div>
 <div class="card" id="mcpCard" data-sec="admin">
   <h2>MCP Servers</h2>
-  <div class="hint">One JSON array, max 8 servers. Names are a-z 0-9 _ - (no double underscore). A server can run here or be reached over the network:<br><b>[{"name":"files","command":"npx","args":["-y","some-mcp-server"],"env":{"KEY":"..."}},<br>{"name":"home","url":"https://mcp.example.lan/mcp","headers":{"Authorization":"Bearer ..."}}]</b><br>Their tools appear to the agent automatically as mcp__servername__toolname. <b>A server with a command runs ON THIS BOX with NOIR's own permissions. A server with a url gets everything the agent sends to its tools. Only add servers you trust.</b> The older SSE transport is found automatically, or set "transport":"sse". Headers are not sent over plain http to an address on the internet.</div>
-  <div class="row" style="margin-top:8px"><textarea id="mcpServers" rows="7" spellcheck="false" autocomplete="off" style="width:100%;max-width:640px;font-family:monospace;font-size:12px" placeholder="[]"></textarea></div>
-  <div class="row" style="margin-top:8px"><button class="btn" onclick="mcpProbe()">Probe saved servers</button></div>
+  <div class="hint">Extra tools for your agent, from programs on this machine or servers in the network. Up to 8, as a JSON list. <b>A server with a command runs on this machine with NOIR's own permissions, and a server with a url gets everything that the agent sends to its tools. Only add servers that you trust.</b></div>
+  <textarea id="mcpServers" rows="7" spellcheck="false" autocomplete="off" style="width:100%;margin-top:10px;font-family:monospace;font-size:12px" placeholder="[]" aria-label="MCP servers"></textarea>
+  <div class="saveRow"><button class="btn" onclick="saveSettings(this)">Save</button><button class="btn alt" onclick="mcpProbe()">Test saved servers</button><span class="status" role="status"></span></div>
   <div class="status" id="mcpStatus"></div>
-  <div class="hint">Probe tests what is ALREADY SAVED - drafts in the box are never executed. Save the settings form to apply changes; the first message after a change may pause briefly while servers start. Clearing this box removes every MCP tool. Probe results are held a few minutes so chat does not re-spawn your servers each turn.</div>
+  <details><summary>Example and details</summary>
+  <pre>[{"name":"files","command":"npx","args":["-y","some-mcp-server"],"env":{"KEY":"..."}},
+ {"name":"home","url":"https://mcp.example.lan/mcp","headers":{"Authorization":"Bearer ..."}}]</pre>
+  <div class="hint">Names use a-z, 0-9, _ and -, without a double underscore. The agent sees the tools as mcp__servername__toolname. The older SSE transport is found automatically, or set "transport":"sse". Headers are not sent over plain http to an address on the internet. The first message after a change can take a moment while the servers start.</div>
+  </details>
 </div>
 <div class="card" id="tlsCard" data-sec="owner">
   <h2>Connection & TLS</h2>
   <div class="hint" id="tlsBody">Loading connection status&hellip;</div>
-  <div class="hint" style="margin-top:10px">How your Noir gets its padlock (HTTPS) - worth having before phone apps or the /v1 door need to reach you from outside the house. <b>Proxy</b> - the usual choice: something in front of Noir (like Caddy) already handles HTTPS and Noir just sits behind it. <b>Local CA</b> - Noir serves HTTPS itself using its own mini certificate authority; you install its small certificate once on each device that connects. <b>Existing certificate</b> - you already have a certificate file (from certbot or Caddy, say) and point Noir at it. Noir never asks the internet for certificates by itself - on purpose; getting public padlocks stays the proxy's job. Walkthroughs: <a href="help/tls" style="color:var(--accent)">Help &rarr; TLS & remote access</a>.</div>
+  <div class="hint" style="margin-top:10px">HTTPS encrypts the connection; the NOIR app needs it. <b>Proxy</b>: Caddy or nginx in front of NOIR does it. <b>Local CA</b>: NOIR does it with its own certificate, which you install once on each device. <b>Existing certificate</b>: NOIR uses a certificate file that you already have. NOIR never fetches certificates by itself. <a href="help/tls" style="color:var(--accent)">Help &rarr; TLS & remote access</a>.</div>
 </div>
 <div class="card" data-sec="personal">
   <h2>Agent face</h2>
   <div class="row" style="align-items:center">
     <img id="avatarPreview" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" style="width:64px;height:64px;border-radius:50%;border:1px solid var(--border);flex:none">
     <div style="flex:1">
-      <p style="font-size:12px;opacity:.65;margin:0 0 8px">The face of your agent - shown in the chat topbar, your assistant bubbles, and here. <span id="avatarState" style="opacity:.7"></span></p>
+      <p class="lead" style="margin-bottom:8px">The picture of your agent in the chat. <span id="avatarState" style="opacity:.7"></span></p>
       <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp,image/gif" style="max-width:320px;font-size:12px">
     </div>
   </div>
   <div class="row" style="margin-top:10px;gap:8px">
     <button class="btn" onclick="saveAvatarCard()">Save face</button>
-    <button class="btn" onclick="resetAvatarCard()">Reset to default</button>
+    <button class="btn alt" onclick="resetAvatarCard()">Reset to default</button>
   </div>
   <div class="status" id="avatarStatus"></div>
-  <p class="hint">PNG, JPEG, WebP, or GIF - 10 MB max - stored as-is (no transcoding). Magic bytes checked server-side.</p>
+  <p class="hint">PNG, JPEG, WebP or GIF, up to 10 MB.</p>
 </div>
 
 <div class="card" data-sec="personal">
   <h2>Tools</h2>
-  <p style="font-size:12px;opacity:.65;margin:0 0 10px">What your agent can call. Its prompt carries a tool list generated by the daemon from these settings - it can never drift. Unchecking only removes; it can never grant a tool this instance's tier doesn't have. All off = brain-only (model testing).</p>
-  <div id="toolToggles" style="margin-bottom:10px"><div class="status">Loading…</div></div>
+  <p class="lead">What your agent may use. Fewer tools also make requests smaller.</p>
+  <details style="margin:0 0 14px"><summary id="toolCount">Choose tools</summary>
+  <div class="row"><button class="btn alt" onclick="toolsAll(true)">All on</button><button class="btn alt" onclick="toolsAll(false)">All off</button></div>
+  <div id="toolToggles" style="margin-top:12px"><div class="status">Loading…</div></div></details>
   <div class="row"><label>Tool notes</label>
-    <textarea id="tool_notes" rows="4" style="width:100%;max-width:520px" placeholder="Standing guidance about your tools (shown to the agent right after the tool list). 32KB cap."></textarea>
+    <textarea id="tool_notes" rows="4" style="width:100%;max-width:520px" placeholder="Advice for your agent on how to use its tools"></textarea>
   </div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveToolsCard()">Save tools</button></div>
   <div class="status" id="toolsStatus"></div>
@@ -22549,29 +22577,29 @@ body{padding-left:276px}
 
 <div class="card" id="compactionCard" style="display:none" data-sec="personal">
   <h2>Compaction</h2>
-  <p style="font-size:12px;opacity:.65;margin:0 0 10px">When a conversation outgrows its context window, the agent compresses the older part into a continuity handoff and keeps the recent messages. The prompt below steers that handoff - blank = the house original (the verbatim prompt that ships in the daemon). Threshold = the fraction of the context window at which compaction fires - 0.3 to 0.95, blank = 0.8. Individual level (since 2026-10-05): the compaction call runs on <b>your</b> model and <b>your</b> key - so you steer what your own continuity handoff looks like.</p>
+  <p class="lead">When a chat no longer fits into the context window, your model sums up the older part and keeps the newest messages. You can change what the summary should contain, and how full the window may get before that (0.8 is 80%).</p>
   <div class="row"><label>Compaction prompt</label>
-    <textarea id="compaction_prompt" rows="8" style="width:100%;max-width:520px;font-family:monospace;font-size:12px" placeholder="Blank = house original. 32KB cap."></textarea>
+    <textarea id="compaction_prompt" rows="8" style="width:100%;max-width:520px;font-family:monospace;font-size:12px" placeholder="empty: the built-in prompt"></textarea>
   </div>
   <p style="font-size:12px;opacity:.6;margin:4px 0 10px"><span id="cpCount"></span></p>
   <div class="row"><label>Threshold</label>
     <input id="compaction_threshold" type="number" step="0.05" min="0.3" max="0.95" style="width:120px" placeholder="0.8">
   </div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveCompactionCard()">Save compaction</button>
-    <button class="btn" onclick="resetCompactionCard()">Reset to house original</button>
+    <button class="btn alt" onclick="resetCompactionCard()">Reset</button>
   </div>
   <div class="status" id="compactionStatus"></div>
 </div>
 
 <div class="card" id="syspromptCard" style="display:none" data-sec="admin">
   <h2>System prompt</h2>
-  <p style="font-size:12px;opacity:.65;margin:0 0 10px">What your agent IS. Editing this changes how it behaves - deliberately. A broken prompt is one restore away (the last 5 versions are kept).</p>
+  <p class="lead">Who your agent is and how it behaves. The last 5 versions are kept, so you can always go back.</p>
   <textarea id="spText" rows="12" style="width:100%;font-family:monospace;font-size:12px" placeholder="Loading…"></textarea>
   <div class="hint" id="spCount"></div>
   <div class="hint" id="spEffective"></div>
-  <div class="row" style="margin-top:10px"><label>Restore</label>
+  <div class="row" style="margin-top:10px"><label>Earlier version</label>
     <select id="spVersion"></select>
-    <button class="btn" style="padding:2px 10px" onclick="resetSysPrompt()">restore</button></div>
+    <button class="btn alt" onclick="resetSysPrompt()">Restore</button></div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveSysPrompt()">Save system prompt</button></div>
   <div class="hint" id="spScope"></div>
   <div class="status" id="spStatus"></div>
@@ -22583,31 +22611,28 @@ body{padding-left:276px}
       <option value="global">Instance — binds everyone except you</option>
       <option value="personal">Personal — binds only you</option>
     </select>
-    <button class="btn" id="t0CreatePersonal" style="display:none;padding:2px 10px" onclick="createPersonalTier0()">start from instance copy</button></div>
-  <p id="t0ScopeHint" style="font-size:12px;opacity:.65;margin:0 0 10px"></p>
-  <textarea id="t0Text" rows="8" style="width:100%;font-family:monospace;font-size:12px" placeholder="Unwelded - no constitution exists yet. Nothing is prepended until you write one."></textarea>
+    <button class="btn alt" id="t0CreatePersonal" style="display:none" onclick="createPersonalTier0()">start from instance copy</button></div>
+  <p id="t0ScopeHint" class="lead"></p>
+  <textarea id="t0Text" rows="8" style="width:100%;font-family:monospace;font-size:12px" placeholder="Empty. Nothing is added to the prompts until you write something."></textarea>
   <div class="hint" id="t0Count"></div>
-  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveTier0()">Save constitution</button> <button class="btn" onclick="resetTier0()">Restore pristine</button></div>
+  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveTier0()">Save constitution</button> <button class="btn alt" onclick="resetTier0()">Restore pristine</button></div>
   <div class="status" id="t0Status"></div>
 </div>
 
 <div class="card" data-sec="personal">
   <h2>Advanced — model parameters</h2>
-  <p style="font-size:12px;opacity:.65;margin:0 0 10px">Not all models or providers accept every parameter. Unsupported values may be ignored or rejected — if a setting breaks your model, use its reset. Reset clears the value: it is not sent, and the provider's own default applies.</p>
-  <div class="row"><label>Temperature</label><input id="temperature" type="number" step="0.1" min="0" max="2" placeholder="blank = model default" style="max-width:140px">
-    <button class="btn" style="padding:2px 10px" onclick="resetParam('temperature')">reset</button></div>
-  <div class="hint">Creativity of each reply: 0 = as deterministic as the model gets, 2 = wild. Blank = the provider's own default.</div>
-  <div class="row"><label>Top P</label><input id="top_p" type="number" step="0.05" min="0" max="1" placeholder="blank = model default" style="max-width:140px">
-    <button class="btn" style="padding:2px 10px" onclick="resetParam('top_p')">reset</button></div>
-  <div class="hint">Nucleus sampling: only the top N% of likely next words are considered. 0.9 is the common starting point. Blank = the provider's own default.</div>
-  <div class="row"><label>Max Tokens</label><input id="max_tokens" type="number" step="128" min="1" placeholder="blank = model default" style="max-width:140px">
-    <button class="btn" style="padding:2px 10px" onclick="resetParam('max_tokens')">reset</button></div>
-  <div class="hint">Longest reply the model may write, in tokens (about 4 characters each). A ceiling, not a target. Blank = the provider's own default.</div>
+  <p class="lead">Leave a field empty to use what the provider thinks is best. Not every model accepts every value: if replies fail after a change, empty the field again.</p>
+  <div class="row"><label>Temperature</label><input id="temperature" type="number" step="0.1" min="0" max="2" placeholder="default" style="max-width:180px"></div>
+  <div class="hint">0 is sober and repeatable, 2 is wild.</div>
+  <div class="row"><label>Top P</label><input id="top_p" type="number" step="0.05" min="0" max="1" placeholder="default" style="max-width:180px"></div>
+  <div class="hint">How many of the likely next words are considered. 0.9 is a common start.</div>
+  <div class="row"><label>Max Tokens</label><input id="max_tokens" type="number" step="128" min="1" placeholder="default" style="max-width:180px"></div>
+  <div class="hint">The longest reply, in tokens of about 4 characters.</div>
   <div class="row"><label>Custom parameters</label>
     <textarea id="model_params" rows="3" style="width:100%;max-width:520px" placeholder='JSON object, e.g. {"presence_penalty": 1.0} — merged into the model request (max 4KB)'></textarea>
-    <button class="btn" style="padding:2px 10px" onclick="resetParam('model_params')">reset</button></div>
-  <div class="hint">Provider-specific knobs (presence_penalty, top_k, response_format, ...). Reserved (have their own fields): model, messages, stream, tools, tool_choice, temperature, max_tokens, top_p.</div>
-  <div class="status" id="advStatus"></div>
+</div>
+  <div class="hint">Other settings of your provider, such as top_k. Not possible here: model, messages, stream, tools, tool_choice, temperature, max_tokens, top_p.</div>
+  <div class="saveRow"><button class="btn" onclick="saveSettings(this)">Save</button><span class="status" role="status"></span></div>
 </div>
 
 <div class="card" data-sec="personal">
@@ -22625,8 +22650,8 @@ body{padding-left:276px}
   <div class="row"><label>Results</label><input id="search_n" type="number" min="1" max="20" value="10" style="max-width:100px"></div>
   <div class="row" id="searchKeyRow" style="display:none">
     <label>API key</label>
-    <input id="search_key" type="password" autocomplete="off" oninput="searchKeyTouched = true" placeholder="write-only — never returned by the server">
-    <button class="btn" id="clearKeyBtn" onclick="clearSearchKey()">clear</button>
+    <input id="search_key" type="password" autocomplete="off" oninput="searchKeyTouched = true" placeholder="paste to set or replace">
+    <button class="btn alt" id="clearKeyBtn" onclick="clearSearchKey()">Remove</button>
   </div>
   <div class="status" id="searchKeyStatus"></div>
   <div id="searchCustomBox" style="display:none">
@@ -22661,32 +22686,34 @@ body{padding-left:276px}
     <option value="paper">Paper (light)</option>
     <option value="moon">Moonlit (lavender, light)</option>
   </select></div>
-  <div class="hint">Applies immediately on change and is saved to your account on this instance + remembered per-browser (localStorage).</div>
-  <div class="row"><label>Auto-titles</label><label><input type="checkbox" id="title_gen"> Generate a short title after the first reply</label></div>
-  <div class="hint">One tiny capped request to your own model, once per new conversation. If it ever hiccups the first-50-chars snippet title stays - nothing breaks. Unchecked = never call for titles.</div>
+  <div class="hint">Changes at once and is saved in your account.</div>
+  <div class="row"><label class="check"><input type="checkbox" id="title_gen"> Name new chats after the first reply</label></div>
+  <div class="hint">One small request to your model for each new chat. Without it, a chat is named after its first words.</div>
   <div class="row" style="margin-top:8px"><label for="title_prompt">Title prompt</label></div>
-  <textarea id="title_prompt" rows="2" style="width:100%;max-width:520px" placeholder="Blank = default: 2-6 words, no quotes, no preamble"></textarea>
-  <div class="hint">Optional - how the title request is worded (e.g. &ldquo;Sum up the general context for retrieval later&rdquo;). One short instruction, 2000 chars max; blank restores the default.</div>
+  <textarea id="title_prompt" rows="2" style="width:100%;max-width:520px" placeholder="empty: 2 to 6 words, no quotes"></textarea>
+  <div class="hint">How to ask for the title, if you want it different.</div>
+  <div class="saveRow"><button class="btn" onclick="saveSettings(this)">Save</button><span class="status" role="status"></span></div>
 </div>
 
 <div class="card" data-sec="personal">
   <h2>Media generation</h2>
   <div class="row"><label>Image generation</label>
-  <select id="imagegen_mode"><option value="off">Off (agent never sees the tool)</option><option value="current">Current chat provider (uses your chat API key)</option><option value="custom">Custom provider</option></select></div>
-  <div class="row"><label>Image provider kind</label>
+  <select id="imagegen_mode"><option value="off">Off</option><option value="current">Your chat provider</option><option value="custom">Custom provider</option></select></div>
+  <div class="row"><label>Image service</label>
   <select id="imagegen_kind"><option value="openai">OpenAI-compatible (/images/generations)</option><option value="cloudflare">Cloudflare Workers AI</option></select></div>
   <div class="row"><label>Image model</label><input id="imagegen_model" type="text" placeholder="e.g. @cf/black-forest-labs/flux-1-schnell"></div>
   <div class="row"><label>Image size</label><input id="imagegen_size" type="text" placeholder="1024x1024"></div>
-  <div class="row"><label>Image base URL</label><input id="imagegen_base" type="text" placeholder="custom kind only: https://api.example.com/v1"></div>
-  <div class="row"><label>Cloudflare account id</label><input id="imagegen_cf_account" type="text" placeholder="32 hex chars (cloudflare kind only)"></div>
+  <div class="row"><label>Image base URL</label><input id="imagegen_base" type="text" placeholder="https://api.example.com/v1"></div>
+  <div class="row"><label>Cloudflare account id</label><input id="imagegen_cf_account" type="text" placeholder="only for Cloudflare"></div>
   <div class="row"><label>Speech generation (TTS)</label>
-  <select id="audiogen_mode"><option value="off">Off</option><option value="current">Current chat provider (uses your chat API key)</option><option value="custom">Custom provider</option></select></div>
+  <select id="audiogen_mode"><option value="off">Off</option><option value="current">Your chat provider</option><option value="custom">Custom provider</option></select></div>
   <div class="row"><label>Speech model</label><input id="audiogen_model" type="text" placeholder="e.g. gpt-4o-mini-tts"></div>
   <div class="row"><label>Voice</label><input id="audiogen_voice" type="text" placeholder="alloy"></div>
-  <div class="row"><label>Audio base URL</label><input id="audiogen_base" type="text" placeholder="custom kind only: https://api.example.com/v1"></div>
-  <div class="row"><label>Media API key</label><input id="media_key" type="password" placeholder="paste to replace; blank keeps current"><span id="mediaKeyStatus" class="hint"></span></div>
-  <div class="row"><label>Per-generation cap (MB)</label><input id="mediagen_max_mb" type="number" min="1" max="512" style="max-width:7em"><span id="mediaCapStatus" class="hint"></span></div>
-  <div class="hint">Each feature is a separate door: reuse your chat provider or point at any provider of your choice, and each one turns off completely (the tool disappears) whenever you like. Generated media lands in the chat as attachments (owner/admin). Video: registry slot reserved, zero blind adapters - the first video provider ships when it can actually be tested. The per-generation cap is the OWNER's transport fuse against a broken provider (default 25 MB - far beyond any sane image or audio file); it is not a storage quota. Storage is owner discretion, never enforced.</div>
+  <div class="row"><label>Audio base URL</label><input id="audiogen_base" type="text" placeholder="https://api.example.com/v1"></div>
+  <div class="row"><label>Media API key</label><input id="media_key" type="password" placeholder="paste to set or replace"><span id="mediaKeyStatus" class="hint"></span></div>
+  <div class="row"><label>Largest file (MB)</label><input id="mediagen_max_mb" type="number" min="1" max="512" style="max-width:7em"><span id="mediaCapStatus" class="hint"></span></div>
+  <div class="hint">Pictures and speech appear in the chat as attachments. The limit is per file and applies to everyone on this server.</div>
+  <div class="saveRow"><button class="btn" onclick="saveSettings(this)">Save</button><span class="status" role="status"></span></div>
 </div>
 <div class="card" data-sec="admin">
   <h2>Scheduled Tasks</h2>
@@ -22740,8 +22767,8 @@ body{padding-left:276px}
   <div class="row"><label for="f22ImpFile">Backup file</label><input id="f22ImpFile" type="file"></div>
   <div class="row"><label for="f22ImpPw">Its password</label><input id="f22ImpPw" type="password" autocomplete="off"></div>
   <div class="row"><label for="f22ImpConf">To stage it, type STAGE</label><input id="f22ImpConf" type="text" placeholder="STAGE" autocomplete="off"></div>
-  <button class="btn" id="f22VerBtn">Verify</button>
-  <button class="btn" id="f22ImpBtn">Stage on server</button>
+  <div class="saveRow"><button class="btn alt" id="f22VerBtn">Verify</button>
+  <button class="btn alt" id="f22ImpBtn">Stage on server</button></div>
   <p class="status" id="f22Msg"></p>
   </div>
   <script>
@@ -22822,14 +22849,14 @@ body{padding-left:276px}
   </div>
   <div class="card" id="f27Card" style="display:none" data-sec="owner">
   <h2>Invites</h2>
-  <p class="hint">Send someone a code; their signup arrives at the front desk pre-tagged with what you offered.
-  Family invites ride YOUR model key for chat traffic; residents bring their own. Single-use, expiring, revocable.</p>
-  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:end">
-    <div><label>Kind</label><br><select id="f27Kind"><option value="resident">resident (their key)</option><option value="family">family (rides my key)</option></select></div>
-    <div><label>Role</label><br><select id="f27Role"><option value="user">user</option><option value="admin">admin</option></select></div>
-    <div><label>Days</label><br><input id="f27Days" type="number" value="7" min="1" max="365" style="width:64px"></div>
-    <div><label>Note</label><br><input id="f27Note" maxlength="120" placeholder="who is this for?"></div>
-    <button id="f27Create">Create invite</button>
+  <p class="hint">Send someone a code to sign up with. You still approve the account. A family member chats with your API key;
+  a resident brings their own. Each code works once, and you can take it back.</p>
+  <div class="fields">
+    <div><label>Kind</label><select id="f27Kind"><option value="resident">Resident (own key)</option><option value="family">Family (my key)</option></select></div>
+    <div><label>Role</label><select id="f27Role"><option value="user">User</option><option value="admin">Admin</option></select></div>
+    <div><label>Days</label><input id="f27Days" type="number" value="7" min="1" max="365" style="width:84px"></div>
+    <div><label>Note</label><input id="f27Note" maxlength="120" placeholder="who is this for?"></div>
+    <button class="btn" id="f27Create">Create invite</button>
   </div>
   <div class="status" id="f27Status" style="margin-top:8px"></div>
   <div id="f27List" style="margin-top:10px"></div>
@@ -22850,23 +22877,22 @@ body{padding-left:276px}
   <div id="updWrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Updates</h2>
-  <p class="hint">Signed, pull-based, owner-only. Disabled until you flip it on. The daemon verifies
-  everything against a key pinned in its own source; installs happen only when you press Install.
-  Full story: <a href="help/updates" target="_blank">help/updates</a>.</p>
-  <label><input id="updEnabled" type="checkbox"> enable updater</label><br>
-  <label><input id="updLan" type="checkbox"> LAN/dev mode: allow http + private manifest URLs (testing only)</label><br>
-  <div style="margin-top:6px"><input id="updUrl" size="46" placeholder="https://example/manifest.json" autocomplete="off">
+  <p class="hint">NOIR checks the signature of every update and installs only when you press Install.
+  <a href="help/updates" target="_blank">How updates work</a></p>
+  <label class="check"><input id="updEnabled" type="checkbox"> Allow updates</label>
+  <label class="check"><input id="updLan" type="checkbox"> Allow http and private addresses (only for testing)</label>
+  <div class="row"><input id="updUrl" style="flex:1;width:100%" aria-label="Address of the update list" placeholder="https://example/manifest.json" autocomplete="off">
   <button id="updSave">Save</button></div>
-  <div style="margin-top:8px">
+  <div class="row">
     <button id="updCheck">Check</button>
-    <button id="updDl">Download + verify</button>
-    <button id="updInst">Install staged</button>
-    <button id="updDiscard">Discard staged</button>
+    <button id="updDl">Download</button>
+    <button id="updInst">Install</button>
+    <button id="updDiscard">Discard</button>
     <a href="/update/console" target="_blank" id="updConsoleLink" style="display:none;margin-left:6px">install console</a>
   </div>
   <div class="status" id="updStatus" style="margin-top:8px"></div>
   <div class="hint" id="updState" style="margin-top:6px"></div>
-  <pre id="updNotes" style="white-space:pre-wrap;margin-top:6px"></pre>
+  <pre id="updNotes" class="status" style="white-space:pre-wrap;margin-top:6px"></pre>
   </div>
   </div>
   <script>
@@ -22879,7 +22905,7 @@ body{padding-left:276px}
         $('updEnabled').checked=!!d.enabled;
         $('updLan').checked=!!d.lan;
         $('updUrl').value=d.url||'';
-        var s='current '+d.current+' (sha '+d.build_sha+') - key: '+d.key_source+' - floor '+d.state.floor+' - nonce '+d.state.nonce;
+        var s='current '+d.current+' (sha '+d.build_sha+') - key: '+d.key_source;
         if(d.staged){s+=' - STAGED: '+d.staged.kind+' '+d.staged.version+' ('+d.staged.total_bytes+' B)';$('updNotes').textContent=d.staged.notes||'';$('updConsoleLink').style.display='';}
         else{$('updNotes').textContent='';}
         if(d.pending){s+=' - post-update welcome pending';}
@@ -22915,13 +22941,10 @@ body{padding-left:276px}
 <div id="apWrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Credential Approvals</h2>
-  <p class="hint">ssh_run and run_with_secret wait here until YOU approve them. So do commands,
-  file changes, new tasks and skills in a chat that has read something from outside, such as a web
-  page, a mail or an attachment; those also ask in the chat itself. Start NOIR with
-  <code>NOIR_SHELL_APPROVAL=always</code> to be asked every time, or <code>off</code> to never be asked.
-  One approval, one execution, five-minute expiry. Deny is final. The gate decides
-  who releases the tool; it does not sandbox what a released command does (see
-  help/vault, honest limits).</p>
+  <p class="hint">Commands that use a saved password (ssh_run, run_with_secret) wait here for your OK. So do commands,
+  file changes, new tasks and skills in a chat that has read something from outside, such as a web page, a mail or an
+  attachment; those also ask in the chat. One OK is for one run and ends after five minutes. It does not limit what the
+  command can do once it runs. To be asked every time, start NOIR with <code>NOIR_SHELL_APPROVAL=always</code>; with <code>off</code> it never asks.</p>
   <label style="display:flex;gap:8px;align-items:flex-start;margin:10px 0"><input type="checkbox" id="apAll" disabled>
     <span><b>Run commands without asking</b><br><span class="hint">For all of your chats. ssh_run and run_with_secret
     use saved credentials and still ask. Off by default.</span></span></label>
@@ -22992,10 +23015,10 @@ body{padding-left:276px}
 
 <div class="card" data-sec="owner">
   <h2>Pending Access</h2>
-  <div class="hint" style="margin-bottom:10px">The front desk. Every new account waits here until <b>you</b> decide - nobody gets in on their own. <b>Approve</b> picks the role (user or admin), provisions their agent, and opens their door. <b>Reject</b> turns them away. This card is the owner's alone; other accounts never see it.</div>
+  <div class="hint" style="margin-bottom:10px">New accounts wait here until you approve them. Nobody gets in on their own.</div>
   <div id="approvalList"><div class="status">Loading…</div></div>
   <div id="userRoleBox" style="display:none">
-    <div class="hint" style="margin:14px 0 6px">Active users. Changing a role logs that user out of ALL devices (no stale session survives a role change).</div>
+    <div class="hint" style="margin:14px 0 6px">Accounts. A new role signs the person out on all devices.</div>
     <div id="userRoleList"></div>
     <div class="status" id="userRoleStatus"></div>
   </div>
@@ -23004,12 +23027,13 @@ body{padding-left:276px}
 <div class="card" data-sec="personal">
   <h2>Session</h2>
   <div class="row"><label>Signed in as</label><span id="whoami" class="mono" style="color:var(--text);text-align:right">…</span></div>
-  <div class="row" id="v1Row"><label>v1 door token</label>
-    <input id="v1_token" type="password" autocomplete="off" oninput="v1KeyTouched = true" placeholder="write-only — bearer token for phone apps">
+  <div class="row" id="v1Row"><label>Token for other apps</label>
+    <input id="v1_token" type="password" autocomplete="off" oninput="v1KeyTouched = true" placeholder="paste to set or replace">
   </div>
-  <div class="hint" id="v1Hint"><b>Your Noir's own door key — not a provider key.</b> It is the password YOUR Noir asks of apps that use <i>it</i> as their model provider (phone apps pointed at your /v1 door). Locks the OpenAI-compatible /v1 door: phone apps must send <i>Authorization: Bearer &#60;this&#62;</i>. Only the owner's token governs; saving empty shuts the token door (the owner's own session still passes). Full walkthrough: <a href="help/v1" style="color:var(--accent)">Help &rarr; The v1 Door</a>. <span id="v1TokenStatus"></span></div>
-  <button class="btn" style="margin-top:10px;margin-right:8px" onclick="doLogout()">Log out</button>
-  <button class="btn" style="margin-top:10px;background:var(--accent2)" onclick="doLogoutAll()">Log out all devices</button>
+  <div class="hint" id="v1Hint">Other apps can use NOIR as their model provider. This is the password they send (<i>Authorization: Bearer &#60;token&#62;</i>), not the key of a provider. At least 32 characters; save it empty to lock other apps out. <a href="help/v1" style="color:var(--accent)">How to set it up</a>. <span id="v1TokenStatus"></span></div>
+  <div class="saveRow" id="v1Save"><button class="btn" onclick="saveSettings(this)">Save token</button><span class="status" role="status"></span></div>
+  <div class="row" style="margin-top:18px"><button class="btn alt" onclick="doLogout()">Log out</button>
+  <button class="btn risk" onclick="doLogoutAll()">Log out all devices</button></div>
   <div class="status" id="sessStatus"></div>
 </div>
 
@@ -23021,22 +23045,22 @@ body{padding-left:276px}
   <div class="row"><textarea id="memContent" rows="6" placeholder="Paste a memory file here - your own notes, or one imported from another agent."></textarea></div>
   <div class="row" style="margin-top:8px">
     <button class="btn" onclick="saveMemoryFile()">Save file</button>
-    <button class="btn" style="background:var(--accent2)" onclick="document.getElementById('memFilePick').click()">Upload .md / .txt</button>
+    <button class="btn alt" onclick="document.getElementById('memFilePick').click()">Upload .md / .txt</button>
     <input type="file" id="memFilePick" accept=".md,.txt" style="display:none" onchange="pickMemoryFile(this)">
   </div>
   </div>
-  <div class="hint" id="memStatus">Saving replaces the file if it exists. Files over 32KB are flagged: they ship in the agent's system prompt on every request and eat the context budget. 256KB per-file ceiling.</div>
+  <div class="hint" id="memStatus">A file with the same name is replaced. Your agent reads all of these with every request, so keep them short (256 KB at most each).</div>
 </div>
 <div class="card" data-sec="personal">
   <h2>Your Skills</h2>
-  <div class="hint">Saved instruction files available to the model. Tick the skills you want active - selected skills ship in the agent's system prompt on every request, so keep them short and sharp.</div>
+  <div class="hint">Instructions for certain kinds of work. Your agent reads the ticked ones with every request, so keep them short.</div>
   <div id="skillsList"><div class="status">Loading\u2026</div></div>
   <div id="skillsEdit">
   <div class="row" style="margin-top:12px"><label>New or imported skill</label><input id="skillName" class="mono" value="style.md"></div>
   <div class="row"><textarea id="skillContent" rows="6" placeholder="Write an instruction file - tone rules, house conventions, how you want the agent to work. Markdown, one topic per file." style="width:100%"></textarea></div>
   <div class="row" style="margin-top:8px">
     <button class="btn" onclick="saveSkillFile()">Save skill</button>
-    <button class="btn" style="background:var(--accent2)" onclick="document.getElementById('skillFilePick').click()">Upload .md / .txt</button>
+    <button class="btn alt" onclick="document.getElementById('skillFilePick').click()">Upload .md / .txt</button>
     <input type="file" id="skillFilePick" accept=".md,.txt" style="display:none" onchange="pickSkillFile(this)">
   </div>
   </div>
@@ -23048,32 +23072,28 @@ body{padding-left:276px}
   <div id="vaultList"><div class="status">Loading…</div></div>
   <div class="row" style="margin-top:12px"><label>New entry</label><input id="vaultName" class="mono" placeholder="e.g. opnsense-api"></div>
   <div class="row"><label>Type</label><select id="vaultType"><option value="secret">secret</option><option value="api_key">api key</option><option value="ssh_key">ssh key</option><option value="password">password</option><option value="note">note</option></select></div>
-  <div class="row"><textarea id="vaultValue" rows="4" placeholder="Paste the credential. It is sealed with the house key and can never be read back."></textarea></div>
-  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveVaultEntry()">Seal it</button></div>
-  <div class="hint" id="vaultStatus">Entered, encrypted, never returned: no API, export, or agent can read these back. Stored AES-256-GCM; the master key lives outside this database - ideally on a second machine, staged to this one only at boot. Rotation = seal a new value under the same name. 64KB per entry.</div>
+  <div class="row"><textarea id="vaultValue" rows="4" placeholder="Paste the password or key"></textarea></div>
+  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveVaultEntry()">Save</button></div>
+  <div class="hint" id="vaultStatus">Saved passwords are encrypted and never shown again: not here, not in an export and not to your agent. To change one, save it again under the same name. The key that opens them is kept outside this database, best on a second machine.</div>
 </div>
 <div class="card" data-sec="personal">
   <h2>Instance Logs</h2>
-  <div class="hint">Opt-in, metadata-only, self-only. Nothing is recorded until you flip this switch;
-  switching it off deletes every event. At any level this records timing and outcomes — never your
-  conversation words. Honest limit: the OS journal still receives crash tracebacks (root's channel,
-  never this app's).</div>
+  <div class="hint">Off by default, and only about your own account. Logs hold times and results, never what you or your agent wrote. Switching them off deletes them. The operating system still records crashes of NOIR.</div>
   <div class="row"><label>Recording</label>
     <select id="logs_level" onchange="logsLevelHint()">
-      <option value="off">off — nothing recorded (default)</option>
-      <option value="basic">basic — auth, chat outcomes, settings changes</option>
-      <option value="verbose">verbose — adds per-tool-call timings</option>
-    </select>
-    <label style="margin-left:12px">Keep for</label>
+      <option value="off">Off</option>
+      <option value="basic">Basic: sign-ins, chat results, changed settings</option>
+      <option value="verbose">Detailed: also how long each tool took</option>
+    </select></div>
+  <div class="row"><label>Keep for</label>
     <select id="logs_retention"><option>1h</option><option>6h</option><option>12h</option><option>24h</option><option>48h</option></select>
-    <button class="btn" onclick="saveLogs()">Apply</button>
   </div>
-  <div class="status" id="logsStatus"></div>
+  <div class="saveRow"><button class="btn" onclick="saveLogs()">Save</button><span class="status" id="logsStatus" role="status"></span></div>
   <div class="row" style="margin-top:8px"><label>Stored now</label><span id="logsStats" class="mono">–</span></div>
-  <div class="row"><button class="btn" onclick="logsReload()">Refresh</button>
-    <button class="btn" onclick="downloadLogs()">Download events (.ndjson)</button>
-    <button class="btn" onclick="purgeLogs()">Purge now</button></div>
-  <details><summary class="mono" style="cursor:pointer;font-size:12px">What gets recorded (closed catalog)</summary>
+  <div class="row"><button class="btn alt" onclick="logsReload()">Refresh</button>
+    <button class="btn alt" onclick="downloadLogs()">Download</button>
+    <button class="btn risk" onclick="purgeLogs()">Delete logs</button></div>
+  <details><summary class="mono" style="cursor:pointer;font-size:12px">What is recorded</summary>
     <div id="logsCatalog" class="mono" style="font-size:11px;white-space:pre-wrap;max-height:260px;overflow:auto;margin-top:6px"></div>
   </details>
   <pre id="logsTail" class="mono" style="font-size:11px;white-space:pre-wrap;max-height:300px;overflow:auto;border:1px solid var(--border);border-radius:8px;padding:8px;margin-top:8px"></pre>
@@ -23086,64 +23106,58 @@ body{padding-left:276px}
   <div class="hint">Your own chats, attachments, memory, system prompt and settings as a .cairn file.</div>
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
     <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
-    <button class="btn" onclick="importArchive()">Import</button>
+    <button class="btn alt" onclick="importArchive()">Import</button>
     <span class="hint">Works with: <b>NOIR / Agora</b> (.cairn, .agora) &middot; <b>ChatGPT</b> (.zip) &middot; <b>Claude</b> (.zip) &middot; <b>Kai</b> (kai-settings.json, from Kai's settings: Export)</span>
-    <label class="check"><input type="checkbox" id="importRestore"> Also restore settings (safe keys only; every changed key is logged)</label>
-    <label class="check"><input type="checkbox" id="importIdentity"> FULL TRUST: also OVERWRITE my memory files and system prompt from this archive (principal only)</label>
-    <label class="check"><input type="checkbox" id="importSecrets"> Import API keys & device secrets from this archive (vault-sealed CV1; never overwrites existing keys; principal only)</label>
+    <label class="check"><input type="checkbox" id="importRestore"> Also restore settings</label>
+    <label class="check"><input type="checkbox" id="importIdentity"> Also replace my memory files and system prompt with those in the file. Only for a file that you trust.</label>
+    <label class="check"><input type="checkbox" id="importSecrets"> Also import API keys and passwords into the vault. Keys that you already have stay.</label>
   </div>
-  <div class="hint" id="impStatus">Exports are compatible with NOIR, Agora and NOIR Android. Import accepts NOIR and Agora archives (including current v6), complete Agora SQLite snapshots, ChatGPT exports, Claude exports, and Kai exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 3&nbsp;GB (Backup &amp; Restore has no limit); files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
+  <div class="hint" id="impStatus">An export never contains API keys. An export can be up to 3 GB and an import up to 4 GB; Backup &amp; Restore has no limit.</div>
 </div>
 
 <div class="card" data-sec="personal">
   <h2>Connectors</h2>
-  <div class="hint">Read-only by design: connectors fetch and report, never send or delete. Secrets go <b>straight into the vault</b> - password fields are write-only and never echoed. Tick <i>clear</i> and save to remove a seal. Connector <i>tools</i> run only for admin/owner-tier accounts; this page configures them.</div>
+  <div class="hint">Your agent can read from these services, but not send or delete anything there. Passwords go into the vault and are never shown again. The tools work for the owner and admins.</div>
   <div class="hint" id="connStatus"></div>
-  <div class="conn">
-    <b>Nextcloud</b> <span class="conn-pill off" id="connNCpill">checking…</span>
+  <details class="conn"><summary><b>Nextcloud</b> <span class="conn-pill off" id="connNCpill">checking…</span></summary>
     <div class="row"><label>Server URL (https)</label><input id="connNCurl" placeholder="https://cloud.example.com"></div>
     <div class="row"><label>Username</label><input id="connNCuser"></div>
-    <div class="row"><label>App password (write-only)</label><input type="password" id="connNCpw" autocomplete="new-password" oninput="_connT.ncpw=1"><label class="chk"><input type="checkbox" id="connNCpwClr"> clear</label></div>
+    <div class="row"><label>App password</label><input type="password" id="connNCpw" autocomplete="new-password" oninput="_connT.ncpw=1"><label class="chk"><input type="checkbox" id="connNCpwClr"> Remove</label></div>
     <div class="hint" id="connNCtxt"></div>
     <button class="btn" onclick="connSave('nc')">Save Nextcloud</button>
-  </div>
-  <div class="conn">
-    <b>Google</b> <span class="conn-pill off" id="connGpill">checking…</span>
+  </details>
+  <details class="conn"><summary><b>Google</b> <span class="conn-pill off" id="connGpill">checking…</span></summary>
     <div class="hint">Redirect URI to allow in your Google console: <code id="connGred"></code></div>
     <div class="row"><label>Client ID</label><input id="connGcid"></div>
-    <div class="row"><label>Client secret (write-only)</label><input type="password" id="connGsec" autocomplete="new-password" oninput="_connT.gsec=1"><label class="chk"><input type="checkbox" id="connGsecClr"> clear</label></div>
+    <div class="row"><label>Client secret</label><input type="password" id="connGsec" autocomplete="new-password" oninput="_connT.gsec=1"><label class="chk"><input type="checkbox" id="connGsecClr"> Remove</label></div>
     <div class="hint" id="connGtxt"></div>
     <button class="btn" onclick="connSave('g')">Save Google</button>
-    <a class="btn" href="oauth/google/start">Connect Google</a>
-  </div>
-  <div class="conn">
-    <b>Microsoft 365</b> <span class="conn-pill off" id="connMpill">checking…</span>
+    <a class="btn alt" href="oauth/google/start">Connect Google</a>
+  </details>
+  <details class="conn"><summary><b>Microsoft 365</b> <span class="conn-pill off" id="connMpill">checking…</span></summary>
     <div class="row"><label>Entra application (client) ID</label><input id="connMcid"></div>
     <div class="hint" id="connMflow"></div>
     <button class="btn" onclick="connSave('m')">Save Microsoft</button>
-    <button class="btn" onclick="connMsStart()">Start device flow</button>
-  </div>
-  <div class="conn">
-    <b>GitHub</b> <span class="conn-pill off" id="connGHpill">checking…</span>
-    <div class="row"><label>Personal access token (write-only)</label><input type="password" id="connGHtok" autocomplete="new-password" oninput="_connT.ghtok=1"><label class="chk"><input type="checkbox" id="connGHclr"> clear</label></div>
+    <button class="btn alt" onclick="connMsStart()">Connect Microsoft</button>
+  </details>
+  <details class="conn"><summary><b>GitHub</b> <span class="conn-pill off" id="connGHpill">checking…</span></summary>
+    <div class="row"><label>Personal access token</label><input type="password" id="connGHtok" autocomplete="new-password" oninput="_connT.ghtok=1"><label class="chk"><input type="checkbox" id="connGHclr"> Remove</label></div>
     <div class="hint" id="connGHtxt"></div>
     <button class="btn" onclick="connSave('gh')">Save GitHub</button>
-  </div>
-  <div class="conn">
-    <b>Home Assistant</b> <span class="conn-pill off" id="connHApill">checking…</span>
+  </details>
+  <details class="conn"><summary><b>Home Assistant</b> <span class="conn-pill off" id="connHApill">checking…</span></summary>
     <div class="row"><label>Base URL</label><input id="connHAurl" placeholder="https://ha.example.com (http only for LAN IPs)"></div>
-    <div class="row"><label>Long-lived token (write-only)</label><input type="password" id="connHAtok" autocomplete="new-password" oninput="_connT.hatok=1"><label class="chk"><input type="checkbox" id="connHAclr"> clear</label></div>
+    <div class="row"><label>Long-lived token</label><input type="password" id="connHAtok" autocomplete="new-password" oninput="_connT.hatok=1"><label class="chk"><input type="checkbox" id="connHAclr"> Remove</label></div>
     <div class="hint" id="connHAtxt"></div>
     <button class="btn" onclick="connSave('ha')">Save Home Assistant</button>
-  </div>
-  <div class="conn">
-    <b>OPNsense</b> <span class="conn-pill off" id="connOpill">checking…</span>
+  </details>
+  <details class="conn"><summary><b>OPNsense</b> <span class="conn-pill off" id="connOpill">checking…</span></summary>
     <div class="row"><label>Base URL</label><input id="connOurl" placeholder="https://firewall.example.com (http only for LAN IPs)"></div>
     <div class="row"><label>API key</label><input id="connOkey"></div>
-    <div class="row"><label>API secret (write-only)</label><input type="password" id="connOtok" autocomplete="new-password" oninput="_connT.otok=1"><label class="chk"><input type="checkbox" id="connOclr"> clear</label></div>
+    <div class="row"><label>API secret</label><input type="password" id="connOtok" autocomplete="new-password" oninput="_connT.otok=1"><label class="chk"><input type="checkbox" id="connOclr"> Remove</label></div>
     <div class="hint" id="connOtxt"></div>
     <button class="btn" onclick="connSave('o')">Save OPNsense</button>
-  </div>
+  </details>
 </div>
 </div>
 
@@ -23161,9 +23175,21 @@ function applyTheme(t) {
   }
 }
 
+/* Only the media fields that the chosen settings use. */
+function mediaRows() {
+  const v = (id) => document.getElementById(id).value, show = (id, on) => { document.getElementById(id).closest('.row').hidden = !on; };
+  const pic = v('imagegen_mode'), cf = v('imagegen_kind') === 'cloudflare', say = v('audiogen_mode');
+  show('imagegen_kind', pic === 'custom'); show('imagegen_model', pic !== 'off'); show('imagegen_size', pic !== 'off');
+  show('imagegen_base', pic === 'custom' && !cf); show('imagegen_cf_account', pic === 'custom' && cf);
+  show('audiogen_model', say !== 'off'); show('audiogen_voice', say !== 'off'); show('audiogen_base', say === 'custom');
+  show('media_key', pic === 'custom' || say === 'custom'); show('mediagen_max_mb', pic !== 'off' || say !== 'off');
+}
+['imagegen_mode', 'imagegen_kind', 'audiogen_mode'].forEach((id) => document.getElementById(id).addEventListener('change', mediaRows));
+
 function onThemeChange() {
-  applyTheme(document.getElementById('theme').value);
-  saveSettings();
+  const theme = document.getElementById('theme').value;
+  applyTheme(theme);
+  fetch('api/settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({ theme: theme }) });
 }
 
 async function loadSettings() {
@@ -23209,7 +23235,8 @@ async function loadSettings() {
     document.getElementById('mediaKeyStatus').textContent = mg.media_key_set ? 'Media key: set (write-only)' : 'Media key: none';
     document.getElementById('mediagen_max_mb').value = mg.media_max_mb || '25';
     document.getElementById('mediagen_max_mb').disabled = !mg.media_max_owner;
-    document.getElementById('mediaCapStatus').textContent = mg.media_max_owner ? 'owner knob - applies to every account' : 'set by the owner; applies to every account';
+    mediaRows();
+    document.getElementById('mediaCapStatus').textContent = mg.media_max_owner ? '' : 'set by the owner';
     applyTheme(th.value);
     document.getElementById('search_provider').value = s.search_provider || 'duckduckgo_lite';
     document.getElementById('search_n').value = s.search_n || 10;
@@ -23236,7 +23263,7 @@ function _connPill(id, state, text) {
 }
 function _connTxt(id, sealed) {
   var el = s$(id); if (!el) return;
-  el.textContent = sealed ? 'credential: sealed in your vault (write-only)' : 'credential: none yet';
+  el.textContent = sealed ? 'Password saved. Leave the field empty to keep it.' : '';
 }
 // B-21: model shortcuts (Settings side). The chat model bar reads the same
 // saved_models list; add/remove replaces the whole list server-side (POST is
@@ -23301,7 +23328,7 @@ async function smLoad() {
       d.models.forEach(function (id) { const o = document.createElement('option'); o.value = id; dl.appendChild(o); });
       setStatus('smStatus', 'ok', d.models.length + ' ids loaded from your account provider' + (d.total ? ' (catalog holds ' + d.total + ')' : '') + ' - type in the model id box to search them all');
     } else {
-      setStatus('smStatus', 'err', 'Could not list models (' + (d.error || ('HTTP ' + r.status)) + ') - type or paste the id');
+      setStatus('smStatus', 'err', 'Could not list models (' + String(d.error || 'HTTP ' + r.status).replace('upstream ', '') + '). You can also type the id.');
     }
   } catch (e) { setStatus('smStatus', 'err', 'Could not list models (network) - type or paste the id'); }
 }
@@ -23342,7 +23369,7 @@ function renderConnectors(s) {
             g.refresh_sealed ? 'connected' : ((g.client_id_set && g.client_secret_sealed) ? 'ready - press Connect Google' : 'needs client id + secret'));
   _connTxt('connGtxt', g.client_secret_sealed);
   var mst = m.refresh_sealed ? 'on' : (m.client_id_set ? 'mid' : 'off');
-  var mtxt = m.refresh_sealed ? 'connected' : (m.client_id_set ? 'ready - start device flow' : 'needs client id');
+  var mtxt = m.refresh_sealed ? 'connected' : (m.client_id_set ? 'ready - press Connect Microsoft' : 'needs client id');
   if (m.flow && m.flow.status === 'pending') { mst = 'mid'; mtxt = 'waiting for you to enter the code'; }
   if (m.flow && m.flow.status === 'approved') { mst = 'on'; }
   _connPill('connMpill', mst, mtxt);
@@ -23350,7 +23377,7 @@ function renderConnectors(s) {
   if (mf && m.flow && m.flow.status === 'pending' && m.flow.user_code) {
     mf.textContent = 'Enter code ' + m.flow.user_code + ' at ' + (m.flow.uri || 'https://microsoft.com/devicelogin') + ' (expires in ~15 min).';
   }
-  _connPill('connGHpill', gh.token_sealed ? 'on' : 'off', gh.token_sealed ? 'token sealed' : 'needs token');
+  _connPill('connGHpill', gh.token_sealed ? 'on' : 'off', gh.token_sealed ? 'ready' : 'needs token');
   _connTxt('connGHtxt', gh.token_sealed);
   _connPill('connHApill', (ha.url_set && ha.token_sealed) ? 'on' : ((ha.url_set || ha.token_sealed) ? 'mid' : 'off'),
             (ha.url_set && ha.token_sealed) ? 'ready' : 'needs URL + token');
@@ -23432,23 +23459,6 @@ function setStatus(id, cls, msg) {
   el.appendChild(sp);
 }
 
-// S4f2: per-value reset = clear the row = param omitted = provider default.
-async function resetParam(key) {
-  document.getElementById(key).value = '';
-  try {
-    const r = await fetch('api/settings', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ [key]: '' })
-    });
-    const d = r.ok ? {} : (await r.json().catch(() => ({})));
-    setStatus('advStatus', r.ok ? 'ok' : 'warn',
-      r.ok ? ('\u2713 ' + key + ' reset — provider default applies') : ('\u2717 ' + (d.error || ('reset failed (HTTP ' + r.status + ')'))));
-  } catch (e) {
-    setStatus('advStatus', 'warn', '\u2717 reset failed (network)');
-  }
-}
-
 // S4f2: custom-instructions size counter — the persona block ships with
 // every message too, so it gets the same honesty (K80 10:34/11:09).
 // U9 (patch17): named persona prompt library (server: /api/prompts).
@@ -23476,8 +23486,8 @@ function plRender() {
     var it = plData.items[i];
     /* AUDIT/F4: it.id is escaped like it.name - imported prompt ids are foreign text. */
     h += '<div style="' + RS + '"><label><input type="radio" name="plRad" data-pid="' + plEsc(it.id) + '"' + (plData.active === it.id ? ' checked' : '') + ' onchange="plAct(this.dataset.pid)"> <b>' + plEsc(it.name) + '</b> <span style="opacity:.55">(' + plEsc(it.chars) + ' chars)</span></label>'
-      + '<span style="margin-left:auto;display:inline-flex;gap:6px"><button class="btn" data-pid="' + plEsc(it.id) + '" onclick="plEd(this)">edit</button>'
-      + '<button class="btn" data-pid="' + plEsc(it.id) + '" onclick="plDelBtn(this)">delete</button></span></div>';
+      + '<span style="margin-left:auto;display:inline-flex;gap:6px"><button class="btn alt" data-pid="' + plEsc(it.id) + '" onclick="plEd(this)">Edit</button>'
+      + '<button class="btn risk" data-pid="' + plEsc(it.id) + '" onclick="plDelBtn(this)">Delete</button></span></div>';
   }
   el.innerHTML = h;
 }
@@ -23573,7 +23583,7 @@ function embedStatus() {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({ action: 'status' })
   }).then(function (r) { return r.json(); }).then(function (j) {
-    if (!j.enabled) { st.textContent = 'semantic recall off - set an embedding model id to turn it on'; return; }
+    if (!j.enabled) { st.textContent = 'Search by meaning is off.'; return; }
     st.textContent = 'vectors: ' + j.cached + ' / ' + j.total + ' messages embedded (model ' + j.model + ')';
   }).catch(function () { st.textContent = 'vector cache status unavailable'; });
 }
@@ -23592,61 +23602,39 @@ function embedCacheBtn(recache) {
     setTimeout(embedStatus, 400);
   }).catch(function () { st.textContent = 'embedding request failed (network)'; st.style.color = 'var(--warn)'; });
 }
-async function saveSettings() {
-  const btn = document.getElementById('saveBtn');
+/* Sends the fields of one card, so that a draft on another page is never saved with it. */
+const CARD_FIELDS = ['model', 'model_provider', 'model_custom', 'context_budget', 'temperature', 'max_tokens', 'top_p', 'model_params',
+  'embed_model', 'conv_search', 'conv_sim_min', 'title_prompt', 'imagegen_mode', 'imagegen_kind', 'imagegen_model', 'imagegen_size',
+  'imagegen_base', 'imagegen_cf_account', 'audiogen_mode', 'audiogen_model', 'audiogen_voice', 'audiogen_base', 'media_key', 'mediagen_max_mb'];
+async function saveSettings(btn) {
+  const card = btn.closest('.card'), say = card.querySelector('.saveRow .status'), body = {};
+  const el = (id) => { const e = document.getElementById(id); return e && card.contains(e) ? e : null; };
+  CARD_FIELDS.forEach((id) => { const e = el(id); if (e && !e.disabled) body[id] = e.value; });
+  if (el('model_key') && modelKeyTouched) body.model_key = el('model_key').value;
+  if (el('v1_token') && v1KeyTouched) body.v1_token = el('v1_token').value;
+  if (el('title_gen')) body.title_gen = el('title_gen').checked ? 'on' : 'off';
+  if (el('mcpServers')) body.mcp_servers = el('mcpServers').value;
+  const tell = (cls, text) => { say.innerHTML = ''; const x = document.createElement('span'); x.className = cls; x.textContent = text; say.appendChild(x); };
   btn.disabled = true;
   try {
-    const r = await fetch('api/settings', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        model: document.getElementById('model').value,
-        model_provider: document.getElementById('model_provider').value,
-        model_key: modelKeyTouched ? document.getElementById('model_key').value : undefined,
-        v1_token: v1KeyTouched ? document.getElementById('v1_token').value : undefined,
-        model_custom: document.getElementById('model_custom').value,
-        context_budget: document.getElementById('context_budget').value,
-        temperature: document.getElementById('temperature').value,
-        max_tokens: document.getElementById('max_tokens').value,
-        top_p: document.getElementById('top_p').value,
-        model_params: document.getElementById('model_params').value,
-        custom_instructions: document.getElementById('custom_instructions').value,
-        embed_model: document.getElementById('embed_model').value,
-        conv_search: document.getElementById('conv_search').value,
-        conv_sim_min: document.getElementById('conv_sim_min').value,
-        mcp_servers: (document.getElementById('mcpServers') || {}).value,
-        theme: document.getElementById('theme').value,
-        title_gen: document.getElementById('title_gen').checked ? 'on' : 'off',
-        title_prompt: document.getElementById('title_prompt').value,
-        imagegen_mode: document.getElementById('imagegen_mode').value,
-        imagegen_kind: document.getElementById('imagegen_kind').value,
-        imagegen_model: document.getElementById('imagegen_model').value,
-        imagegen_size: document.getElementById('imagegen_size').value,
-        imagegen_base: document.getElementById('imagegen_base').value,
-        imagegen_cf_account: document.getElementById('imagegen_cf_account').value,
-        audiogen_mode: document.getElementById('audiogen_mode').value,
-        audiogen_model: document.getElementById('audiogen_model').value,
-        audiogen_voice: document.getElementById('audiogen_voice').value,
-        audiogen_base: document.getElementById('audiogen_base').value,
-        media_key: document.getElementById('media_key').value,
-        mediagen_max_mb: document.getElementById('mediagen_max_mb').disabled ? undefined : document.getElementById('mediagen_max_mb').value
-      })
-    });
+    const r = await fetch('api/settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
     if (r.ok) {
-      document.getElementById('media_key').value = '';
-      applyTheme(document.getElementById('theme').value);
-      if (modelKeyTouched) {
-        document.getElementById('model_key').value = '';
+      if (el('media_key')) el('media_key').value = '';
+      if ('model_key' in body) {
+        el('model_key').value = '';
         modelKeyTouched = false;
-        document.getElementById('modelKeyStatus').textContent = 'API key: set (write-only)';
+        document.getElementById('modelKeyStatus').textContent = 'API key: ' + (body.model_key ? 'saved' : 'none');
       }
-      const t = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
-      setStatus('saveStatus', 'ok', '✓ Saved at ' + t);
+      if ('v1_token' in body) { el('v1_token').value = ''; v1KeyTouched = false; }
+      tell('ok', '\u2713 Saved at ' + new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}));
     } else {
-      setStatus('saveStatus', 'warn', '✗ Save failed (HTTP ' + r.status + ')');
+      const d = await r.json().catch(() => ({}));
+      tell('warn', 'Not saved: ' + (d.error || 'HTTP ' + r.status));
+      card.classList.add('unsaved');
     }
   } catch (e) {
-    setStatus('saveStatus', 'warn', '✗ Save failed (network)');
+    tell('warn', 'Not saved: NOIR cannot be reached.');
+    card.classList.add('unsaved');
   }
   btn.disabled = false;
 }
@@ -23670,19 +23658,19 @@ async function loadTlsCard() {
   const modes = [['proxy', 'Proxy - TLS handled by Caddy/nginx (default)'], ['local', 'Local CA - daemon serves HTTPS itself'], ['external', 'Existing certificate - paths you provide']];
   el.innerHTML =
     '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
-    '<div class="row"><button class="btn" onclick="tlsSaveMode()">Apply mode</button> <span id="tlsModeMsg" style="font-size:12px"></span></div>' +
+    '<div class="row"><button class="btn" onclick="tlsSaveMode()">Save</button> <span id="tlsModeMsg" style="font-size:12px"></span></div>' +
     '<div class="hint" style="margin:8px 0">Right now this socket is ' + (s.tls_served ? '<b>HTTPS</b>' : 'plain HTTP (fine behind a TLS proxy)') + (s.env_lock ? ' &middot; <b>NOIR_TLS_MODE env lock is active (' + esc(s.env_lock) + ') - the environment wins over this page until it is removed</b>' : '') + (s.restart_required ? ' &middot; <b>restart required</b> to apply the saved mode' : '') + '.</div>' +
     (s.tls_served ? '' : '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" id="tlsAppProxy" style="width:auto;margin-top:3px"' + (s.app_proxy ? ' checked' : '') + ' onchange="tlsSaveAppProxy()"><span>Allow NOIR app sync through a proxy on this machine</span></label>' +
     '<div class="hint" style="margin:0 0 8px">For Caddy or nginx with your own certificate. The proxy decrypts the connection, so it can read synced chats and sign-ins, just as it already can for this website. <span id="tlsAppMsg"></span></div>') +
     '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
     '<div class="row"><label>Extra names</label><input id="tlsSan" placeholder="hostnames / IPs your devices will use, e.g. myhome.local or a LAN address" style="max-width:420px"></div>' +
-    '<div class="row"><button class="btn" onclick="tlsGenerate()">' + (s.ca_exists ? 'Reissue host cert (CA kept)' : 'Generate local CA + host cert') + '</button> <a class="btn" style="text-decoration:none' + (s.ca_exists ? '' : ';opacity:.5;pointer-events:none') + '" href="api/tls/ca.crt">Download CA certificate</a> <span id="tlsGenMsg" style="font-size:12px"></span></div>' +
+    '<div class="row"><button class="btn alt" onclick="tlsGenerate()">' + (s.ca_exists ? 'Renew certificate' : 'Create certificates') + '</button> <a class="btn alt" style="text-decoration:none' + (s.ca_exists ? '' : ';opacity:.5;pointer-events:none') + '" href="api/tls/ca.crt">Download CA certificate</a> <span id="tlsGenMsg" style="font-size:12px"></span></div>' +
     '<div class="hint" style="margin:8px 0">Install the CA once per device (Windows: certutil -addstore or double-click &rarr; install to Trusted Root; macOS/iOS: open the file and install the profile; Android & Linux: per-distro CA install). Then use <b>https://</b> with the names above.</div>' +
     (s.ca_constrained === false ? '<div class="hint" style="margin:8px 0"><b>This CA predates name constraints.</b> If its key were stolen it could sign certs for ANY site, not just this box. Replacing it is deliberately never silent: delete state/tls/ca.key and ca.crt on the box, click Generate above, then install the new CA on every device.</div>' : '') +
     '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
     '<div class="row"><label>Cert path</label><input id="tlsCert" value="' + esc(s.cert_path) + '" style="max-width:420px" autocomplete="off" placeholder="/etc/ssl/... your fullchain.pem"></div>' +
     '<div class="row"><label>Key path</label><input id="tlsKey" style="max-width:420px" autocomplete="off" placeholder="' + (s.key_path_present ? 'stored (write-only) - retype to replace' : '/etc/ssl/... your privkey.pem') + '"></div>' +
-    '<div class="row"><button class="btn" onclick="tlsSaveCert()">Validate + install existing cert</button> <button class="btn" onclick="tlsRestart()">Restart daemon</button> <span id="tlsCertMsg" style="font-size:12px"></span></div>' +
+    '<div class="row"><button class="btn alt" onclick="tlsSaveCert()">Check and use</button> <button class="btn risk" onclick="tlsRestart()">Restart NOIR</button> <span id="tlsCertMsg" style="font-size:12px"></span></div>' +
     (s.cert ? '<div class="hint" style="margin-top:8px">Cert on disk: <code>' + esc(s.cert) + '</code> &middot; ' + (s.cert_valid ? 'valid, not expired' : '<b>' + esc(s.cert_error || 'not valid') + '</b>') + '</div>' : '');
 }
 async function loadAppCard() {
@@ -23712,7 +23700,7 @@ async function loadAppCard() {
   // Browsers stop a normal download while they do not trust the server yet. The page may still read the file.
   let file = null;
   try { const r = await fetch('api/tls/app.crt', {credentials:'same-origin'}); if (r.ok) file = await r.blob(); } catch (e) {}
-  link.className = 'btn'; link.style.textDecoration = 'none'; link.download = 'noir-app.crt';
+  link.className = 'btn alt'; link.style.textDecoration = 'none'; link.download = 'noir-app.crt';
   link.href = file ? URL.createObjectURL(file) : 'api/tls/app.crt';
 }
 async function loadPush(change) {
@@ -23734,11 +23722,11 @@ async function loadPush(change) {
   for (const h of s.hosts) {
     const row = add('div', ''); row.className = 'row';
     add('code', h, row);
-    const b = add('button', 'Remove', row); b.className = 'btn'; b.onclick = () => loadPush({host: h, allow: false});
+    const b = add('button', 'Remove', row); b.className = 'btn alt'; b.onclick = () => loadPush({host: h, allow: false});
   }
   const row = add('div', ''); row.className = 'row';
   const input = add('input', '', row); input.placeholder = 'cloud.example.lan:443'; input.setAttribute('aria-label', 'Push server'); input.autocomplete = 'off'; input.style.maxWidth = '320px';
-  const b = add('button', 'Allow', row); b.className = 'btn'; b.onclick = () => loadPush({host: input.value, allow: true});
+  const b = add('button', 'Allow', row); b.className = 'btn alt'; b.onclick = () => loadPush({host: input.value, allow: true});
   add('span', '', row).id = 'pushMsg';
 }
 async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'saved - restart the daemon to apply' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
@@ -23749,6 +23737,15 @@ async function tlsRestart() { if (!confirm('Restart the daemon now? Chats pause 
 // S4f8: tool toggles + tool notes. The toggle universe is this tier's tool
 // set (from the daemon); toggles only remove (the API re-filters
 // server-side, so a hand-edited request can never grant).
+function toolsCount() {
+  const all = Array.from(document.querySelectorAll('.toolToggle'));
+  if (all.length) document.getElementById('toolCount').textContent = 'Choose tools (' + all.filter((c) => c.checked).length + ' of ' + all.length + ' on)';
+}
+function toolsAll(on) {
+  document.querySelectorAll('.toolToggle').forEach((c) => { c.checked = on; });
+  document.getElementById('toolToggles').dispatchEvent(new Event('input', { bubbles: true }));
+}
+document.getElementById('toolToggles').addEventListener('input', toolsCount);
 async function loadToolsCard() {
   try {
     const r = await fetch('api/settings');
@@ -23762,7 +23759,7 @@ async function loadToolsCard() {
       box.innerHTML = '';
       for (const name of avail) {
         const lab = document.createElement('label');
-        lab.style.display = 'block';
+        lab.className = 'check';
         lab.style.fontSize = '13px';
         lab.style.opacity = '.85';
         lab.style.marginBottom = '4px';
@@ -23771,11 +23768,11 @@ async function loadToolsCard() {
         cb.value = name;
         cb.className = 'toolToggle';
         cb.checked = !dis.has(name);
-        cb.style.marginRight = '6px';
         lab.appendChild(cb);
         lab.appendChild(document.createTextNode(name));
         box.appendChild(lab);
       }
+      toolsCount();
     }
     document.getElementById('tool_notes').value = s.tool_notes || '';
   } catch (e) {
@@ -23869,7 +23866,7 @@ async function importArchive() {
   if (document.getElementById('importIdentity').checked &&
       !confirm('FULL TRUST: this archive will OVERWRITE your memory files and system prompt, which steer every future reply. Only do this with an archive you trust. Continue?')) return;
   if (document.getElementById('importSecrets').checked &&
-      !confirm('SECRETS: API keys and device passwords from this archive will be imported and sealed into the vault (existing keys are never overwritten). Only do this with an archive you trust. Continue?')) return;
+      !confirm('API keys and passwords from this file will be saved in the vault. Keys that you already have stay. Only do this with a file that you trust. Continue?')) return;
   if (f.size > 48 * 1024 * 1024) {
     // PATCH28: past 48 MB base64 would inflate the file by a third AND double
     // the memory on both ends - stream the raw bytes instead and let the
@@ -23924,7 +23921,7 @@ function onModelProviderChange() {
 function clearModelKey() {
   document.getElementById('model_key').value = '';
   modelKeyTouched = true;
-  saveSettings();
+  saveSettings(document.getElementById('modelSaveBtn'));
 }
 
 let MODELS = [], MODELS_TOTAL = 0, mSearchSeq = 0, mSearchTimer = null;
@@ -23994,7 +23991,7 @@ async function loadModels() {
       setStatus('modelLoadStatus', 'ok', MODELS_TOTAL + ' models in your provider catalog - type in the Model box to search them all');
     } else {
       MODELS = [];
-      setStatus('modelLoadStatus', 'warn', 'Could not list models (' + (d.error || 'HTTP ' + r.status) + ') - paste the model id by hand');
+      setStatus('modelLoadStatus', 'warn', 'Could not list models (' + String(d.error || 'HTTP ' + r.status).replace('upstream ', '') + '). You can also type the model id.');
     }
   } catch (e) {
     MODELS = [];
@@ -24071,7 +24068,7 @@ async function loadVault() {
     if (!d.key || !d.crypto) {
       const w = document.createElement('div');
       w.className = 'warn';
-      w.textContent = 'Vault key not staged right now - sealing is disabled until the master key is staged. Existing entries are safe.';
+      w.textContent = 'The key of the vault is not on this server right now, so nothing new can be saved. Saved entries are safe.';
       div.appendChild(w);
     }
     const es = d.entries || [];
@@ -24114,7 +24111,7 @@ async function saveVaultEntry() {
   try {
     const r = await fetch('api/vault', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, type: type, value: value }) });
     const d = await r.json();
-    if (!r.ok) { st.textContent = (r.status === 503 ? '✗ NOT sealed - ' : '✗ ') + (d.error || ('seal failed (HTTP ' + r.status + ')')); return; }
+    if (!r.ok) { st.textContent = (r.status === 503 ? '✗ Not saved: ' : '✗ ') + (d.error || ('not saved (HTTP ' + r.status + ')')); return; }
     valueEl.value = '';
     st.textContent = 'Sealed ' + d.name + ' (' + d.bytes + ' bytes, encrypted). It can never be read back - seal again under the same name to rotate.';
     loadVault();
@@ -24365,7 +24362,9 @@ const s$ = (id) => document.getElementById(id);
 const SEC_PAGES = [
   ["AI model", ["Model", "Advanced — model parameters", "Compaction"]],
   ["Persona & memory", ["Your persona", "Conversation memory", "Your Memory Files", "Your Skills", "System prompt", "Tier 0 — the constitution"]],
-  ["Tools & connections", ["NOIR app", "Tools", "Web Search", "Media generation", "MCP Servers", "Connectors", "Scheduled Tasks"]],
+  ["Scheduled tasks", ["Scheduled Tasks"]],
+  ["Tools", ["Tools", "Web Search", "Media generation"]],
+  ["Connections", ["NOIR app", "Connectors", "MCP Servers"]],
   ["Passwords & approvals", ["Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Usage", ["Usage"]],
@@ -24441,7 +24440,7 @@ async function initSections() {
   s$('secBackdrop').addEventListener('click', secClose);
   s$('secFind').addEventListener('input', renderSecNav);
   document.addEventListener('keydown', function(e) { if (e.key === 'Escape') secClose(); });
-  const open = () => { const g = SEC_PAGES.find((x) => '#' + secSlug(x[0]) === location.hash); if (g) secPageNow = g[0]; renderSecNav(); };
+  const open = () => { const g = SEC_PAGES.find((x) => '#' + secSlug(x[0]) === location.hash.replace(/^#tools-connections$/, '#tools')); if (g) secPageNow = g[0]; renderSecNav(); };
   window.addEventListener('hashchange', open);
   try { const m = await (await fetch('api/me', { credentials: 'same-origin' })).json(); if (m && m.authenticated) secRole = m.role || 'user'; } catch (e) {}
   open();
@@ -24460,6 +24459,7 @@ async function loadSession() {
         const vr = document.getElementById('v1Row'), vh = document.getElementById('v1Hint');
         if (vr) vr.style.display = 'none';
         if (vh) vh.style.display = 'none';
+        document.getElementById('v1Save').style.display = 'none';
       }
     }
   } catch (e) {}
@@ -24501,9 +24501,9 @@ async function loadApprovals() {
       el.appendChild(sz);
       const bar = document.createElement('div');
       bar.style.cssText = 'display:flex;gap:8px;margin:8px 0 12px';
-      bar.innerHTML = '<button class="btn" style="padding:0 14px;min-height:36px;margin-top:0">Approve (user)</button>' +
-        '<button class="btn" style="padding:0 14px;min-height:36px;margin-top:0;background:var(--accent2)">Approve (admin)</button>' +
-        '<button class="btn" style="padding:0 14px;min-height:36px;margin-top:0;background:var(--dim)">Reject</button>';
+      bar.innerHTML = '<button class="btn" style="margin-top:0">Approve as user</button>' +
+        '<button class="btn alt" style="margin-top:0">Approve as admin</button>' +
+        '<button class="btn risk" style="margin-top:0">Reject</button>';
       const btns = bar.querySelectorAll('button');
       btns[0].onclick = () => decideApproval(p.id, 'approve', 'user');
       btns[1].onclick = () => decideApproval(p.id, 'approve', 'admin');
@@ -24526,7 +24526,7 @@ async function loadInvites() {
     const st = document.getElementById('f27Status');
     const box = document.getElementById('f27List');
     box.textContent = '';
-    if (!list.length) { box.textContent = 'No invites yet.'; return; }
+    if (!list.length) { box.innerHTML = '<div class="hint">No invites yet.</div>'; return; }
     async function act(body, label) {
       try {
         const rr = await fetch('api/invites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -24544,11 +24544,11 @@ async function loadInvites() {
       row.appendChild(code); row.appendChild(meta);
       const bar = document.createElement('div');
       bar.style.cssText = 'display:flex;gap:8px;margin:6px 0 10px';
-      const bCopy = document.createElement('button'); bCopy.className = 'btn'; bCopy.textContent = 'Copy code';
+      const bCopy = document.createElement('button'); bCopy.className = 'btn alt'; bCopy.textContent = 'Copy code';
       bCopy.onclick = function () { try { navigator.clipboard.writeText(v.code); st.textContent = 'code copied'; } catch (e) { st.textContent = v.code; } };
-      const bRev = document.createElement('button'); bRev.className = 'btn'; bRev.textContent = 'Revoke';
+      const bRev = document.createElement('button'); bRev.className = 'btn alt'; bRev.textContent = 'Revoke';
       bRev.onclick = function () { act({ action: 'revoke', id: v.id }, 'invite revoked'); };
-      const bDel = document.createElement('button'); bDel.className = 'btn'; bDel.textContent = 'Delete';
+      const bDel = document.createElement('button'); bDel.className = 'btn risk'; bDel.textContent = 'Delete';
       bDel.onclick = function () { act({ action: 'delete', id: v.id }, 'invite deleted'); };
       bar.appendChild(bCopy); bar.appendChild(bRev); bar.appendChild(bDel);
       box.appendChild(row); box.appendChild(bar);
@@ -24635,7 +24635,7 @@ function initLogsPanel(s) {
   document.getElementById('logs_retention').value = lg.retention || '24h';
   const sz = lg.bytes >= 1024 ? (lg.bytes / 1024).toFixed(1) + ' KB' : lg.bytes + ' B';
   document.getElementById('logsStats').textContent = lg.rows + ' events / ' + sz +
-    (lg.level === 'off' ? ' — logging is OFF, nothing is being recorded' : '');
+    (lg.level === 'off' ? ' (logs are off)' : '');
   fetch('api/logs/catalog').then(r => r.json()).then(c => {
     document.getElementById('logsCatalog').textContent = (c.promise || '') + '\\n\\nNEVER recorded: ' + (c.never || []).join(', ') + '\\n\\n' +
       (c.catalog || []).map(e => e.code.padEnd(20) + '[' + e.tier + '/' + e.severity + ']' + (e.recorded_now ? ' •recording' : ' ·quiet') + '  ' + e.meaning + '\\n' + ' '.repeat(21) + 'fields: ' + e.fields).join('\\n');
@@ -24646,7 +24646,7 @@ function initLogsPanel(s) {
         e.iso.slice(11) + '  ' + e.level.toUpperCase().padEnd(7) + e.code.padEnd(20) + JSON.stringify(e.meta)).join('\\n') || '(no events yet)';
     }).catch(() => {});
   } else {
-    document.getElementById('logsTail').textContent = '(logging off — no events exist)';
+    document.getElementById('logsTail').textContent = 'Logs are off.';
   }
 }
 async function saveLogs() {
@@ -24730,7 +24730,7 @@ async function loadSysPrompt() {
     document.getElementById('spScope').textContent =
       (d.scope === 'copy')
         ? ('You are editing YOUR OWN Tier-1 copy (user: ' + (d.scope_user || '') + '). The global base stays untouched. Reset restores your first-saved snapshot.')
-        : 'You are editing the GLOBAL Tier-1 base: every principal without their own copy gets this text.';
+        : 'This text applies to everyone who does not have their own.';
     updSpCount();
     const pct = d.context_budget ? (100 * d.effective_est_tokens / d.context_budget) : 0;
     document.getElementById('spEffective').textContent =
@@ -24869,12 +24869,13 @@ async function loadUserRoles() {
       const el = document.createElement('div');
       el.className = 'row';
       const nm = document.createElement('label');
+      nm.style.flex = '1 1 auto';
       nm.textContent = p.username + (p.agent_name ? '  (' + p.agent_name + ')' : '');
       el.appendChild(nm);
       if (p.role === 'owner') {
         const s = document.createElement('span');
         s.className = 'sz';
-        s.textContent = 'owner (fixed)';
+        s.textContent = 'owner'; s.style.fontSize = '13px';
         el.appendChild(s);
       } else {
         const sel = document.createElement('select');
@@ -24898,19 +24899,19 @@ async function loadUserRoles() {
         el.appendChild(tag);
       }
       const kb = document.createElement('button');
-      kb.className = 'btn'; kb.style.marginLeft = '8px';
-      kb.textContent = 'Disable ALL shares';
+      kb.className = 'btn alt';
+      kb.textContent = 'Stop shares';
       kb.title = 'Kill switch: disable every share this user owns, kick guests, stop in-flight runs. Only the sharer can re-enable.';
       kb.onclick = () => killShares(p.username);
       el.appendChild(kb);
       if (p.role !== 'owner') {
         const bb = document.createElement('button');
-        bb.className = 'btn'; bb.style.marginLeft = '4px';
+        bb.className = 'btn risk';
         if (p.status === 'suspended') {
           bb.textContent = 'Restore account';
           bb.onclick = () => restoreUser(p.id, p.username);
         } else {
-          bb.textContent = 'Break account';
+          bb.textContent = 'Suspend';
           bb.title = 'Suspend the account, kill all sessions, disable all their shares. Owner-only restore.';
           bb.onclick = () => breakUser(p.id, p.username);
         }
@@ -24987,7 +24988,7 @@ function updCpCount() {
   const n = document.getElementById('compaction_prompt').value.length;
   document.getElementById('cpCount').textContent = n
     ? ('(' + n + ' chars - ships only with the compaction call, not every message)')
-    : '(blank = house original)';
+    : 'The built-in prompt is used.';
 }
 
 async function saveCompactionCard() {
@@ -25020,14 +25021,14 @@ async function resetCompactionCard() {
       updCpCount();
     }
     setStatus('compactionStatus', r.ok ? 'ok' : 'warn',
-      r.ok ? '✓ Reset - house original applies' : ('✗ ' + (d.error || ('reset failed (HTTP ' + r.status + ')'))));
+      r.ok ? '✓ The built-in prompt is used again' : ('✗ ' + (d.error || ('reset failed (HTTP ' + r.status + ')'))));
   } catch (e) { setStatus('compactionStatus', 'warn', '✗ Reset failed (network)'); }
 }
 
 async function loadAvatarCard() {
   try {
     const s = await (await fetch('api/settings')).json();
-    document.getElementById('avatarState').textContent = s.has_avatar ? '(custom face set)' : '(house default)';
+    document.getElementById('avatarState').textContent = s.has_avatar ? '' : '';
   } catch (e) { document.getElementById('avatarState').textContent = ''; }
 }
 function avatarStatus(msg, ok) {
@@ -25057,7 +25058,7 @@ async function saveAvatarCard() {
     const d = await r.json();
     if (r.ok && d.ok) {
       bustAvatarPreview();
-      document.getElementById('avatarState').textContent = '(custom face set)';
+      document.getElementById('avatarState').textContent = '';
       avatarStatus('Face saved (' + (d.ext || 'image') + ', ' + d.bytes + ' bytes)', true);
     } else {
       avatarStatus(d.error || ('save failed (HTTP ' + r.status + ')'), false);
@@ -25070,8 +25071,8 @@ async function resetAvatarCard() {
     const d = await r.json();
     if (r.ok && d.ok) {
       bustAvatarPreview();
-      document.getElementById('avatarState').textContent = '(house default)';
-      avatarStatus('Reset - house default face applies', true);
+      document.getElementById('avatarState').textContent = '';
+      avatarStatus('The default picture is back', true);
     } else {
       avatarStatus(d.error || ('reset failed (HTTP ' + r.status + ')'), false);
     }
@@ -33326,7 +33327,7 @@ HELP_BODIES["tls"] = """<p>This daemon speaks <b>plain HTTP to itself</b> and le
 <ol>
 <li>Settings &rsaquo; TLS &rsaquo; choose <b>Local CA</b> &rarr; <b>Generate</b>. This creates a 10-year CA and a ~2-year host certificate with SubjectAltNames for localhost, this hostname, hostname.local, and 127.0.0.1 - plus any extra names or addresses you type in (bare hostnames and IPs, comma-separated).</li>
 <li>Download <code>ca.crt</code> from the card (every signed-in account can fetch it; it is a public certificate, the private half never leaves the box - the TLS directory is mode 0700 and keys are 0600).</li>
-<li>The NOIR app does not use <code>ca.crt</code>. Get its certificate in Settings &rsaquo; Tools &amp; connections &rsaquo; NOIR app.</li>
+<li>The NOIR app does not use <code>ca.crt</code>. Get its certificate in Settings &rsaquo; Connections &rsaquo; NOIR app.</li>
 <li>Install <code>ca.crt</code> on each device:</li>
 </ol>
 <pre><code># Windows (PowerShell, as Administrator)
