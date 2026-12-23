@@ -8126,6 +8126,34 @@ def _f18_cron_match(expr, dt):
     return dom_ok or dow_ok
 
 
+def _task_next_run(t):
+    """When the schedule starts this task next, in epoch seconds, or None. A display value: around a clock change
+    it may be an hour off, and what counts is _f18_eligible."""
+    now = time.time()
+    if not t.get("enabled"):
+        return None
+    if t.get("run_at"):
+        return t["run_at"] if t["run_at"] > now else None
+    p = _f18_cron_parse(t.get("cron"))
+    if p is None:
+        return None
+    mins, hours, doms, mons, dows, dom_star, dow_star = p
+    z = _f18_zone(t["owner"])
+    today = _f18_dt.fromtimestamp(now, z).replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+    for ahead in range(366 * 4 + 1):      # February 29 can be that far away
+        day = today + _f18_td(days=ahead)
+        dom_ok, dow_ok = day.day in doms, (day.weekday() + 1) % 7 in dows
+        if day.month not in mons or not (dom_ok and dow_ok if dom_star or dow_star else dom_ok or dow_ok):
+            continue
+        for hour in sorted(hours):
+            for minute in sorted(mins):
+                at = day.replace(hour=hour, minute=minute)
+                at = (at.replace(tzinfo=z) if z else at).timestamp()
+                if at > now:
+                    return at
+    return None
+
+
 def _f18_task_turn(t, between=None):
     """One fire of one task, as a real agent turn in the task's own
     conversation. Returns (ok, result_str, conv_id). NEVER raises — every
@@ -8489,6 +8517,7 @@ def _u46_list_core(u):
         with _f18_inflight_lock:
             d["running"] = d["id"] in _f18_inflight
         d["model"] = (_task_saved_refs("[%s]" % d["model"]) or [None])[0] if d["model"] else None
+        d["next_run"] = _task_next_run(d)
         d["backups"] = None if d["backups"] is None else _task_saved_refs(d["backups"])
         out.append(d)
     zn = (get_setting("timezone", "", u["username"]) or "").strip()
@@ -22017,7 +22046,7 @@ input[type=number]{-moz-appearance:textfield}
 .memdel{cursor:pointer;color:var(--dim);flex:none;font-size:12px;padding:0 4px;user-select:none}
 .memdel:hover{color:var(--accent2)}
 pre{font-size:11.5px;background:var(--bg);color:var(--text);padding:12px;border-radius:8px;border:1px solid var(--border);overflow-x:auto;max-height:320px;overflow-y:auto;margin:8px 0 4px;white-space:pre-wrap;word-break:break-word;line-height:1.5}
-.hint{font-size:11.5px;color:var(--dim);margin-top:8px;line-height:1.5}
+.hint{font-size:11.5px;color:var(--dim);margin-top:8px;line-height:1.5;overflow-wrap:anywhere}
 textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:14px;font-family:inherit;line-height:1.45;resize:vertical;min-height:56px;transition:border-color .15s,box-shadow .15s}
 textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px var(--glow)}
 textarea::placeholder{color:var(--dim);opacity:.85}
@@ -22104,6 +22133,23 @@ body{padding:10px;padding-bottom:44px}
 .card hr{border:0;border-top:1px solid var(--border);margin:16px 0}
 .card.unsaved h2::after{content:"Unsaved changes";margin-left:auto;color:#ffb454;text-transform:none;letter-spacing:0;font-weight:400}
 .row .btn{margin-top:0}
+.taskCard{border:1px solid var(--border);border-radius:12px;background:var(--bg);padding:14px;margin:10px 0}
+.taskCard.off b{color:var(--dim)}
+.taskTop{display:flex;align-items:flex-start;gap:12px}.taskTop>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.taskTop b{font-size:15px}.taskWhen{color:var(--accent);font-size:13.5px;margin-top:3px}.off .taskWhen{color:var(--dim)}
+.taskText{color:var(--dim);font-size:12.5px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.taskActs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.taskActs .del{color:var(--accent2);margin-left:auto}
+input[type=checkbox].switch{appearance:none;-webkit-appearance:none;flex:none;width:42px;height:24px;margin:0;border:1px solid var(--border);border-radius:12px;background:var(--surface);cursor:pointer;position:relative;transition:background .15s}
+input[type=checkbox].switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--dim);transition:transform .15s}
+input[type=checkbox].switch:checked{background:var(--accent)}input[type=checkbox].switch:checked::after{transform:translateX(18px);background:var(--bg)}
+.taskField{margin:14px 0}.taskField>label:first-child,.taskField>.cap{display:block;font-size:13px;color:var(--dim);margin-bottom:6px}
+.taskField>input:not([type=checkbox]),.taskField>textarea,.taskField>select{width:100%}
+.taskBits{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#taskForm [hidden],#taskForm[hidden]{display:none!important}.taskField>label.check{display:flex}
+.taskModelRow input{flex:1 1 200px}
+.taskDays{display:flex;flex-wrap:wrap;gap:6px}.taskDays label{cursor:pointer}.taskDays input{position:absolute;opacity:0;pointer-events:none}
+.taskDays span{display:inline-block;min-width:46px;text-align:center;padding:9px 6px;border:1px solid var(--border);border-radius:18px;font-size:13px}
+.taskDays input:checked+span{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}.taskDays input:focus-visible+span{outline:2px solid var(--accent2)}
+.card details{border-top:1px solid var(--border);margin-top:14px;padding-top:12px}.card summary{cursor:pointer;font-size:13.5px;color:var(--text)}
 a.btn{display:inline-flex;align-items:center;text-decoration:none}
 @media (min-width:1000px){
 .sdrawer{transform:none;width:260px}
@@ -22425,26 +22471,41 @@ body{padding-left:276px}
 </div>
 <div class="card" data-sec="admin">
   <h2>Scheduled Tasks</h2>
-  <div class="hint">Cron for the daemon: each task fires as a real agent turn in its own &ldquo;Task: …&rdquo; conversation, with your tools and the model you choose. The same list is in the NOIR app. 5-field cron (minute hour day month weekday), matched in YOUR time zone below. Admin/owner only; the scheduler runs whether or not anyone is signed in.</div>
-  <div class="row"><label>Your time zone</label><input id="tzName" type="text" size="24" list="tzList" placeholder="America/Chicago"><button id="tzSaveBtn">Set</button><span id="tzStatus" class="status" style="margin-left:8px"></span></div>
-  <div class="hint" id="tzNow">Loading your clock&hellip;</div>
-  <datalist id="tzList"><option value="UTC"></option><option value="America/Chicago"></option><option value="America/New_York"></option><option value="America/Denver"></option><option value="America/Phoenix"></option><option value="America/Los_Angeles"></option><option value="America/Anchorage"></option><option value="Pacific/Honolulu"></option><option value="America/Sao_Paulo"></option><option value="Europe/London"></option><option value="Europe/Berlin"></option><option value="Europe/Paris"></option><option value="Europe/Madrid"></option><option value="Europe/Rome"></option><option value="Europe/Amsterdam"></option><option value="Europe/Warsaw"></option><option value="Europe/Athens"></option><option value="Europe/Moscow"></option><option value="Africa/Cairo"></option><option value="Africa/Lagos"></option><option value="Asia/Jerusalem"></option><option value="Asia/Dubai"></option><option value="Asia/Kolkata"></option><option value="Asia/Shanghai"></option><option value="Asia/Singapore"></option><option value="Asia/Tokyo"></option><option value="Asia/Seoul"></option><option value="Australia/Perth"></option><option value="Australia/Sydney"></option><option value="Pacific/Auckland"></option></datalist>
-  <div id="tasksList" style="margin-top:8px"></div>
-  <h3 id="taskFormTitle" style="margin-bottom:0">New task</h3>
-  <div class="row"><label>Task name</label><input id="taskName" type="text" maxlength="60" placeholder="morning log digest"></div>
-  <div class="row"><label>When</label><select id="taskWhen"><option value="cron">Repeats (cron)</option><option value="once">Once</option></select>
-    <input id="taskCron" type="text" placeholder="0 7 * * *"><input id="taskOnce" type="datetime-local" hidden>
-    <span class="hint" id="taskCronHint">min hour dom mon dow &mdash; e.g. every 15 min: */15 * * * *</span></div>
-  <div class="row"><label>Prompt</label><textarea id="taskPrompt" rows="3" maxlength="16000" style="width:100%" placeholder="What the agent should do when this fires…"></textarea></div>
-  <div class="row"><label>Runs on</label><select id="taskRunsOn"><option value="server">Server</option><option value="server_phone">Server, then phone</option></select>
-    <span class="hint" id="taskWaitRow" hidden>The phone steps in when it cannot reach the server or the server did not run the task, after <input id="taskWait" type="number" min="1" max="720" value="15" style="max-width:5em"> minutes. If the server is running and only the phone's connection to it is down, both can run the task.</span></div>
-  <div class="row"><label>Model</label><div id="taskModel"></div><span class="hint">Empty: the model of your account.</span></div>
-  <div class="row"><label>Backup models</label><div><label class="check"><input type="checkbox" id="taskOwnBackups"> Only for this task</label><div id="taskBackups"></div></div></div>
-  <div><button id="taskAddBtn">Add task</button> <button id="taskCancelBtn" hidden>Cancel</button><span id="taskStatus" class="status" style="margin-left:8px"></span></div>
-  <h3 style="margin-bottom:0">Backup models for all tasks</h3>
+  <div class="hint" style="margin-top:0">Work that NOIR does by itself, also when nobody is signed in. Each task has its own chat, &ldquo;Task: &hellip;&rdquo;, with your tools and the model you choose. The same list is in the NOIR app.</div>
+  <div id="tasksList"></div>
+  <div class="taskBits"><button class="btn" id="taskNewBtn">New task</button><span id="taskStatus" class="status" style="margin:6px 0 0" role="status"></span></div>
+  <div id="taskForm" class="taskCard" hidden>
+  <b id="taskFormTitle">New task</b>
+  <div class="taskField"><label for="taskName">Name</label><input id="taskName" type="text" maxlength="60" placeholder="Morning briefing"></div>
+  <div class="taskField"><label for="taskPrompt">What should it do?</label><textarea id="taskPrompt" rows="4" maxlength="16000" placeholder="Look at my calendar and the weather and tell me what matters today."></textarea></div>
+  <div class="taskField"><label for="taskWhen">When</label>
+    <div class="taskBits"><select id="taskWhen"><option value="hourly">Every few hours</option><option value="daily">Every day</option><option value="weekly">On some weekdays</option><option value="monthly">Every month</option><option value="yearly">Every year</option><option value="once">Once</option><option value="manual">Only when I start it</option><option value="cron">Custom (cron)</option></select>
+    <select id="taskHours" data-when="hourly" aria-label="How often"></select>
+    <label class="hint" style="margin:0" data-when="hourly">minutes past the hour <input id="taskMinute" type="number" min="0" max="59" value="0" style="width:5em"></label>
+    <select id="taskMonth" data-when="yearly" aria-label="Month"></select>
+    <label class="hint" style="margin:0" data-when="monthly yearly">day <input id="taskDay" type="number" min="1" max="31" value="1" style="width:5em"></label>
+    <input id="taskTime" type="time" value="09:00" aria-label="Time" data-when="daily weekly monthly yearly">
+    <input id="taskOnce" type="datetime-local" aria-label="Date and time" data-when="once">
+    <input id="taskCron" type="text" placeholder="0 7 * * *" aria-label="Cron" data-when="cron"></div>
+    <div id="taskDays" class="taskDays" data-when="weekly" style="margin-top:8px"></div>
+    <div class="hint" data-when="cron">minute, hour, day of the month, month, weekday. Every 15 minutes: */15 * * * *</div>
+    <div class="taskWhen" id="taskWords"></div></div>
+  <div class="taskField"><label for="taskRunsOn">Runs on</label><select id="taskRunsOn"><option value="server">Server</option><option value="server_phone">Server, then phone</option></select>
+    <div class="hint" id="taskWaitRow" hidden>The phone steps in when it cannot reach the server or the server did not run the task, after <input id="taskWait" type="number" min="1" max="720" value="15" style="max-width:5em" aria-label="Minutes to wait"> minutes. If the server is running and only the phone's connection to it is down, both can run the task.</div></div>
+  <div class="taskField"><span class="cap">Model (empty: the model of your account)</span><div id="taskModel"></div></div>
+  <div class="taskField"><label class="check"><input type="checkbox" id="taskOwnBackups"> Own backup models for this task</label><div id="taskBackups"></div></div>
+  <div class="taskActs"><button class="btn" id="taskAddBtn" style="margin-top:0">Add task</button><button id="taskCancelBtn">Cancel</button></div>
+  <span id="taskFormStatus" class="status" role="status"></span>
+  </div>
+  <details><summary>Backup models for all tasks</summary>
   <div class="hint">When a model cannot be reached, is over its limit or gives no answer, the next one goes on where it stopped. Commands that have already run do not run again.</div>
-  <div class="row"><div id="taskDefaults"></div></div>
-  <div><button id="taskDefaultsBtn">Save backups</button><span id="taskDefaultsStatus" class="status" style="margin-left:8px"></span></div>
+  <div id="taskDefaults" style="margin:8px 0"></div>
+  <button id="taskDefaultsBtn">Save backups</button><span id="taskDefaultsStatus" class="status" style="margin-left:8px"></span></details>
+  <details><summary>Time zone</summary>
+  <div class="hint" id="tzNow">Loading your clock&hellip;</div>
+  <div class="taskBits" style="margin-top:8px"><input id="tzName" type="text" size="24" list="tzList" placeholder="America/Chicago" aria-label="Your time zone"><button id="tzSaveBtn">Set</button><span id="tzStatus" class="status" style="margin:0"></span></div>
+  <datalist id="tzList"><option value="UTC"></option><option value="America/Chicago"></option><option value="America/New_York"></option><option value="America/Denver"></option><option value="America/Phoenix"></option><option value="America/Los_Angeles"></option><option value="America/Anchorage"></option><option value="Pacific/Honolulu"></option><option value="America/Sao_Paulo"></option><option value="Europe/London"></option><option value="Europe/Berlin"></option><option value="Europe/Paris"></option><option value="Europe/Madrid"></option><option value="Europe/Rome"></option><option value="Europe/Amsterdam"></option><option value="Europe/Warsaw"></option><option value="Europe/Athens"></option><option value="Europe/Moscow"></option><option value="Africa/Cairo"></option><option value="Africa/Lagos"></option><option value="Asia/Jerusalem"></option><option value="Asia/Dubai"></option><option value="Asia/Kolkata"></option><option value="Asia/Shanghai"></option><option value="Asia/Singapore"></option><option value="Asia/Tokyo"></option><option value="Asia/Seoul"></option><option value="Australia/Perth"></option><option value="Australia/Sydney"></option><option value="Pacific/Auckland"></option></datalist>
+  </details>
   <datalist id="taskModelList"></datalist>
 </div>
   <div id="f22Wrap" style="display:none">
@@ -24801,24 +24862,89 @@ function taskModelRows(box, refs) {
   add.onclick = () => put(null);
   box.appendChild(add); (refs || []).forEach(put);
 }
+const taskHourSteps = [1, 2, 3, 4, 6, 8, 12];   // a day divides evenly by these
+const taskDayName = (d, style) => new Date(2023, 0, 1 + d).toLocaleDateString([], { weekday: style || 'short' });   // 1 January 2023 was a Sunday
+const taskMonthName = m => new Date(2023, m - 1, 1).toLocaleDateString([], { month: 'long' });
+const taskClock = (h, m) => new Date(2023, 0, 1, h, m).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const taskPad = n => String(n).padStart(2, '0');
+// A cron as choices of the form. What they cannot express stays a cron.
+function taskChoices(cron) {
+  const raw = { when: 'cron', cron: cron }, f = cron.trim().split(/ +/);
+  if (f.length !== 5) return raw;
+  const num = (v, lo, hi) => /^[0-9]{1,2}$/.test(v) && +v >= lo && +v <= hi, [mi, ho, dom, mon, dow] = f, days = dom === '*' && mon === '*';
+  if (!num(mi, 0, 59)) return raw;
+  const step = ho === '*' ? 1 : ho.startsWith('*/') ? +ho.slice(2) : 0;
+  if (step) return days && dow === '*' && taskHourSteps.includes(step) ? { when: 'hourly', hours: step, minute: +mi } : raw;
+  if (!num(ho, 0, 23)) return raw;
+  const at = { cron: cron, hour: +ho, minute: +mi };
+  if (days && dow === '*') return Object.assign(at, { when: 'daily' });
+  if (days) return dow.split(',').every(d => num(d, 0, 7)) ? Object.assign(at, { when: 'weekly', days: dow.split(',').map(d => +d % 7) }) : raw;
+  if (dow !== '*' || !num(dom, 1, 31)) return raw;
+  if (mon === '*') return Object.assign(at, { when: 'monthly', day: +dom });
+  return num(mon, 1, 12) ? Object.assign(at, { when: 'yearly', day: +dom, month: +mon }) : raw;
+}
+function taskWords(cron, runAt) {
+  if (runAt) return 'Once, ' + new Date(runAt * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  if (!cron) return 'Only when you start it';
+  const c = taskChoices(cron), at = c.when === 'cron' || c.when === 'hourly' ? '' : ' at ' + taskClock(c.hour, c.minute);
+  if (c.when === 'cron') return c.cron;
+  if (c.when === 'hourly') return (c.hours === 1 ? 'Every hour' : 'Every ' + c.hours + ' hours') + (c.minute ? ', ' + c.minute + ' minutes past' : '');
+  if (c.when === 'monthly') return 'Monthly on day ' + c.day + at;
+  if (c.when === 'yearly') return 'Every year on ' + taskMonthName(c.month) + ' ' + c.day + at;
+  const d = c.when === 'daily' ? [] : [...new Set(c.days)].sort((a, b) => (a || 7) - (b || 7));
+  if (!d.length || d.length === 7) return 'Every day' + at;
+  const row = d.length > 2 && (d[d.length - 1] || 7) - d[0] === d.length - 1;
+  return 'Every ' + (row ? taskDayName(d[0]) + '\u2013' + taskDayName(d[d.length - 1]) : d.map(x => taskDayName(x)).join(', ')) + at;
+}
+function taskCronNow() {
+  const when = tEl('taskWhen').value, [h, m] = (tEl('taskTime').value || '09:00').split(':').map(Number), day = +tEl('taskDay').value || 1;
+  if (when === 'cron') return tEl('taskCron').value.trim();
+  if (when === 'hourly') return (+tEl('taskMinute').value || 0) + (tEl('taskHours').value === '1' ? ' * * * *' : ' */' + tEl('taskHours').value + ' * * *');
+  if (when === 'daily') return m + ' ' + h + ' * * *';
+  if (when === 'weekly') { const d = Array.from(tEl('taskDays').querySelectorAll('input:checked')).map(x => x.value); return d.length ? m + ' ' + h + ' * * ' + d.sort().join(',') : ''; }
+  if (when === 'monthly') return m + ' ' + h + ' ' + day + ' * *';
+  return when === 'yearly' ? m + ' ' + h + ' ' + day + ' ' + tEl('taskMonth').value + ' *' : '';
+}
 function taskFormShow() {
-  const once = tEl('taskWhen').value === 'once';
-  tEl('taskOnce').hidden = !once; tEl('taskCron').hidden = once; tEl('taskCronHint').hidden = once;
+  const when = tEl('taskWhen').value;
+  tEl('taskForm').querySelectorAll('[data-when]').forEach(x => { x.hidden = !x.dataset.when.split(' ').includes(when); });
+  const cron = taskCronNow();
+  tEl('taskWords').textContent = when === 'manual' || when === 'once' || when === 'cron' ? '' : cron ? taskWords(cron) : 'Choose at least one day.';
   tEl('taskWaitRow').hidden = tEl('taskRunsOn').value !== 'server_phone';
   tEl('taskBackups').hidden = !tEl('taskOwnBackups').checked;
 }
+taskHourSteps.forEach(h => tEl('taskHours').appendChild(new Option(h === 1 ? 'every hour' : 'every ' + h + ' hours', h)));
+for (let m = 1; m < 13; m++) tEl('taskMonth').appendChild(new Option(taskMonthName(m), m));
+[1, 2, 3, 4, 5, 6, 0].forEach(d => {
+  const l = document.createElement('label'), c = document.createElement('input'), n = document.createElement('span');
+  c.type = 'checkbox'; c.value = d; c.setAttribute('aria-label', taskDayName(d, 'long')); n.textContent = taskDayName(d); l.append(c, n); tEl('taskDays').appendChild(l);
+});
+// Shows the form for a task, for a new one ({}), or closes it (null).
 function taskForm(t) {
-  taskState.edit = t || null;
-  tEl('taskFormTitle').textContent = t ? 'Edit "' + t.name + '"' : 'New task';
-  tEl('taskAddBtn').textContent = t ? 'Save task' : 'Add task'; tEl('taskCancelBtn').hidden = !t;
-  tEl('taskName').value = t ? t.name : ''; tEl('taskCron').value = t ? t.cron : ''; tEl('taskPrompt').value = t ? t.prompt : '';
-  tEl('taskWhen').value = t && t.run_at ? 'once' : 'cron';
-  const at = t && t.run_at ? new Date(t.run_at * 1000) : null;
+  taskState.edit = t && t.id ? t : null;
+  tEl('taskForm').hidden = !t; tEl('tasksList').hidden = tEl('taskNewBtn').hidden = !!t; tEl('taskFormStatus').textContent = '';
+  if (!t) { tEl('taskForm').closest('.card[data-sec]').classList.remove('unsaved'); return; }
+  const old = taskState.edit;
+  tEl('taskFormTitle').textContent = old ? 'Edit \u201c' + t.name + '\u201d' : 'New task';
+  tEl('taskAddBtn').textContent = old ? 'Save task' : 'Add task';
+  tEl('taskName').value = t.name || ''; tEl('taskPrompt').value = t.prompt || '';
+  const c = t.run_at ? { when: 'once' } : t.cron ? taskChoices(t.cron) : { when: old ? 'manual' : 'daily' };
+  tEl('taskWhen').value = c.when; tEl('taskCron').value = t.cron || ''; tEl('taskHours').value = c.hours || 1;
+  tEl('taskMinute').value = c.when === 'hourly' ? c.minute : 0; tEl('taskDay').value = c.day || new Date().getDate(); tEl('taskMonth').value = c.month || new Date().getMonth() + 1;
+  tEl('taskTime').value = c.hour === undefined ? '09:00' : taskPad(c.hour) + ':' + taskPad(c.minute);
+  tEl('taskDays').querySelectorAll('input').forEach(x => { x.checked = (c.days || [1, 2, 3, 4, 5]).includes(+x.value); });
+  const at = t.run_at ? new Date(t.run_at * 1000) : null;
   tEl('taskOnce').value = at ? new Date(at - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
-  tEl('taskRunsOn').value = (t && t.runs_on) || 'server'; tEl('taskWait').value = (t && t.wait_minutes) || 15;
-  tEl('taskModel').textContent = ''; tEl('taskModel').appendChild(taskModelRow(t && t.model));
-  tEl('taskOwnBackups').checked = !!(t && t.backups); taskModelRows(tEl('taskBackups'), t && t.backups);
-  taskFormShow();
+  tEl('taskRunsOn').value = t.runs_on || 'server'; tEl('taskWait').value = t.wait_minutes || 15;
+  tEl('taskModel').textContent = ''; tEl('taskModel').appendChild(taskModelRow(t.model));
+  tEl('taskOwnBackups').checked = !!t.backups; taskModelRows(tEl('taskBackups'), t.backups);
+  taskFormShow(); tEl('taskForm').scrollIntoView({ block: 'nearest' }); tEl('taskName').focus();
+}
+function taskAgo(ts) {
+  const s = ts - Date.now() / 1000, a = Math.abs(s), u = a < 3600 ? ['minute', 60] : a < 86400 ? ['hour', 3600] : ['day', 86400];
+  const time = new Date(ts * 1000);
+  return new Intl.RelativeTimeFormat([], { numeric: 'auto' }).format(Math.round(s / u[1]), u[0]) + ', ' +
+    (a < 6 * 86400 ? time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : time.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
 }
 async function taskPost(path, body, st, done) {
   try {
@@ -24845,56 +24971,62 @@ async function loadTasks() {
     const ts = dd.tasks || [];
     const first = !taskState.providers.length;
     taskState.providers = dd.providers || [];
-    if (first) { taskModelRows(tEl('taskDefaults'), dd.backups); taskForm(null); }
+    if (first) taskModelRows(tEl('taskDefaults'), dd.backups);
     const zn = tEl('tzNow');
     if (zn && dd.tz_display) zn.textContent = 'Schedules match your zone: ' + dd.tz_display + ' \u00b7 your local time now: ' + (dd.now_local || '');
     const tzIn = tEl('tzName');
     if (tzIn && document.activeElement !== tzIn) tzIn.value = dd.tz || '';
     div.innerHTML = '';
-    if (!ts.length) { const e = document.createElement('div'); e.className = 'hint'; e.textContent = 'No tasks yet.'; div.appendChild(e); return; }
+    const make = (tag, cls, text) => { const x = document.createElement(tag); x.className = cls; if (text) x.textContent = text; return x; };
+    if (!ts.length) { div.appendChild(make('div', 'hint', 'No tasks yet.')); return; }
+    const st = tEl('taskStatus');
     ts.forEach(t => {
-      const phone = t.runs_on === 'phone';
-      const row = document.createElement('div'); row.className = 'row';
-      const info = document.createElement('div');
-      const b = document.createElement('b'); b.textContent = t.name + (t.running ? ' (running)' : t.enabled || !(t.cron || t.run_at) ? '' : ' (paused)');
-      info.appendChild(b);
-      const meta = document.createElement('div'); meta.className = 'hint';
-      const where = phone ? 'on ' + (t.device || 'a phone') : t.runs_on === 'server_phone' ? 'server, then phone' : 'server';
-      const last = t.last_ts || t.last_fire ? 'last: ' + (t.last_fire || new Date(t.last_ts * 1000).toLocaleString()) + ' \u2192 ' + ((t.last_result || '').slice(0, 160) || 'no result') + (t.last_model ? ' | ' + t.last_model : '') : 'never fired';
-      meta.textContent = [t.run_at ? 'once, ' + new Date(t.run_at * 1000).toLocaleString() : t.cron || 'only when started by hand', where, last].join(' | ');
-      info.appendChild(meta);
-      row.appendChild(info);
-      const st = tEl('taskStatus');
-      const mk = (label, fn) => { const x = document.createElement('button'); x.textContent = label; x.style.marginLeft = '6px'; x.onclick = fn; row.appendChild(x); };
-      if (phone) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = 'Change it in the app.'; row.appendChild(h); }
-      else {
-        if (!t.running) mk('Run now', async () => { await taskPost('api/tasks/run', { id: t.id }, st, 'Started. Its answer appears in the chat \u201cTask: ' + t.name + '\u201d.'); loadTasks(); });
-        mk('Edit', () => { taskForm(t); st.textContent = ''; tEl('taskName').focus(); });
-        if (t.cron || t.run_at) mk(t.enabled ? 'Pause' : 'Resume', async () => { await taskPost('api/tasks', { id: t.id, name: t.name, cron: t.cron, run_at: t.run_at, prompt: t.prompt, enabled: t.enabled ? 0 : 1, base: t.updated_at }, st, 'Saved.'); loadTasks(); });
+      const phone = t.runs_on === 'phone', planned = !!(t.cron || t.run_at);
+      const card = make('div', 'taskCard' + (planned && !t.enabled ? ' off' : '')), top = make('div', 'taskTop'), info = make('div', '');
+      info.append(make('b', '', t.name), make('div', 'taskWhen', taskWords(t.cron, t.run_at) + (planned && !t.enabled ? ' \u00b7 off' : '')));
+      top.appendChild(info);
+      if (planned && !phone) {
+        const sw = make('input', 'switch'); sw.type = 'checkbox'; sw.checked = !!t.enabled; sw.setAttribute('role', 'switch'); sw.setAttribute('aria-label', 'Run \u201c' + t.name + '\u201d on its schedule');
+        sw.onchange = async () => { await taskPost('api/tasks', { id: t.id, name: t.name, cron: t.cron, run_at: t.run_at, prompt: t.prompt, enabled: sw.checked ? 1 : 0, base: t.updated_at }, st, sw.checked ? 'Switched on.' : 'Switched off.'); loadTasks(); };
+        top.appendChild(sw);
       }
-      mk(phone ? 'Remove from list' : 'Delete', async () => {
+      card.append(top, make('div', 'taskText', t.prompt));
+      const facts = [phone ? 'On ' + (t.device || 'a phone') + ', change it in the app' : t.runs_on === 'server_phone' ? 'Server, then phone' : 'Server'];
+      if (t.running) facts.push('Running now\u2026'); else if (t.next_run) facts.push('Next run ' + taskAgo(t.next_run));
+      if (t.last_ts) facts.push('Last run ' + taskAgo(t.last_ts) + (t.last_model ? ' with ' + t.last_model : ''));
+      card.appendChild(make('div', 'hint', facts.join(' \u00b7 ')));
+      if (t.last_ts && t.last_result) card.appendChild(make('div', 'taskText', '\u201c' + t.last_result + '\u201d'));
+      const acts = make('div', 'taskActs'), mk = (label, cls, fn) => { const x = make('button', cls, label); x.onclick = fn; acts.appendChild(x); };
+      if (!phone) {
+        if (!t.running) mk('Run now', '', async () => { await taskPost('api/tasks/run', { id: t.id }, st, 'Started. Its answer appears in the chat \u201cTask: ' + t.name + '\u201d.'); loadTasks(); });
+        mk('Edit', '', () => { st.textContent = ''; taskForm(t); });
+      }
+      mk(phone ? 'Remove from list' : 'Delete', 'del', async () => {
         if (!confirm(phone ? 'Remove "' + t.name + '" from this list? It stays on the phone, and comes back here when that phone syncs.' : 'Delete task "' + t.name + '"? Its conversation stays.')) return;
         await taskPost('api/tasks/delete', { id: t.id }, st, 'Deleted.');
         if (taskState.edit && taskState.edit.id === t.id) taskForm(null);
         loadTasks();
       });
-      div.appendChild(row);
+      card.appendChild(acts); div.appendChild(card);
     });
   } catch (e) { div.innerHTML = '<div class="status">Tasks: could not load.</div>'; }
 }
-['taskWhen', 'taskRunsOn', 'taskOwnBackups'].forEach(id => tEl(id).addEventListener('change', taskFormShow));
-tEl('taskCancelBtn').onclick = () => { taskForm(null); tEl('taskStatus').textContent = ''; };
+tEl('taskForm').addEventListener('input', taskFormShow);
+tEl('taskNewBtn').onclick = () => { tEl('taskStatus').textContent = ''; taskForm({}); };
+tEl('taskCancelBtn').onclick = () => taskForm(null);
 tEl('taskAddBtn').onclick = async () => {
-  const st = tEl('taskStatus'), t = taskState.edit, once = tEl('taskWhen').value === 'once';
-  const at = once && tEl('taskOnce').value ? new Date(tEl('taskOnce').value).getTime() / 1000 : null;
-  const body = { name: tEl('taskName').value.trim(), cron: once ? '' : tEl('taskCron').value.trim(), run_at: at, prompt: tEl('taskPrompt').value.trim(),
-                 enabled: t && !(once && at !== t.run_at) ? t.enabled : 1, runs_on: tEl('taskRunsOn').value,
+  const st = tEl('taskFormStatus'), t = taskState.edit, when = tEl('taskWhen').value, once = when === 'once', manual = when === 'manual';
+  const at = once && tEl('taskOnce').value ? new Date(tEl('taskOnce').value).getTime() / 1000 : null, cron = once || manual ? '' : taskCronNow();
+  const planned = t && (t.cron || t.run_at) && !(once && at !== t.run_at);
+  const body = { name: tEl('taskName').value.trim(), cron: cron, run_at: at, prompt: tEl('taskPrompt').value.trim(), manual: manual,
+                 enabled: planned ? t.enabled : 1, runs_on: tEl('taskRunsOn').value,
                  model: taskRefs(tEl('taskModel'))[0] || null, backups: tEl('taskOwnBackups').checked ? taskRefs(tEl('taskBackups')) : null };
   if (body.runs_on === 'server_phone') body.wait_minutes = parseInt(tEl('taskWait').value, 10) || 15;
-  if (!body.name || !(once ? at : body.cron) || !body.prompt) { st.textContent = 'Name, time and prompt are all required.'; return; }
+  if (!body.name || !body.prompt) { st.textContent = 'Give it a name, and say what it should do.'; return; }
+  if (!manual && !(once ? at : cron)) { st.textContent = when === 'weekly' ? 'Choose at least one day.' : 'Say when it should run.'; return; }
   if (once && at < Date.now() / 1000 - 60 && !(t && t.run_at === at)) { st.textContent = 'That time is in the past.'; return; }
   if (t) { body.id = t.id; body.base = t.updated_at; }
-  if (await taskPost('api/tasks', body, st, t ? 'Saved.' : 'Added.')) taskForm(null);
+  if (await taskPost('api/tasks', body, st, '')) { taskForm(null); tEl('taskStatus').textContent = t ? 'Saved.' : 'Added.'; }
   loadTasks();
 };
 tEl('taskDefaultsBtn').onclick = () => taskPost('api/tasks/defaults', { backups: taskRefs(tEl('taskDefaults')) }, tEl('taskDefaultsStatus'), 'Saved.');
