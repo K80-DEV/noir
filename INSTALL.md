@@ -14,7 +14,7 @@ lives at `updates/<version>/cairn.py` inside its tag, and its bytes are
 attested by the signed manifest that shipped with it
 (`updates/manifest.json` at that tag):
 ```bash
-curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7m/updates/0.7m/cairn.py
+curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7n/updates/0.7n/cairn.py
 sha256sum cairn.py
 # expected: 40365a220627e21bf044e6d7c5223cb04a4701912f81c422a2b1a6c857b8136f  cairn.py (1725112 bytes)
 ```
