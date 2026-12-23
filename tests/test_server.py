@@ -8,12 +8,14 @@ import json
 import re
 import shutil
 import sqlite3
+import ssl
 import subprocess
 import threading
 import time
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_mobile_sync
@@ -45,6 +47,35 @@ class ServerTest(unittest.TestCase):
             row = dict({"id": cid + "-m", "conv_id": cid, "role": "user", "content": "hello", "ts": when}, **message)
             db.execute("INSERT INTO messages(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))),
                        tuple(row.values()))
+
+    # --- certificate for the app ---------------------------------------------
+    def test_the_app_gets_the_certificate_that_the_server_uses(self):
+        noir, folder = self.noir, Path(self.base.scratch.name)
+        cert, key = folder / "fixture.crt", folder / "fixture.key"
+        original = cert.read_text()
+        live = ssl.PEM_cert_to_DER_cert(original)
+        self.addCleanup(cert.write_text, original)
+        # A full chain, with the key in the same file, must give the first certificate only.
+        cert.write_text("a comment\n" + original + original + key.read_text())
+        mode = {"NOIR_TLS_MODE": "external"}
+        with patch.dict("os.environ", mode), patch.object(noir, "_tls_ext_paths", lambda: (str(cert), str(key))), \
+                patch.multiple(noir, TLS_SERVED=False, _TLS_RUNTIME="proxy", _TLS_SERVED_CERT=None, _TLS_SERVED_LEAF=None):
+            status, body = self.send("GET", "/api/tls/app.crt", cookie=self.base.alice)
+            self.assertEqual(status, 409)
+            self.assertIn("Local CA", json.loads(body)["error"])
+            self.assertTrue(noir._tls_wire(SimpleNamespace()))
+            status, body = self.send("GET", "/api/tls/app.crt", cookie=self.base.alice)
+            self.assertEqual((status, ssl.PEM_cert_to_DER_cert(body.decode())), (200, live))
+            self.assertEqual((body.count(b"BEGIN"), b"PRIVATE" in body), (1, False))
+            self.assertEqual(json.loads(self.send("GET", "/api/tls/app")[1]), {"ready": True, "problem": None})
+            self.assertEqual(self.send("GET", "/api/tls/app.crt", cookie="none=1")[0], 401)
+            # A new certificate is on disk, but the server still uses the old one.
+            cert.write_text(original.replace("A", "B", 1))
+            status, body = self.send("GET", "/api/tls/app.crt")
+            self.assertEqual(status, 409)
+            self.assertIn("Restart", json.loads(body)["error"])
+            cert.unlink()
+            self.assertEqual(self.send("GET", "/api/tls/app.crt")[0], 409)
 
     # --- backups -------------------------------------------------------------
     def fill(self):

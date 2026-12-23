@@ -21477,6 +21477,10 @@ body{padding-left:276px}
   <div class="hint">Building runs in batches (up to 240 per click) - press again until it says complete. Changing or clearing the model id discards old vectors on save.</div>
 </div>
 
+<div class="card" id="appCard" data-sec="personal">
+  <h2>NOIR app</h2>
+  <div class="hint" id="appBody">Loading&hellip;</div>
+</div>
 <div class="card" id="mcpCard" data-sec="admin">
   <h2>MCP Servers</h2>
   <div class="hint">Model Context Protocol servers over stdio (npx / uvx style). One JSON array: <b>[{"name":"files","command":"npx","args":["-y","some-mcp-server"],"env":{"KEY":"..."}}]</b> - server names are a-z 0-9 _ - (no double underscore), max 8 servers. Their tools appear to the agent automatically as mcp__servername__toolname. <b>Every server runs ON THIS BOX with NOIR's own permissions - only define servers you trust.</b></div>
@@ -22618,6 +22622,27 @@ async function loadTlsCard() {
     '<div class="row"><button class="btn" onclick="tlsSaveCert()">Validate + install existing cert</button> <button class="btn" onclick="tlsRestart()">Restart daemon</button> <span id="tlsCertMsg" style="font-size:12px"></span></div>' +
     (s.cert ? '<div class="hint" style="margin-top:8px">Cert on disk: <code>' + esc(s.cert) + '</code> &middot; ' + (s.cert_valid ? 'valid, not expired' : '<b>' + esc(s.cert_error || 'not valid') + '</b>') + '</div>' : '');
 }
+async function loadAppCard() {
+  const el = document.getElementById('appBody'); if (!el) return;
+  let s = null;
+  try { const r = await fetch('api/tls/app', {credentials:'same-origin'}); if (r.ok) s = await r.json(); } catch (e) {}
+  el.textContent = '';
+  const add = (tag, text, to) => { const n = document.createElement(tag); n.textContent = text; (to || el).appendChild(n); return n; };
+  if (!s || !s.ready) { add('p', s ? s.problem : 'The connection status is unavailable.'); return; }
+  add('p', 'Open this page on your phone to sync the app with this server. The download contains no key and no password.');
+  const steps = add('ol', ''); steps.style.cssText = 'padding-left:22px;line-height:2';
+  const link = add('a', 'Download certificate for the NOIR app', add('li', '', steps));
+  // Browsers stop a normal download while they do not trust the server yet. The page may still read the file.
+  let file = null;
+  try { const r = await fetch('api/tls/app.crt', {credentials:'same-origin'}); if (r.ok) file = await r.blob(); } catch (e) {}
+  link.className = 'btn'; link.style.textDecoration = 'none'; link.download = 'noir-app.crt';
+  link.href = file ? URL.createObjectURL(file) : 'api/tls/app.crt';
+  add('li', 'In the app, open Settings, Data Control, NOIR Sync. Choose the file as the server certificate.', steps);
+  const third = add('li', 'Enter this address: ', steps);
+  add('code', new URL('.', location.href).href.slice(0, -1), third);
+  add('li', 'Sign in with your NOIR username and password.', steps);
+  add('p', 'Use the address that your phone uses, for example over your VPN. When the certificate is renewed, download it again.');
+}
 async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'saved - restart the daemon to apply' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
 async function tlsGenerate() { tlsMsg('tlsGenMsg', null, 'generating (RSA keygen can take a few seconds)...'); const r = await tlsPost({action: 'generate', san: document.getElementById('tlsSan').value}); tlsMsg('tlsGenMsg', r.st === 200, r.st === 200 ? ('issued for: ' + ((r.j.sans || []).join(', ')) + (r.j.ca_created ? ' - new CA created' : ' - existing CA kept')) : ('failed: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
 async function tlsSaveCert() { tlsMsg('tlsCertMsg', null, 'validating pair...'); const r = await tlsPost({action: 'save-cert', cert: document.getElementById('tlsCert').value, key: document.getElementById('tlsKey').value}); tlsMsg('tlsCertMsg', r.st === 200, r.st === 200 ? 'pair valid, saved, mode=external - restart to serve it' : ('rejected: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
@@ -23215,7 +23240,7 @@ const s$ = (id) => document.getElementById(id);
 const SEC_PAGES = [
   ["AI model", ["Model", "Advanced — model parameters", "Compaction"]],
   ["Persona & memory", ["Your persona", "Conversation memory", "Your Memory Files", "Your Skills", "System prompt", "Tier 0 — the constitution"]],
-  ["Tools & connections", ["Tools", "Web Search", "Media generation", "MCP Servers", "Connectors", "Scheduled Tasks"]],
+  ["Tools & connections", ["NOIR app", "Tools", "Web Search", "Media generation", "MCP Servers", "Connectors", "Scheduled Tasks"]],
   ["Passwords & approvals", ["Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Backup & data", ["Backup & Restore", "Export / Import"]],
@@ -24004,7 +24029,7 @@ document.getElementById('tzSaveBtn').onclick = async () => {
   } catch (e) { st.textContent = '\u2717 network'; }
 };
 loadTasks();
-loadSettings(); loadMemory(); loadSkills(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadTlsCard(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
+loadSettings(); loadMemory(); loadSkills(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
 </script>
 </body>
 </html>
@@ -25983,6 +26008,28 @@ class MaraHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", 'attachment; filename="cairn-local-ca.crt"')  # static name (P1-E/J class: name is never data-derived here)
             self.end_headers()
             self.wfile.write(_r4b)
+        elif path in ("/api/tls/app", "/api/tls/app.crt"):
+            # The certificate that the NOIR app pins. Every visitor of an HTTPS
+            # socket receives it in the handshake, so it is no secret.
+            u = self._auth_user()
+            if not u or u["status"] != "active":
+                self._json(401, {"error": "authentication required"})
+                return
+            cert, problem = _tls_app_cert()
+            if path == "/api/tls/app":
+                self._json(200, {"ready": problem is None, "problem": problem})
+                return
+            if problem:
+                self._json(409, {"error": problem})
+                return
+            data = cert.encode("ascii")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", 'attachment; filename="noir-app.crt"')
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
         elif path == "/api/setup/tiers":
             # F29/R3: tier walkthrough catalog for the wizard's Personality step (Q5).
             # READ-ONLY: writes go through the EXISTING owner endpoints, so this adds
@@ -31437,6 +31484,7 @@ TLS_MODES = ("proxy", "local", "external")
 TLS_SERVED = False            # True only when main() wrapped the live socket
 _TLS_RUNTIME = "proxy"        # mode actually in effect since boot
 _TLS_SERVED_CERT = None       # cert path the live socket serves (None = plain)
+_TLS_SERVED_LEAF = None       # its first certificate as PEM text, read when the socket started
 def _tls_mode():
     # env NOIR_TLS_MODE is the operator lock (wins over the UI; keeps systemd
     # authority honest on managed boxes); the owner settings row is the UI path.
@@ -31457,6 +31505,24 @@ def _tls_active_pair():
         if c and k and os.path.exists(c) and os.path.exists(k):
             return (c, k)
     return (None, None)
+def _tls_leaf(path):
+    """The server's own certificate from a PEM file, without the chain or a key."""
+    import re as _re
+    with open(path, encoding="ascii", errors="replace") as f:
+        found = _re.search(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", f.read())
+    return found.group(0) + "\n" if found else None
+def _tls_app_cert():
+    """(certificate, None) for the NOIR app, or (None, what to do first)."""
+    if not TLS_SERVED or not _TLS_SERVED_LEAF:
+        return None, ("The app needs HTTPS from NOIR itself. The owner can turn it on in Settings > Connection & TLS: "
+                      "generate a certificate, choose Local CA, apply it and restart NOIR.")
+    try:
+        saved = _tls_leaf(_TLS_SERVED_CERT)
+    except OSError:
+        saved = None
+    if saved != _TLS_SERVED_LEAF or _tls_active_pair()[0] != _TLS_SERVED_CERT:
+        return None, "The certificate changed. Restart NOIR first, then download it."
+    return _TLS_SERVED_LEAF, None
 def _tls_ctx_from(cert, key):
     import ssl as _r4_ssl
     ctx = _r4_ssl.SSLContext(_r4_ssl.PROTOCOL_TLS_SERVER)
@@ -31525,6 +31591,7 @@ HELP_BODIES["tls"] = """<p>This daemon speaks <b>plain HTTP to itself</b> and le
 <ol>
 <li>Settings &rsaquo; TLS &rsaquo; choose <b>Local CA</b> &rarr; <b>Generate</b>. This creates a 10-year CA and a ~2-year host certificate with SubjectAltNames for localhost, this hostname, hostname.local, and 127.0.0.1 - plus any extra names or addresses you type in (bare hostnames and IPs, comma-separated).</li>
 <li>Download <code>ca.crt</code> from the card (every signed-in account can fetch it; it is a public certificate, the private half never leaves the box - the TLS directory is mode 0700 and keys are 0600).</li>
+<li>The NOIR app does not use <code>ca.crt</code>. Get its certificate in Settings &rsaquo; Tools &amp; connections &rsaquo; NOIR app.</li>
 <li>Install <code>ca.crt</code> on each device:</li>
 </ol>
 <pre><code># Windows (PowerShell, as Administrator)
@@ -31830,7 +31897,7 @@ def _tls_wire(server):
     _tls_ctx is set on the server for _BoundedHTTPServer._worker to use). Raises RuntimeError BEFORE the socket serves when a
     TLS mode cannot deliver TLS on a non-loopback bind - the address that was
     HTTPS yesterday must never be HTTP today."""
-    global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
+    global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT, _TLS_SERVED_LEAF
     _cert, _key = _tls_active_pair()
     _TLS_RUNTIME = _tls_mode()
     if _TLS_RUNTIME == "proxy":
@@ -31844,6 +31911,7 @@ def _tls_wire(server):
             server._tls_ctx = _tls_ctx_from(_cert, _key)
             TLS_SERVED = True
             _TLS_SERVED_CERT = _cert
+            _TLS_SERVED_LEAF = _tls_leaf(_cert)
             log.info("TLS: mode=%s serving HTTPS on %s:%d (cert %s)", _TLS_RUNTIME, HOST, PORT, _cert)
             return True
         except Exception as _h8e:
