@@ -1441,6 +1441,85 @@ def init_db():
         db.commit()
 
 # ─── API Key ─────────────────────────────────────────────────────────────────
+# The short NOIR intro on the sign-in page and the chat. It is off in the markup and
+# switched on by its own script, so it cannot cover a page whose script did not run.
+NOIR_SPLASH = """
+<style>
+#nsp{display:none;position:fixed;inset:0;z-index:2147483000;background:#05070d;color:#f2f2f8;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;overflow:hidden;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;-webkit-user-select:none;user-select:none}
+#nsp.on{display:flex}
+#nsp.out{opacity:0;transition:opacity .22s ease-out}
+#nsp:after{content:"";position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(5,7,13,.28) 0 1px,transparent 1px 3px)}
+#nsp .nsp-m{text-align:center;animation:nsp-g .2s steps(4) .34s 1,nsp-g .16s steps(3) .86s 1}
+#nsp svg{display:block;width:min(46vw,210px);height:auto;margin:0 auto 18px;filter:drop-shadow(0 0 9px rgba(255,59,92,.65))}
+#nsp ellipse{stroke-dasharray:100;stroke-dashoffset:100;animation:nsp-d .42s cubic-bezier(.4,0,.2,1) forwards}
+#nsp .nsp-c{transform-origin:50px 50px;animation:nsp-p .3s ease-out both}
+#nsp .nsp-w{height:1.3em;margin:0;font-size:34px;line-height:1.3;font-weight:700;letter-spacing:.34em;text-indent:.34em;white-space:nowrap;text-shadow:0 0 14px rgba(255,59,92,.45)}
+#nsp i{font-style:normal;color:#ff3b5c}
+#nsp .nsp-a{color:#00e5ff}
+#nsp .nsp-b{color:#ff2d95}
+#nsp .nsp-x{height:3.4em;margin:12px 0 0;font-size:12px;line-height:1.7;letter-spacing:.17em;text-transform:uppercase;color:#a9adc0;white-space:pre-line}
+@keyframes nsp-d{to{stroke-dashoffset:0}}
+@keyframes nsp-p{from{transform:scale(0)}to{transform:scale(1)}}
+@keyframes nsp-g{0%{filter:drop-shadow(7px 0 #ff2d95) drop-shadow(-7px 0 #00e5ff);transform:translateX(-4px)}50%{filter:drop-shadow(-5px 0 #ff2d95) drop-shadow(5px 0 #00e5ff);transform:translateX(5px)}100%{filter:none;transform:none}}
+</style>
+<div id="nsp" aria-hidden="true"><div class="nsp-m">
+<svg viewBox="0 0 100 100" fill="none" stroke="#ff3b5c" stroke-width="2.5">
+<ellipse cx="50" cy="50" rx="36" ry="13" pathLength="100"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" pathLength="100" transform="rotate(72 50 50)" style="animation-delay:.05s"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" pathLength="100" transform="rotate(144 50 50)" style="animation-delay:.1s"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" pathLength="100" transform="rotate(216 50 50)" style="animation-delay:.15s"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" pathLength="100" transform="rotate(288 50 50)" style="animation-delay:.2s"/>
+<circle class="nsp-c" cx="50" cy="50" r="11"/>
+<circle class="nsp-c" cx="50" cy="50" r="4" fill="#ff3b5c" stroke="none"/>
+</svg>
+<p class="nsp-w"></p><p class="nsp-x"></p>
+</div></div>
+<script>
+(function(){ try {
+  var el = document.getElementById("nsp");
+  var done = false;
+  // Once per tab. Without storage it would replay on every page, so it stays off.
+  if (sessionStorage.getItem("noir-splash") || matchMedia("(prefers-reduced-motion: reduce)").matches || document.visibilityState === "hidden") { el.remove(); return; }
+  sessionStorage.setItem("noir-splash", "1");
+  function end(now) {
+    if (done) return;
+    done = true;
+    document.removeEventListener("keydown", skip, true);
+    el.className = "on out";
+    setTimeout(function(){ el.remove(); }, now ? 0 : 230);
+  }
+  function skip() { end(true); }
+  el.addEventListener("click", skip);
+  document.addEventListener("keydown", skip, true);
+  el.className = "on";
+  var word = el.querySelector(".nsp-w"), exp = el.querySelector(".nsp-x");
+  var letters = "NOIR", junk = "X0#/7Z1K%", text = "Network of Ongoing|Intelligence and Recall", t0 = performance.now();
+  function paint(parent, s, cls) { var n = document.createElement(cls === "r" ? "i" : "span"); if (cls && cls !== "r") n.className = cls; n.textContent = s; parent.appendChild(n); }
+  function frame(now) {
+    if (done) return;
+    var t = now - t0, i, c;
+    word.textContent = "";
+    for (i = 0; i < 4; i++) {
+      var start = 260 + i * 65;
+      if (t < start) paint(word, "  ");
+      else if (t < start + 220) { paint(word, junk.charAt((Math.floor(t / 60) * 5 + i * 3) % junk.length), i % 2 ? "nsp-b" : "nsp-a"); paint(word, " "); }
+      else { paint(word, letters.charAt(i)); paint(word, ".", "r"); }
+    }
+    var n = Math.max(0, Math.floor((t - 620) / 11));
+    exp.textContent = "";
+    for (i = 0; i < Math.min(n, text.length); i++) {
+      c = text.charAt(i);
+      if (c === "|") exp.appendChild(document.createElement("br"));
+      else paint(exp, c, letters.indexOf(c) >= 0 ? "r" : "");
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  setTimeout(end, 1300);
+} catch (e) { var x = document.getElementById("nsp"); if (x) x.remove(); } })();
+</script>
+"""
+
 WEB_UI_AUTH_TMPL = """
 <!doctype html>
 <html lang="en"><head>
@@ -1565,6 +1644,7 @@ var host = (location.hostname || "").toLowerCase();
 </body>
 </html>
 """
+WEB_UI_AUTH_TMPL = WEB_UI_AUTH_TMPL.replace("\n<body>\n", "\n<body>\n" + NOIR_SPLASH, 1)
 
 # ─── S06 Share Clones (0.6q) ────────────────────────────────────────────────
 # Design canon: MaraDen/share-clones-design-20260924.md (sha f55a9ab9e6922a).
@@ -20857,6 +20937,7 @@ if ('serviceWorker' in navigator) {
 </body>
 </html>
 """
+WEB_UI_CHAT = WEB_UI_CHAT.replace("\n<body>\n", "\n<body>\n" + NOIR_SPLASH, 1)
 
 # ─── HTTP Handler ────────────────────────────────────────────────────────────
 WEB_UI_LOCKBOX = """
