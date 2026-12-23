@@ -323,6 +323,10 @@ class ServerTest(unittest.TestCase):
             result = subprocess.run(["node", "-e", check], input=json.dumps(scripts), text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, path + result.stderr[:400])
 
+    def test_splash_is_on_the_sign_in_page_and_the_chat_only(self):
+        for path, cookie, count in (("/login", "none=1", 1), ("/", None, 1), ("/settings", None, 0)):
+            status, page = self.send("GET", path, cookie=cookie)
+            self.assertEqual((status, page.count(b'id="nsp"')), (200, count), path)
 
     def test_every_chat_can_be_listed_and_found(self):
         for number in range(130):
