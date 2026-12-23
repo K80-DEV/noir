@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7n",
+  "version": "0.7o",
   "min_allowed_version": "0.6",
-  "nonce": 31,
-  "released_utc": "2026-12-23T19:51:50Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7n/",
+  "nonce": 32,
+  "released_utc": "2026-12-23T23:21:59Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7o/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "8e5eec727840524b82f3e3b865a5b40ae53573c0fe652e5ef904dab978b61f6d",
-      "bytes": 1765960
+      "sha256": "c984a51e1926a6ba3e7362106b328f78bb9f0e6657ed38575220279b860f827e",
+      "bytes": 1841700
     }
   ],
-  "notes": "NOIR 0.7n - command requests to the NOIR app as push messages, Chutes as a model provider, and the app's NOIR Sync entry moved into the main settings list. Push (UnifiedPush) is off until the user chooses a push app; each message is encrypted for that one phone (RFC 8291) and signed by the server (RFC 8292) and padded; the provider sees only that and when one was sent. A push host on a private address is used only when the owner allows that host and port; public push servers need HTTPS and redirects are not followed. New table push_devices, created by the daemon itself. Needs python3-cryptography, which encrypted backups already use. Nonce 31.",
-  "sig": "glJ2lwqXvpMFSRRCXWgct0pyOAoUn4rS4fVBg1cETKDkZZaoeTnhms666rONEuXPIFGQdfRelt6q4qB633XyCw=="
+  "notes": "NOIR 0.7o - shared tasks, backup models, web MCP servers, Kai import, usage and cache share, tidier settings. Tasks run on the server, the phone, or server-then-phone with claim-first so both sides never run one; backup models carry on without repeating tools and local-to-cloud needs your OK. MCP entries may carry a url (streamable HTTP or SSE) for owners and admins; redirects are not followed and headers never go over plain HTTP to the internet. Kai exports import chats, memories and the system prompt; Claude imports keep what the user wrote again - re-import older Claude exports. Usage shows the cache share per model and day and marks what Anthropic should cache. New tables task_runs and usage_days and new columns on tasks and messages, created by the daemon at start; take a backup before updating, and update the server before the app. Nonce 32.",
+  "sig": "LamOxtkQ1Nu4Ktot2n5TQ79q3DpBxDU+lfXUFKlvva7OR6qIlrGOJOUJr7VXnzanBp3TzqZSpu8RedZ6JF2MDw=="
 }
