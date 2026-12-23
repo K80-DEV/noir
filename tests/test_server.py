@@ -1,6 +1,8 @@
 """Checks for backups, command approval and the chat list, with NOIR's real server and schema."""
+import base64
 import contextlib
 import http.client
+import http.server
 import io
 import json
 import re
@@ -11,6 +13,7 @@ import threading
 import time
 import unittest
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import test_mobile_sync
@@ -327,6 +330,132 @@ class ServerTest(unittest.TestCase):
         for path, cookie, count in (("/login", "none=1", 1), ("/", None, 1), ("/settings", None, 0)):
             status, page = self.send("GET", path, cookie=cookie)
             self.assertEqual((status, page.count(b'id="nsp"')), (200, count), path)
+
+    def model_server(self, answer):
+        """A stand-in for the user's own OpenAI-compatible server. Returns the list of requests it gets."""
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(handler):
+                seen.append(json.loads(handler.rfile.read(int(handler.headers["Content-Length"]))))
+                status, kind, body = answer()
+                handler.send_response(status)
+                handler.send_header("Content-Type", kind)
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def log_message(handler, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for key, value in (("model_provider", "custom"), ("model", "qwen4"),
+                           ("model_custom", "http://127.0.0.1:%d/v1" % server.server_port)):
+            self.noir.set_setting(key, value, "owner")
+        return seen
+
+    def test_the_model_gets_the_whole_video_only_when_the_user_chose_it(self):
+        noir, clip, kind = self.noir, b"\0\0\0\x18ftypmp42" + b"v" * 50000, {"Content-Type": "application/json"}
+        reply = [200, "text/event-stream", b'data: {"choices":[{"delta":{"content":"A cat."}}]}\n\ndata: [DONE]\n\n']
+        owner = patch.object(noir, "DAEMON_OWNER", "owner")   # Only the owner may use a server on this machine.
+        owner.start()
+        self.addCleanup(owner.stop)
+        seen = self.model_server(lambda: reply)
+        cid = "11111111-2222-4333-8444-555555555555"
+
+        def attach(source, mime="video/mp4", name="clip.mp4"):
+            status, answer = self.send("POST", "/api/upload", json.dumps({
+                "conversation_id": cid, "name": name, "mime": mime, "source": source,
+                "data": base64.b64encode(clip).decode()}), kind)
+            self.assertEqual(status, 200, answer)
+            return json.loads(answer)["id"]
+
+        def chat(text, *ids):
+            count = len(seen)
+            status, answer = self.send("POST", "/api/chat", json.dumps(
+                {"conversation_id": cid, "message": text, "attachments": ids}), kind)
+            self.assertEqual(status, 200, answer)
+            turn = [r for r in seen[count:] if any(text in json.dumps(m) for m in r["messages"])]
+            return answer.decode(), [p for m in turn[0]["messages"] if isinstance(m["content"], list) for p in m["content"]]
+
+        videos = [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + base64.b64encode(clip).decode()}}]
+        def sent(parts):
+            return [p for p in parts if p["type"] != "text"]
+
+        # A file that only calls itself a video, and a raw file, stay notes.
+        _, parts = chat("Look at these files", attach("file"), attach("video", "text/html", "x.html"))
+        self.assertEqual(sent(parts), [])
+        full = attach("video")
+        answer, parts = chat("What is in this clip?", full)
+        self.assertIn("A cat.", answer)
+        self.assertEqual(sent(parts), videos)
+        # The model still sees it for the next question.
+        self.assertEqual(sent(chat("What colour is it?")[1]), videos)
+        # A server that can't take video says so in the chat, and the user can stop sending it.
+        reply[:] = [400, "application/json", b'{"error":{"message":"this model does not support video input"}}']
+        self.assertIn("does not support video", chat("And now?")[0])
+        reply[:] = [200, "text/event-stream", b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n']
+        stop = {"id": full}
+        self.assertEqual(self.send("POST", "/api/attachments/stop-video", json.dumps(stop), kind, "x=1")[0], 401)
+        self.assertEqual(self.send("POST", "/api/attachments/stop-video", json.dumps(stop), kind, self.base.alice)[0], 404)
+
+        # An archive keeps the choice. The Android app reads the same field.
+        path, _, _ = noir._build_cairn_export("owner", only_id=cid)
+        try:
+            with zipfile.ZipFile(path) as archive:
+                metas = [json.loads(m["attachmentMeta"]) for m in json.loads(archive.read("conversations.json"))["messages"]
+                         if m.get("attachmentMeta")]
+                items = [i for m in metas for i in m["items"]]
+                self.assertEqual([i.get("full_video_ms") is not None for i in items if i["type"] == "video"], [True])
+                noir._import_cairn_archive(archive, "alice", False)
+        finally:
+            Path(path).unlink()
+        with contextlib.closing(sqlite3.connect(noir.DB_PATH)) as db:
+            copies = [json.loads(r[0]) for r in db.execute(
+                "SELECT m.attachments FROM messages m JOIN conversations c ON c.id=m.conv_id"
+                " WHERE c.user_id='alice' AND m.attachments LIKE '%full_video%'")]
+        self.assertEqual([[a["full_video"] for a in atts] for atts in copies], [[True]])
+
+        self.assertEqual(self.send("POST", "/api/attachments/stop-video", json.dumps(stop), kind)[0], 200)
+        self.assertEqual(sent(chat("Tell me a story")[1]), [])
+
+    def test_a_video_from_the_app_reaches_the_local_model_through_noir(self):
+        noir, token = self.noir, "fixture-v1-token"
+        reply = [200, "application/json", b'{"choices":[{"message":{"content":"A cat."}}]}']
+        original = noir.get_setting
+        with patch.object(noir, "DAEMON_OWNER", "owner"), patch.object(
+                noir, "get_setting", lambda key, *a, **k: token if key == "v1_token" else original(key, *a, **k)):
+            seen = self.model_server(lambda: reply)
+            messages = [{"role": "user", "content": [
+                {"type": "text", "text": "What is this?"},
+                {"type": "video_url", "video_url": {"url": "data:video/mp4;base64," + "QUJD" * 2_300_000}}]}]
+            body = json.dumps({"model": "noir", "messages": messages})
+            headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+            status, answer = self.send("POST", "/v1/chat/completions", body, headers, "x=1")
+            self.assertEqual((status, json.loads(answer)["choices"][0]["message"]["content"]), (200, "A cat."))
+            self.assertTrue(seen[-1]["messages"][-1] == messages[0], "The video was changed on its way")
+            reply[:] = [400, "application/json", b'{"error":{"message":"this model does not support video input"}}']
+            status, answer = self.send("POST", "/v1/chat/completions", body, headers, "x=1")
+            self.assertEqual(status, 502)
+            self.assertIn("does not support video", json.loads(answer)["error"]["message"])
+
+    def test_a_long_chat_does_not_resend_every_video(self):
+        noir = self.noir
+        folder = noir.UPLOADS_DIR / "budget-chat"
+        folder.mkdir(parents=True)
+        (folder / "a").write_bytes(b"v" * 3000)
+        item = {"id": "v1", "name": "clip.mp4", "stored_name": "a", "mime": "video/mp4", "size": 3000, "kind": "video",
+                "full_video": True}
+        with patch.object(noir, "INLINE_IMAGE_BUDGET", 2000):
+            allowed = noir._inline_image_allow([{"role": "user", "attachments": json.dumps([item])}])
+        self.assertEqual(allowed, set())
+        self.assertIn("not re-sent", noir.expand_attachment_parts("budget-chat", json.dumps([item]), "", allowed)[0])
+        parts, text = noir.expand_attachment_parts("budget-chat", json.dumps([item]), "")
+        self.assertGreater(noir.messages_token_count([{"content": parts, "_text": text}]),
+                           noir.messages_token_count([{"content": text}]))
 
     def test_every_chat_can_be_listed_and_found(self):
         for number in range(130):
