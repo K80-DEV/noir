@@ -7854,7 +7854,9 @@ def _f18_eligible(t, m_utc):
     w, occ, gap = _f18_wall_info(m_utc, t["owner"])
     if t.get("run_at"):
         late = m_utc.timestamp() - t["run_at"]
-        return w if t.get("last_fire_utc") is None and 0 <= late <= TASK_ONCE_LATE else None
+        # After that time the phone has stepped in, and may not have been able to say so.
+        limit = TASK_ONCE_LATE if t.get("runs_on") != "server_phone" else (t.get("wait_minutes") or 15) * 60 - 1
+        return w if t.get("last_fire_utc") is None and 0 <= late <= limit else None
     if _f18_cron_match(t["cron"], w):
         rp = (t.get("dst_repeat") or "first")
         if rp == "first" and occ == "second":
@@ -7919,6 +7921,7 @@ def _f18_ensure_tasks(db):
 
 # ── Models of a task, and who runs it ────────────────────────────────────
 TASK_BACKUPS_MAX = 8
+TASK_PROMPT_MAX = 16000
 TASK_RUNS_ON = ("server", "phone", "server_phone")
 TASK_ONCE_LATE = 86400     # a one-time task that was missed by more than this does not run any more
 def _task_refs(raw):
@@ -8289,7 +8292,7 @@ def _f18_tick(now=None):
     _cols = ("id", "owner", "name", "cron", "prompt", "enabled", "conv_id",
              "last_fire", "last_result", "last_ts", "created_at",
              "last_fire_utc", "lease_until", "lease_token", "dst_missing", "dst_repeat",
-             "model", "backups", "runs_on", "run_at", "updated_at")
+             "model", "backups", "runs_on", "run_at", "wait_minutes")
     with sqlite3.connect(DB_PATH) as db:
         _f18_ensure_tasks(db)
         # V16 fairness under the 8-per-minute claim cap: oldest latch first,
@@ -8299,7 +8302,7 @@ def _f18_tick(now=None):
             "SELECT id, owner, name, cron, prompt, enabled, conv_id,"
             " last_fire, last_result, last_ts, created_at,"
             " last_fire_utc, lease_until, lease_token, dst_missing, dst_repeat,"
-            " model, backups, runs_on, run_at, updated_at"
+            " model, backups, runs_on, run_at, wait_minutes"
             " FROM tasks WHERE enabled=1 AND runs_on!='phone' ORDER BY last_fire_utc ASC").fetchall()]
         if db.execute("UPDATE tasks SET enabled=0, last_result='missed: NOIR was off at that time' WHERE enabled=1"
                       " AND runs_on!='phone' AND run_at<? AND last_fire_utc IS NULL",
@@ -8519,14 +8522,24 @@ def _u46_post_core(u, body):
         return 400, {"error": str(err)}
     if more.get("run_at"):
         cron = ""
+    elif not cron and body.get("manual") is True:      # runs only when someone starts it
+        enabled = 0
     elif _f18_cron_parse(cron) is None:
         return 400, {"error": "cron must be 5 space-separated fields "
                                 "(minute hour day-of-month month day-of-week); "
                                 "numbers, ranges, comma lists, and */n steps only"}
-    if not prompt or len(prompt) > 4000:
-        return 400, {"error": "prompt required (1-4000 chars)"}
+    if not prompt or len(prompt) > TASK_PROMPT_MAX:
+        return 400, {"error": "prompt required (1-%d chars)" % TASK_PROMPT_MAX}
+    new_id = str(body.get("new_id") or "").strip()     # the app names its own tasks, so sending one twice adds it once
+    if new_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", new_id):
+        return 400, {"error": "invalid task id"}
     with sqlite3.connect(DB_PATH) as db:
         _f18_ensure_tasks(db)
+        if new_id:
+            there = db.execute("SELECT owner FROM tasks WHERE id=?", (new_id,)).fetchone()
+            if there and there[0] != u["username"]:
+                return 400, {"error": "invalid task id"}
+            tid = new_id if there else ""
         if tid:
             row = db.execute("SELECT id, dst_missing, dst_repeat, updated_at, run_at, model, backups FROM tasks WHERE id=? AND owner=?",
                              (tid, u["username"],)).fetchone()
@@ -8546,7 +8559,7 @@ def _u46_post_core(u, body):
                            (u["username"],)).fetchone()[0]
             if n >= F18_MAX_TASKS:
                 return 400, {"error": "task cap is %d" % F18_MAX_TASKS}
-            tid = str(uuid.uuid4())
+            tid = new_id or str(uuid.uuid4())
             db.execute("INSERT INTO tasks (id, owner, name, cron, prompt, enabled, created_at, dst_missing, dst_repeat) VALUES (?,?,?,?,?,?,?,?,?)",
                        (tid, u["username"], name, cron, prompt, enabled, time.time(),
                         dm or "skip", dr or "first"))  # V16 defaults = old implicit behavior
@@ -22422,7 +22435,7 @@ body{padding-left:276px}
   <div class="row"><label>When</label><select id="taskWhen"><option value="cron">Repeats (cron)</option><option value="once">Once</option></select>
     <input id="taskCron" type="text" placeholder="0 7 * * *"><input id="taskOnce" type="datetime-local" hidden>
     <span class="hint" id="taskCronHint">min hour dom mon dow &mdash; e.g. every 15 min: */15 * * * *</span></div>
-  <div class="row"><label>Prompt</label><textarea id="taskPrompt" rows="3" maxlength="4000" style="width:100%" placeholder="What the agent should do when this fires…"></textarea></div>
+  <div class="row"><label>Prompt</label><textarea id="taskPrompt" rows="3" maxlength="16000" style="width:100%" placeholder="What the agent should do when this fires…"></textarea></div>
   <div class="row"><label>Runs on</label><select id="taskRunsOn"><option value="server">Server</option><option value="server_phone">Server, then phone</option></select>
     <span class="hint" id="taskWaitRow" hidden>The phone steps in when it cannot reach the server or the server did not run the task, after <input id="taskWait" type="number" min="1" max="720" value="15" style="max-width:5em"> minutes. If the server is running and only the phone's connection to it is down, both can run the task.</span></div>
   <div class="row"><label>Model</label><div id="taskModel"></div><span class="hint">Empty: the model of your account.</span></div>
@@ -24843,12 +24856,12 @@ async function loadTasks() {
       const phone = t.runs_on === 'phone';
       const row = document.createElement('div'); row.className = 'row';
       const info = document.createElement('div');
-      const b = document.createElement('b'); b.textContent = t.name + (t.running ? ' (running)' : t.enabled ? '' : ' (paused)');
+      const b = document.createElement('b'); b.textContent = t.name + (t.running ? ' (running)' : t.enabled || !(t.cron || t.run_at) ? '' : ' (paused)');
       info.appendChild(b);
       const meta = document.createElement('div'); meta.className = 'hint';
       const where = phone ? 'on ' + (t.device || 'a phone') : t.runs_on === 'server_phone' ? 'server, then phone' : 'server';
       const last = t.last_ts || t.last_fire ? 'last: ' + (t.last_fire || new Date(t.last_ts * 1000).toLocaleString()) + ' \u2192 ' + ((t.last_result || '').slice(0, 160) || 'no result') + (t.last_model ? ' | ' + t.last_model : '') : 'never fired';
-      meta.textContent = [t.run_at ? 'once, ' + new Date(t.run_at * 1000).toLocaleString() : t.cron, where, last].join(' | ');
+      meta.textContent = [t.run_at ? 'once, ' + new Date(t.run_at * 1000).toLocaleString() : t.cron || 'only when started by hand', where, last].join(' | ');
       info.appendChild(meta);
       row.appendChild(info);
       const st = tEl('taskStatus');
@@ -24857,7 +24870,7 @@ async function loadTasks() {
       else {
         if (!t.running) mk('Run now', async () => { await taskPost('api/tasks/run', { id: t.id }, st, 'Started. Its answer appears in the chat \u201cTask: ' + t.name + '\u201d.'); loadTasks(); });
         mk('Edit', () => { taskForm(t); st.textContent = ''; tEl('taskName').focus(); });
-        mk(t.enabled ? 'Pause' : 'Resume', async () => { await taskPost('api/tasks', { id: t.id, name: t.name, cron: t.cron, run_at: t.run_at, prompt: t.prompt, enabled: t.enabled ? 0 : 1, base: t.updated_at }, st, 'Saved.'); loadTasks(); });
+        if (t.cron || t.run_at) mk(t.enabled ? 'Pause' : 'Resume', async () => { await taskPost('api/tasks', { id: t.id, name: t.name, cron: t.cron, run_at: t.run_at, prompt: t.prompt, enabled: t.enabled ? 0 : 1, base: t.updated_at }, st, 'Saved.'); loadTasks(); });
       }
       mk(phone ? 'Remove from list' : 'Delete', async () => {
         if (!confirm(phone ? 'Remove "' + t.name + '" from this list? It stays on the phone, and comes back here when that phone syncs.' : 'Delete task "' + t.name + '"? Its conversation stays.')) return;

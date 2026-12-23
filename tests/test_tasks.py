@@ -203,6 +203,9 @@ class TasksTest(unittest.TestCase):
         again = {"id": tid, "name": "Log", "prompt": "Look", "run_at": now.timestamp() - 60}
         self.assertEqual(200, self.ask(again)[0])
         self.assertEqual(1, len(self.tick(now)))
+        taken = self.add(cron="", run_at=now.timestamp() - 1200, runs_on="server_phone")
+        self.assertEqual([], self.tick(now))
+        self.assertEqual(200, self.ask({"id": taken}, "/delete")[0])
         late = self.add(cron="", run_at=now.timestamp() - 3 * 86400)
         self.assertEqual([], self.tick(now))
         self.assertIn("missed", self.task(late)["last_result"])
@@ -216,6 +219,16 @@ class TasksTest(unittest.TestCase):
         after = self.task(tid)
         self.assertEqual(("New", {"provider": "", "model": "m"}, 9), (after["name"], after["model"], after["wait_minutes"]))
         self.assertNotIn("lease_token", after)
+
+    def test_a_task_that_only_runs_by_hand(self):
+        tid = self.add(cron="", manual=True)
+        self.assertEqual(("", 0), (self.task(tid)["cron"], self.task(tid)["enabled"]))
+
+    def test_the_app_names_its_own_tasks(self):
+        name = "0b0f7a52-1111-4222-8333-444455556666"
+        self.assertEqual([name, name], [self.add(new_id=name), self.add(new_id=name, name="Again")])
+        self.assertEqual(["Again"], [t["name"] for t in self.listed()["tasks"]])
+        self.assertEqual(400, self.ask({"name": "a", "cron": "* * * * *", "prompt": "p", "new_id": "../x"})[0])
 
     def test_only_sound_values_and_only_the_owner(self):
         for bad in ({"runs_on": "moon"}, {"wait_minutes": 0}, {"model": {"model": ""}}, {"model": {"provider": "x", "model": "y"}},
