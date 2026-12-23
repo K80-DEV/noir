@@ -15995,7 +15995,7 @@ def _tool_stop_shell_job(args: dict, username=None) -> str:
 #
 # Wire formats:
 #   OAI-compat (featherless, openai, openrouter, gemini, groq, mistral,
-#   together, custom): POST {base}/chat/completions, Bearer auth, OAI SSE.
+#   together, chutes, custom): POST {base}/chat/completions, Bearer auth, OAI SSE.
 #   Anthropic (native): POST {base}/messages, x-api-key + anthropic-version,
 #   Anthropic SSE converted to OAI-shaped chunks on the way in, so the
 #   daemon's battle-tested OAI processing loop is shared, unbranched.
@@ -16019,6 +16019,7 @@ MODEL_PROVIDERS = (
     ("groq", "Groq", "https://api.groq.com/openai/v1", False),
     ("mistral", "Mistral", "https://api.mistral.ai/v1", False),
     ("together", "Together", "https://api.together.xyz/v1", False),
+    ("chutes", "Chutes", "https://llm.chutes.ai/v1", False),
     ("ollama", "Ollama (local)", "http://127.0.0.1:11434/v1", False),
     ("custom", "Custom", "", False),
 )
@@ -18634,7 +18635,7 @@ fetch('api/me', {credentials: 'same-origin'}).then(function(r){ return r.json();
 const f21Convs = new Map();
 let f21Acct = { provider: 'featherless', model: '' };
 let f21Saved = [];  // B-21: saved_models from api/settings (ids only, never keys)
-const f21ProvNames = { featherless:'Featherless', openai:'OpenAI', openrouter:'OpenRouter', gemini:'Gemini', anthropic:'Anthropic', groq:'Groq', mistral:'Mistral', together:'Together', custom:'Custom' };
+const f21ProvNames = { featherless:'Featherless', openai:'OpenAI', openrouter:'OpenRouter', gemini:'Gemini', anthropic:'Anthropic', groq:'Groq', mistral:'Mistral', together:'Together', chutes:'Chutes', custom:'Custom' };
 function f21Parse(raw) { if (!raw) return null; try { const o = JSON.parse(raw); return (o && typeof o === 'object') ? o : null; } catch (e) { return null; } }
 function f21Label() {
   const lab = $('chatModelLabel'); if (!lab) return;
@@ -21397,6 +21398,7 @@ body{padding-left:276px}
       <option value="groq">Groq</option>
       <option value="mistral">Mistral</option>
       <option value="together">Together</option>
+      <option value="chutes">Chutes</option>
       <option value="ollama">Ollama (local) — no key needed</option>
       <option value="custom">Custom (OpenAI-compatible URL)</option>
     </select>
@@ -21427,6 +21429,7 @@ body{padding-left:276px}
       <option value="groq">Groq</option>
       <option value="mistral">Mistral</option>
       <option value="together">Together</option>
+      <option value="chutes">Chutes</option>
       <option value="ollama">Ollama (local)</option>
       <option value="custom">Custom</option>
     </select>
