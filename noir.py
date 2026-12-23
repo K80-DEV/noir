@@ -24,7 +24,7 @@ Endpoints:
   POST /api/memory          → Save or delete a memory file (per-principal, R7a)
   GET  /api/conversations/{id}/export?fmt=md|json → Conversation export
   GET  /api/export/all         → S4f7: full account export (.cairn, Agora-v4 compatible)
-  POST /api/import             → S4f7: import .cairn/.agora / ChatGPT / Claude archive
+  POST /api/import             → S4f7: import .cairn/.agora / ChatGPT / Claude / Kai archive
   POST /api/upload              → Attachment upload (base64 JSON, 15 MB cap)
   POST /api/stop                → Kill switch: stop in-flight generation for a conversation
   GET  /api/attachments/{id}   → Attachment download / inline image
@@ -13085,6 +13085,8 @@ def _import_claude(convs, username):
         rows = []
         for m in raw_msgs:
             sender = str(m.get("sender") or "").lower()
+            if sender == "human":   # what Claude's exports call the user
+                sender = "user"
             if sender not in ("user", "assistant"):
                 continue
             # AUDIT/B6: same type discipline as the ChatGPT door - a non-list
@@ -13124,6 +13126,175 @@ def _import_claude(convs, username):
                 stats["messages"] += 1
             stats["conversations"] += 1
     return stats
+
+
+KAI_JSON_MAX = 256 * 1024 * 1024
+_KAI_KEYS = frozenset(("soul_text", "agent_memories", "scheduled_tasks", "configured_services", "tool_overrides"))
+def _is_kai_export(d):
+    """A settings export of Kai 9000. Its chats are in "conversations", each with its own "messages"."""
+    if not isinstance(d, dict) or "agora_export_version" in d:
+        return False
+    convs = d.get("conversations")
+    if isinstance(convs, list) and any(isinstance(c, dict) and isinstance(c.get("messages"), list) and "createdAt" in c
+                                       for c in convs):
+        return True
+    return "version" in d and bool(_KAI_KEYS & d.keys())
+def _kai_ms(value, otherwise):
+    return value / 1000.0 if type(value) in (int, float) and 0 < value < 1e14 else otherwise
+def _kai_files(m):
+    """[(name, mime, kind, bytes)] and how many could not be read. Older chats keep one file on the message itself."""
+    files = m.get("attachments") if isinstance(m.get("attachments"), list) else []
+    if not files and m.get("data"):
+        files = [m]
+    out, bad = [], 0
+    for a in files:
+        try:
+            data = base64.b64decode(re.sub(r"\s", "", a["data"]), validate=True)
+        except Exception:
+            data = b""
+        if not data:
+            bad += 1
+            continue
+        mime = str(a.get("mimeType") or "").split(";")[0].strip().lower()
+        name = _f15_safe(str(a.get("fileName") or "file"))
+        if "." not in name:
+            name += _f15_mt.guess_extension(mime) or ""
+        mime, kind = _f15_kind_mime(name)
+        out.append((name, mime, kind, data))
+    return out, bad
+def _import_kai(d, username, identity=False):
+    """Import a Kai 9000 export. A second import of the same chat adds only what is new, because the IDs here follow
+    from Kai's IDs. Kai keeps no time per message, so they get the time of the chat in their order."""
+    stats = {"conversations": 0, "messages": 0, "attachments": 0, "files_unreadable": 0, "memories": 0}
+    now = time.time()
+    space = uuid.uuid5(uuid.NAMESPACE_URL, "noir:kai:" + username)
+    written = []
+    db = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        for conv in d.get("conversations") if isinstance(d.get("conversations"), list) else []:
+            if not isinstance(conv, dict) or not isinstance(conv.get("messages"), list) or not conv.get("id"):
+                continue
+            cid = str(uuid.uuid5(space, str(conv["id"])))
+            created = _kai_ms(conv.get("createdAt"), now)
+            row = db.execute("SELECT user_id, updated_at FROM conversations WHERE id=?", (cid,)).fetchone()
+            if row and row[0] != username:
+                continue
+            have = {x[0] for x in db.execute("SELECT id FROM messages WHERE conv_id=?", (cid,))}
+            last = db.execute("SELECT MAX(ts) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]
+            ts = created - 0.001 if last is None else last
+            added, reasoning = 0, []
+            for m in conv["messages"]:
+                if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+                    continue
+                text = m["content"] if isinstance(m.get("content"), str) else ""
+                if m.get("role") == "assistant":
+                    if isinstance(m.get("reasoningContent"), str) and m["reasoningContent"].strip():
+                        reasoning.append(m["reasoningContent"])
+                    if m.get("isThinking"):
+                        # What the model said before it used a tool: part of the reasoning of the answer that follows.
+                        if text.strip() and text not in reasoning:
+                            reasoning.append(text)
+                        continue
+                else:
+                    reasoning = []
+                mid = str(uuid.uuid5(space, "%s/%s" % (conv["id"], m.get("id"))))
+                files, bad = _kai_files(m)
+                if not text.strip() and not files and not bad:
+                    continue
+                thought, reasoning = "\n\n".join(reasoning) or None, []
+                if mid in have or not m.get("id"):
+                    continue
+                have.add(mid)
+                if bad:
+                    text = (text + "\n\n[import note: %d file(s) could not be read from the export]" % bad).strip()
+                    stats["files_unreadable"] += bad
+                _quota_reserve(db, username, sum(len(x[3]) for x in files))
+                ts += 0.001
+                kept = []
+                for name, mime, kind, data in files:
+                    aid, stored = str(uuid.uuid4()), uuid.uuid4().hex[:8] + "_" + name
+                    path = _att_path(cid, stored)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    written.append(path)
+                    path.write_bytes(data)
+                    _p1i_owner_only_file(path)
+                    db.execute("INSERT INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts, user_id) "
+                               "VALUES (?,?,?,?,?,?,?,?,?,?)", (aid, cid, name, stored, mime, len(data), "file", kind, now, username))
+                    kept.append({"id": aid, "name": name, "stored_name": stored, "mime": mime, "size": len(data), "kind": kind})
+                db.execute("INSERT INTO messages (id, conv_id, role, content, ts, attachments, reasoning, stopped) VALUES (?,?,?,?,?,?,?,0)",
+                           (mid, cid, m["role"], text or "(attachment)", ts, json.dumps(kept) if kept else None, thought))
+                added += 1
+                stats["attachments"] += len(kept)
+            if not added:
+                continue
+            updated = max(_kai_ms(conv.get("updatedAt"), created), ts)
+            if row:
+                db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (max(updated, row[1] or 0), cid))
+            else:
+                title = " ".join(str(conv.get("title") or "").split())[:200] or "Kai chat"
+                db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
+                           (cid, title, created, updated, username))
+            stats["conversations"] += 1
+            stats["messages"] += added
+        db.commit()
+    except BaseException:
+        db.rollback()
+        for path in written:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        db.close()
+    stats["identity_restored"] = identity and _import_kai_identity(d, username, stats)
+    left_out = [("scheduled tasks", d.get("scheduled_tasks")), ("MCP servers", d.get("mcp_servers")),
+                ("model services and keys", d.get("instance_settings")), ("mail accounts", d.get("email_accounts"))]
+    if not identity:
+        left_out += [("memories", d.get("agent_memories")), ("system prompt", d.get("soul_text"))]
+    stats["left_out"] = [name for name, value in left_out if value]
+    return stats
+def _import_kai_identity(d, username, stats):
+    """Kai's memories go into files of their own. Its system prompt replaces NOIR's, and the old one is kept beside it."""
+    lines = []
+    for m in d.get("agent_memories") if isinstance(d.get("agent_memories"), list) else []:
+        if isinstance(m, dict) and str(m.get("content") or "").strip():
+            title = " ".join(str(m.get("key") or "Note").split())[:200]
+            lines.append("## %s\n\n%s\n\n" % (title, str(m["content"]).strip()))
+    wrote = False
+    folder = _user_memory_dir(username)
+    if lines and folder is not None:
+        files, size = [["# Memories from Kai\n\n"]], 0
+        for line in lines:
+            line = line.encode("utf-8", "replace")[:MEMORY_FILE_CAP - 100].decode("utf-8", "ignore")
+            if size + len(line.encode("utf-8")) > MEMORY_FILE_CAP - 100:
+                files.append(["# Memories from Kai\n\n"])
+                size = 0
+            files[-1].append(line)
+            size += len(line.encode("utf-8"))
+        with _MEMORY_LOCK:
+            folder.mkdir(parents=True, exist_ok=True)
+            folder.chmod(0o700)
+            for i, parts in enumerate(files):
+                path = folder / ("kai-memories%s.md" % ("-%d" % (i + 1) if i else ""))
+                text = "".join(parts)
+                if _store_total_bytes(folder, exclude=path.name) + len(text.encode("utf-8")) > MEMORY_TOTAL_CAP:
+                    log.warning("Kai import: the memory store of %s is full", username)
+                    break
+                path.write_text(text)
+                path.chmod(0o600)
+                stats["memories"] += len(parts) - 1
+                wrote = True
+    soul = d.get("soul_text")
+    if isinstance(soul, str) and soul.strip():
+        if SYSTEM_PROMPT_PATH.exists():
+            SYSTEM_PROMPT_PATH.with_name("system_prompt.md.bak-kai-import-" + time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+                                         ).write_bytes(SYSTEM_PROMPT_PATH.read_bytes())
+        tmp = SYSTEM_PROMPT_PATH.with_suffix(".tmp")
+        tmp.write_text(soul.strip() + "\n")
+        os.replace(tmp, SYSTEM_PROMPT_PATH)
+        wrote = True
+    if wrote:
+        reload_identity()
+    return wrote
 
 
 def _att_path(conv_id: str, stored_name: str) -> Path:
@@ -22299,11 +22470,12 @@ body{padding-left:276px}
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
     <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
     <button class="btn" onclick="importArchive()">Import</button>
+    <span class="hint">Works with: <b>NOIR / Agora</b> (.cairn, .agora) &middot; <b>ChatGPT</b> (.zip) &middot; <b>Claude</b> (.zip) &middot; <b>Kai</b> (kai-settings.json, from Kai's settings: Export)</span>
     <label class="check"><input type="checkbox" id="importRestore"> Also restore settings (safe keys only; every changed key is logged)</label>
     <label class="check"><input type="checkbox" id="importIdentity"> FULL TRUST: also OVERWRITE my memory files and system prompt from this archive (principal only)</label>
     <label class="check"><input type="checkbox" id="importSecrets"> Import API keys & device secrets from this archive (vault-sealed CV1; never overwrites existing keys; principal only)</label>
   </div>
-  <div class="hint" id="impStatus">Exports are compatible with NOIR, Agora and NOIR Android. Import accepts NOIR and Agora archives (including current v6), complete Agora SQLite snapshots, ChatGPT exports, and Claude exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 3&nbsp;GB (Backup &amp; Restore has no limit); files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
+  <div class="hint" id="impStatus">Exports are compatible with NOIR, Agora and NOIR Android. Import accepts NOIR and Agora archives (including current v6), complete Agora SQLite snapshots, ChatGPT exports, Claude exports, and Kai exports. Exports never include API keys; import can vault-seal them from your own archive via the opt-in checkbox. Ceilings: one .cairn archive builds up to 3&nbsp;GB (Backup &amp; Restore has no limit); files up to 48&nbsp;MB ride the classic JSON door (64&nbsp;MB cap); anything larger streams up raw to 4&nbsp;GB - your full Agora export with media fits.</div>
 </div>
 
 <div class="card" data-sec="personal">
@@ -23066,7 +23238,9 @@ async function exportAll() {
 function impDone(d, inp) {
   let msg = 'Imported ' + d.conversations + ' conversations / ' + d.messages + ' messages' + (d.attachments ? ' / ' + d.attachments + ' attachments' : '');
   if (d.branches_messages_omitted) msg += ' - skipped ' + d.branches_messages_omitted + ' messages on alternate branches';
-  if (d.identity_restored) msg += ' - memory & system prompt OVERWRITTEN';
+  if (d.left_out && d.left_out.length) msg += ' - not imported: ' + d.left_out.join(', ');
+  if (d.format === 'kai' && d.identity_restored) msg += d.memories ? ' - ' + d.memories + ' memories added, system prompt taken over if the export has one' : ' - system prompt OVERWRITTEN';
+  else if (d.identity_restored) msg += ' - memory & system prompt OVERWRITTEN';
   if (d.settings_keys_changed && d.settings_keys_changed.length) msg += ' - settings changed: ' + d.settings_keys_changed.join(', ');
   setStatus('impStatus', 'ok', msg + ' (format: ' + d.format + ')');
   inp.value = '';
@@ -30499,7 +30673,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             return None
     def _handle_import(self):
         """S4f7: POST /api/import {name, data(b64), restore} - detect and import a
-        Noir/Agora (.cairn/.agora), ChatGPT, or Claude archive into the caller's
+        Noir/Agora (.cairn/.agora), ChatGPT, Claude, or Kai archive into the caller's
         own account. restore (memory + system prompt + settings) writes instance
         identity state: this instance's principal (DAEMON_OWNER) only."""
         u = self._need_user()
@@ -30570,6 +30744,7 @@ class MaraHandler(BaseHTTPRequestHandler):
         zf = None
         chatgpt_convs = None
         claude_convs = None
+        kai = None
         native_records = None
         try:
             if raw_path is None:
@@ -30586,7 +30761,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                         return
                 fmt, v = "agora-sqlite", 6
                 native_records = _agora_room_records(raw)
-            elif raw_path is not None or magic[:4] == b"PK\x03\x04":
+            elif magic[:4] == b"PK\x03\x04" or (raw_path is not None and magic.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] not in (b"{", b"[")):
                 zf = zipfile.ZipFile(raw_path) if raw_path is not None else zipfile.ZipFile(io.BytesIO(raw))
                 names = zf.namelist()
                 if len(names) != len(set(names)):
@@ -30641,7 +30816,12 @@ class MaraHandler(BaseHTTPRequestHandler):
                                 claude_convs = items
                                 break
             else:
-                raw_text = raw.decode("utf-8", "replace")
+                if raw_path is not None:
+                    if os.path.getsize(raw_path) > KAI_JSON_MAX:
+                        self._json(413, {"error": "a JSON export can have at most 256 MB"})
+                        return
+                    raw = Path(raw_path).read_bytes()
+                raw_text = raw.decode("utf-8-sig", "replace")
                 d = None
                 try:
                     d = json.loads(raw_text)
@@ -30661,8 +30841,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                     elif "chat_messages" in d:
                         fmt = "claude"
                         claude_convs = [d]
+                    elif _is_kai_export(d):
+                        fmt, kai = "kai", d
             if fmt is None:
-                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, Agora SQLite snapshot, ChatGPT or Claude export)"})
+                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, Agora SQLite snapshot, ChatGPT, Claude or Kai export)"})
                 return
             if fmt in ("cairn", "agora-sqlite"):
                 try:
@@ -30684,6 +30866,13 @@ class MaraHandler(BaseHTTPRequestHandler):
             elif fmt == "chatgpt":
                 stats = _import_chatgpt(chatgpt_convs or [], u["username"])
                 restored = False
+            elif fmt == "kai":
+                try:
+                    stats = _import_kai(kai, u["username"], restore_identity)
+                except QuotaExceeded as qe:
+                    self._json(507, {"error": str(qe)})
+                    return
+                restored = stats["identity_restored"]
             else:
                 stats = _import_claude(claude_convs or [], u["username"])
                 restored = False
@@ -30695,7 +30884,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                              "restored": restored,
                              "branches_messages_omitted": stats.get("branches_messages_omitted", 0),
                              "settings_keys_changed": stats.get("settings_keys_changed", []),
-                             "identity_restored": stats.get("identity_restored", False)})
+                             "identity_restored": stats.get("identity_restored", False),
+                             "memories": stats.get("memories", 0), "left_out": stats.get("left_out", [])})
         except zipfile.BadZipFile:
             self._json(400, {"error": "not a valid ZIP archive"})
         except Exception:
