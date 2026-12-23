@@ -22644,7 +22644,7 @@ async function loadAppCard() {
   if (!s || !s.ready) { add('p', s ? s.problem : 'The connection status is unavailable.'); return; }
   add('p', 'Sync the NOIR app with this server:');
   const steps = add('ol', ''); steps.style.cssText = 'padding-left:22px;line-height:2';
-  add('li', 'In the app, open Settings, Data Control, NOIR Sync.', steps);
+  add('li', 'In the app, open Settings, NOIR Sync.', steps);
   let address = new URL('.', location.href).href;
   if (s.drop && address.endsWith(s.drop)) address = address.slice(0, 1 - s.drop.length);
   add('code', address.slice(0, -1), add('li', 'Enter this address: ', steps));
@@ -22677,7 +22677,7 @@ async function loadPush(change) {
   el.textContent = '';
   const add = (tag, text, to) => { const n = document.createElement(tag); n.textContent = text; (to || el).appendChild(n); return n; };
   add('h3', 'Push messages');
-  add('p', 'Turn them on in the app: Settings, Data Control, NOIR Sync.');
+  add('p', 'Turn them on in the app: Settings, NOIR Sync.');
   for (const d of s.devices) add('p', 'Your phone, over ' + d.server + ': ' + (d.error || (d.last_ok ? 'last message sent ' + new Date(d.last_ok * 1000).toLocaleString() : 'ready')));
   add('p', 'Push servers in your own network, such as Nextcloud or ntfy, need your permission. NOIR may then send messages to:');
   if (!s.hosts.length) add('p', 'None yet.');
