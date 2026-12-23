@@ -262,6 +262,21 @@ class TasksTest(unittest.TestCase):
         self.assertEqual({"provider": "openrouter", "model": "vendor/m"}, task["model"])
         self.assertEqual(self.refs("local-m"), task["backups"])
 
+    def test_the_next_run_is_the_first_minute_that_matches(self):
+        noir, now = self.noir, int(time.time())
+        for zone in ("UTC", "America/Chicago"):
+            noir.set_setting("timezone", zone, "owner")
+            for cron in ("*/20 9-17 * * 1-5", "15 */2 * * *", "30 7 * * 0,6", "0 9 * * 7"):
+                got = noir._task_next_run({"owner": "owner", "enabled": 1, "cron": cron})
+                wall = lambda at: noir._f18_dt.fromtimestamp(at, noir._f18_zi(zone)).replace(tzinfo=None)
+                first = next(m for m in range(now - now % 60 + 60, now + 9 * 86400, 60) if noir._f18_cron_match(cron, wall(m)))
+                self.assertEqual(first, got, (zone, cron))
+            leap = noir._f18_dt.fromtimestamp(noir._task_next_run({"owner": "owner", "enabled": 1, "cron": "0 0 29 2 *"}), noir._f18_zi(zone))
+            self.assertEqual((2, 29, 0), (leap.month, leap.day, leap.hour))
+        noir.set_setting("timezone", "", "owner")
+        self.assertIsNone(noir._task_next_run({"owner": "owner", "enabled": 0, "cron": "* * * * *"}))
+        self.assertIsNone(noir._task_next_run({"owner": "owner", "enabled": 1, "cron": ""}))
+        self.assertIsNone(noir._task_next_run({"owner": "owner", "enabled": 1, "cron": "", "run_at": now - 5}))
 
 if __name__ == "__main__":
     unittest.main()
