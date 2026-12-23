@@ -670,6 +670,65 @@ class MobileSyncTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual([m["content"] for m in web_messages], [m["text"] for m in final["messages"]])
 
+    def test_proxy_on_this_machine_needs_permission_and_https(self):
+        noir = self.noir
+        allowed = {"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.7"}
+
+        def ask(headers, path="conversations", cookie=self.alice):
+            client = http.client.HTTPConnection("127.0.0.1", plain.server_port, timeout=5)
+            try:
+                client.putrequest("GET", "/api/mobile-sync/v1/" + path)
+                for name, value in [("Cookie", cookie), *headers]:
+                    client.putheader(name, value)
+                client.endheaders()
+                response = client.getresponse()
+                return response.status, json.loads(response.read())
+            finally:
+                client.close()
+
+        def permit(allow, cookie):
+            return self.request("/api/tls", cookie=cookie, body={"action": "app-proxy", "allow": allow})[0]
+
+        owner = self.login("owner")
+        self.addCleanup(noir.set_setting, "mobile_sync_proxy", "", noir.DAEMON_OWNER)
+        with noir._BoundedHTTPServer(("127.0.0.1", 0), noir.MaraHandler) as plain, \
+                patch.object(noir, "TLS_SERVED", False):
+            threading.Thread(target=plain.serve_forever, daemon=True).start()
+            try:
+                self.assertEqual(ask(allowed.items())[0], 426)
+                self.assertEqual(permit(True, self.alice), 403)
+                self.assertEqual(ask(allowed.items())[0], 426)
+                self.assertEqual(permit("yes", owner), 400)
+                self.assertEqual(permit(True, owner), 200)
+                self.assertTrue(self.request("/api/tls", cookie=owner)[1]["app_proxy"])
+                card = self.request("/api/tls/app", cookie=self.alice)[1]
+                self.assertEqual((card["ready"], card["proxy"], card["fingerprint"]), (True, True, None))
+                self.assertEqual(card["drop"], "")
+                self.assertEqual(self.request("/alice/api/tls/app", cookie=self.alice)[1]["drop"], "/alice/")
+                status, body = ask(allowed.items())
+                self.assertEqual((status, "items" in body), (200, True))
+                self.assertEqual(ask(allowed.items(), path="transport", cookie="none=1"),
+                                 (200, {"transport": "proxy-tls"}))
+                self.assertEqual(ask(allowed.items(), cookie="none=1")[0], 401)
+                for refused in ([], [("X-Forwarded-Proto", "https")], [("X-Forwarded-For", "192.0.2.7")],
+                                [("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "http")],
+                                [("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "https, http")],
+                                [*allowed.items(), ("X-Forwarded-Proto", "http")]):
+                    self.assertEqual(ask(refused)[0], 426, refused)
+                get = noir._mobile_sync_from_proxy
+                fake = type("Request", (), {"client_address": ("192.0.2.9", 1), "headers": http.client.HTTPMessage()})()
+                for name, value in allowed.items():
+                    fake.headers[name] = value
+                self.assertFalse(get(fake))
+                fake.client_address = ("127.0.0.1", 1)
+                self.assertTrue(get(fake))
+                with patch.object(noir, "TLS_SERVED", True):
+                    self.assertFalse(get(fake))
+                self.assertEqual(permit(False, owner), 200)
+                self.assertEqual(ask(allowed.items())[0], 426)
+            finally:
+                plain.shutdown()
+
     def test_requires_daemon_tls_even_if_proxy_marks_plain_http_secure(self):
         status, body, _ = self.request("/api/mobile-sync/v1/transport")
         self.assertEqual((status, body), (200, {"transport": "tls"}))
@@ -683,7 +742,7 @@ class MobileSyncTest(unittest.TestCase):
                                    headers={"Cookie": self.alice, "X-Forwarded-Proto": "https"})
                     response = client.getresponse()
                     self.assertEqual(response.status, 426)
-                    self.assertIn("terminated by the NOIR daemon", response.read().decode())
+                    self.assertIn("through a proxy", response.read().decode())
                 finally:
                     client.close()
             finally:
