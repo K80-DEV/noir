@@ -3586,11 +3586,14 @@ def _msg_text_repr(m: dict) -> str:
     Multimodal user messages (P3.2) carry a list of content parts; _text
     holds their text-only projection. Each image counts as a flat
     1000-token estimate (4000 chars) — coarse on purpose; it only drives
-    the compaction trigger, not billing or correctness."""
+    the compaction trigger, not billing or correctness. A whole video costs
+    about 300 tokens a second, which is close to 1 token per 1000 Base64
+    characters for a phone clip."""
     c = m.get("content")
     if isinstance(c, list):
         imgs = sum(1 for p in c if isinstance(p, dict) and p.get("type") == "image_url")
-        return (m.get("_text") or "") + "x" * (4000 * imgs)
+        clips = sum(len(p["video_url"]["url"]) // 250 for p in c if isinstance(p, dict) and p.get("type") == "video_url")
+        return (m.get("_text") or "") + "x" * (4000 * imgs + clips)
     return c or ""
 
 def messages_token_count(messages: list) -> int:
@@ -11896,6 +11899,9 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
                             images.append(entry)
                         elif kind == "video":
                             item["originalUri"] = entry
+                            if a.get("full_video") is True:
+                                # The length is not stored; 2 Mbit/s is what the app encodes at most.
+                                item["full_video_ms"] = max(1000, int(row.get("size") or 0) // 250)
                         elif kind == "file" and (row.get("mime") or "").startswith("text/") and fpath.stat().st_size <= 1024 * 1024:
                             item["text_content"] = fpath.read_text(encoding="utf-8", errors="replace")
                     else:
@@ -12661,6 +12667,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         items = []
                 img_queue = [e for e in (m.get("images") or []) if e in names]
                 _mitems = []
+                _full_videos = set()   # Whole videos attached on the website. Clips from the app keep their snapshots here.
                 for it in items:
                     if not isinstance(it, dict):
                         continue
@@ -12698,6 +12705,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         kind = "file"
                     if kind == "file" and _classify_attachment(name, it.get("mime_type")) == "text":
                         kind = "text"   # The model reads text attachments; Android calls every file "file".
+                    if kind == "video" and it.get("full_video_ms") and it.get("image_index") is None:
+                        _full_videos.add(stored)
                     _mitems.append((_ent, stored, name, it.get("mime_type"), _esize, kind))
                 # U22 (patch37, K80 2026-10-07 "keep going lol"): .agora media
                 # parity. CLI mirror chain (agora_media.py) landed 527 rows from
@@ -12751,7 +12760,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     if _p37m == "image/svg+xml":
                         _p37m = "application/octet-stream"  # mirror cairn upload downgrade
                     _mitems.append((_ent, stored, name, _p37m, len(_p37b), "text"))
-                mplans.append((role, content, m, _mitems, _u20_tc, _u20_reason))
+                mplans.append((role, content, m, _mitems, _u20_tc, _u20_reason, _full_videos))
             latest_ts = now
             if sync is None:
                 _quota_reserve(_db, username, _conv_total)   # rides the single archive txn
@@ -12773,7 +12782,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                 _db.execute("UPDATE conversations SET title=?, updated_at=? WHERE id=? AND user_id=?",
                             (title, last_ts, new_cid, username))
             previous_ts = first_ts
-            for (role, content, m, _mitems, _u20_tc, _u20_reason) in mplans:
+            for (role, content, m, _mitems, _u20_tc, _u20_reason, _full_videos) in mplans:
                 att_list = []
                 for (_ent, stored, name, mime, size, kind) in _mitems:
                     if stored not in [a["stored_name"] for a in att_list]:
@@ -12791,7 +12800,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                                (att_id, new_cid, name, stored, mime, size, "file" if sync is None else "sync",
                                 kind, now, username))
                     att_list.append({"id": att_id, "name": name, "stored_name": stored,
-                                     "mime": mime, "size": size, "kind": kind})
+                                     "mime": mime, "size": size, "kind": kind,
+                                     **({"full_video": True} if stored in _full_videos else {})})
                     stats["attachments"] += 1
                 timestamp = (m.get("timestamp") or now * 1000) / 1000.0
                 if version >= 5:
@@ -13138,7 +13148,7 @@ def _inline_image_allow(history_rows):
         if not isinstance(atts, list):
             continue
         for a in atts:
-            if not isinstance(a, dict) or a.get("kind") != "image":
+            if not isinstance(a, dict) or not (a.get("kind") == "image" or a.get("full_video")):
                 continue
             try:
                 sz = max(0, int(a.get("size") or 0))
@@ -13154,7 +13164,9 @@ def _inline_image_allow(history_rows):
 def expand_attachment_parts(conv_id: str, att_json: str, user_text: str, inline_ok=None):
     """Rebuild model-facing content for a user message with attachments.
     Returns (content, text_repr). content is a plain string when there are
-    no images, or an OpenAI multimodal parts list when there are. Missing
+    no images or full videos, or an OpenAI multimodal parts list when there
+    are. A video travels whole only if the user chose that when attaching it;
+    a model that cannot take it answers with its own error. Missing
     files degrade to pointer/missing notes — the conversation keeps working.
     Stored user text is the raw typed message (manifest lives in the
     attachments column), so no stripping is needed here."""
@@ -13176,12 +13188,19 @@ def expand_attachment_parts(conv_id: str, att_json: str, user_text: str, inline_
         kind = a.get("kind", "binary")
         fpath = _att_path(conv_id, a.get("stored_name", ""))
         handled = False
-        _b14_skip = (kind == "image" and inline_ok is not None and a.get("id") not in inline_ok)
+        full_video = kind == "video" and a.get("full_video") is True
+        _b14_skip = ((kind == "image" or full_video) and inline_ok is not None and a.get("id") not in inline_ok)
         if kind == "image" and fpath.is_file() and not _b14_skip:
             b64 = base64.b64encode(fpath.read_bytes()).decode("ascii")
             parts.append({"type": "image_url",
                           "image_url": {"url": "data:%s;base64,%s" % (mime, b64)}})
             text_bits.append("[image: %s (%s, %s B)]" % (name, mime, size))
+            handled = True
+        elif full_video and fpath.is_file() and not _b14_skip:
+            b64 = base64.b64encode(fpath.read_bytes()).decode("ascii")
+            parts.append({"type": "video_url",
+                          "video_url": {"url": "data:%s;base64,%s" % (mime, b64)}})
+            text_bits.append("[video: %s (%s, %s B)]" % (name, mime, size))
             handled = True
         elif kind == "text" and fpath.is_file() and 0 < size <= TEXT_INLINE_MAX:
             try:
@@ -13196,9 +13215,9 @@ def expand_attachment_parts(conv_id: str, att_json: str, user_text: str, inline_
                 handled = True
         if not handled:
             if _b14_skip:
-                note = ("\n[image: %s (%s, %s B) — shown to you earlier in this conversation; not re-sent "
+                note = ("\n[%s: %s (%s, %s B) — shown to you earlier in this conversation; not re-sent "
                         "this turn (inline image budget). Ask the user to attach it again if you need "
-                        "to look at it once more.]" % (name, mime, size))
+                        "to look at it once more.]" % (kind, name, mime, size))
             elif kind == "image":
                 note = "\n[image: %s (%s, %s B) — file missing on disk, could not be shown]" % (name, mime, size)
             elif kind == "text" and size > TEXT_INLINE_MAX:
@@ -13210,7 +13229,7 @@ def expand_attachment_parts(conv_id: str, att_json: str, user_text: str, inline_
                         "use read_file/execute_shell to inspect it]" % (name, mime, size, fpath))
             parts.append({"type": "text", "text": note})
             text_bits.append("[attachment: %s]" % name)
-    has_image = any(isinstance(p, dict) and p.get("type") == "image_url" for p in parts)
+    has_image = any(isinstance(p, dict) and p.get("type") in ("image_url", "video_url") for p in parts)
     text_repr = "".join(text_bits)
     if not has_image:
         return ("".join(p["text"] for p in parts) if parts else None), text_repr
@@ -16754,6 +16773,30 @@ def _model_qfilter(names, q, cap):
         return names[:cap]
     return [n for n in names if all(t in n.lower() for t in toks)][:cap]
 
+def _model_error_reason(e, cfg):
+    """What the model server itself said about a request it refused ("this model does not support video"),
+    as " - reason", or "". Bounded, one line, and never with the key."""
+    if not isinstance(e, urllib.error.HTTPError):
+        return ""
+    try:
+        raw = e.read(4096).decode("utf-8", "replace")
+    except Exception:
+        return ""
+    try:
+        found = json.loads(raw)
+        if isinstance(found, list) and found:
+            found = found[0]
+        for key in ("error", "message", "detail"):
+            if isinstance(found, dict) and found.get(key):
+                found = found[key]
+        text = found if isinstance(found, str) else json.dumps(found)
+    except Exception:
+        text = "" if raw.lstrip().startswith("<") else raw
+    if cfg.get("key") and cfg["key"] != "no-key":
+        text = text.replace(cfg["key"], "[key]")
+    text = " ".join(text.split())[:400]
+    return " - " + text if text else ""
+
 def build_model_request(cfg, payload):
     """urllib Request for cfg: OAI-compat gets the user's params merged in;
     Anthropic gets a converted body. The shared file key is NOT consulted
@@ -19680,7 +19723,7 @@ function vidCountFiles() { var n = 0; pendingAtts.forEach(function (p) { if (p.s
 function addPendingFiles(fileList, src) {
   for (const f of fileList) {
     var isFrame = (src === 'video-frame');
-    var isRawVid = (src === 'video-raw');
+    var isRawVid = (src === 'video-raw' || src === 'video');
     if (!isFrame && !isRawVid && (f.type || '').startsWith('video/')) { vidIngest(f); continue; }
     if (isFrame) {
       if (pendingAtts.length >= 64) { flashNote('Frame budget (64/message) reached — extra frames skipped.'); break; }
@@ -19688,11 +19731,11 @@ function addPendingFiles(fileList, src) {
       if (vidCountFiles() >= 8) { flashNote('Max 8 attachments per message — extra files skipped.'); break; }
       if (pendingAtts.length >= 64) { flashNote('Message attachment budget (64) reached — extra files skipped.'); break; }
     }
-    if (f.size > 15 * 1024 * 1024) { flashNote(f.name + ' is over the 15 MB cap — skipped.'); continue; }
+    if (f.size > 15 * 1024 * 1024) { flashNote(f.name + ' is over the 15 MB cap — skipped.' + (src === 'video' ? ' The NOIR app can shrink it.' : '')); continue; }
     pendingAtts.push({
       file: f,
       id: null,
-      src: isRawVid ? 'file' : (src || 'file'),
+      src: src === 'video-raw' ? 'file' : (src || 'file'),
       thumb: (isFrame || (f.type || '').startsWith('image/')) ? URL.createObjectURL(f) : null,
     });
   }
@@ -19778,10 +19821,23 @@ function vidIngest(file) {
   var bg = sheetBg();
   var body = document.getElementById('tsheetBody');
   body.textContent = '';
-  body.appendChild(toolSheetEl('tsheet-title', 'Video frames'));
+  body.appendChild(toolSheetEl('tsheet-title', 'Send video'));
   var info = toolSheetEl('vest', '');
   info.textContent = file.name + ' — ' + fmtSize(file.size);
   body.appendChild(info);
+  var fullBtn = document.createElement('button'); fullBtn.className = 'btn'; fullBtn.id = 'vidFull'; fullBtn.textContent = 'Send full video';
+  fullBtn.disabled = file.size > 15 * 1024 * 1024;
+  var fullRow = document.createElement('div'); fullRow.className = 'vbtns'; fullRow.appendChild(fullBtn);
+  body.appendChild(fullRow);
+  body.appendChild(toolSheetEl('vest', fullBtn.disabled
+    ? 'Full video: this clip is over the 15 MB cap. Shorten it, or send it from the NOIR app, which shrinks it.'
+    : 'With sound. If the model can’t take video, it will tell you.'));
+  fullBtn.addEventListener('click', function () {
+    vidCleanup(st); if (vidState === st) vidState = null;
+    closeSheet();
+    addPendingFiles([file], 'video');
+  });
+  body.appendChild(toolSheetEl('vest', 'Or send snapshots: pictures only, no sound.'));
   var status = toolSheetEl('vprog', 'reading video…');
   body.appendChild(status);
   var rowMode = document.createElement('div'); rowMode.className = 'vrow';
@@ -19806,7 +19862,7 @@ function vidIngest(file) {
   var estEl = toolSheetEl('vest', '');
   body.appendChild(estEl);
   var btns = document.createElement('div'); btns.className = 'vbtns';
-  var goBtn = document.createElement('button'); goBtn.className = 'btn'; goBtn.id = 'vidGo'; goBtn.textContent = 'Extract frames';
+  var goBtn = document.createElement('button'); goBtn.className = 'btn'; goBtn.id = 'vidGo'; goBtn.textContent = 'Send snapshots';
   var rawBtn = document.createElement('button'); rawBtn.className = 'btn'; rawBtn.textContent = 'Attach raw file';
   var noBtn = document.createElement('button'); noBtn.className = 'btn'; noBtn.textContent = 'Cancel';
   btns.appendChild(goBtn); btns.appendChild(rawBtn); btns.appendChild(noBtn);
@@ -20215,6 +20271,21 @@ function attChipsFor(m) {
     an.textContent = a.name + ' · ' + fmtSize(a.size || 0);
     link.appendChild(an);
     wrap.appendChild(link);
+    if (a.full_video) {
+      const stop = document.createElement('button');
+      stop.type = 'button'; stop.className = 'btn msg-att-stop'; stop.textContent = 'Stop sending video';
+      stop.title = 'The model gets the whole clip with every message. Stop that if it can’t take video.';
+      stop.addEventListener('click', async () => {
+        stop.disabled = true;
+        try {
+          const r = await fetch('api/attachments/stop-video', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: a.id }) });
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          stop.remove(); a.full_video = false;
+          flashNote('The model no longer gets this clip. To show it pictures, attach the video again and pick snapshots.');
+        } catch (e) { stop.disabled = false; flashNote('Could not change this: ' + e.message); }
+      });
+      wrap.appendChild(stop);
+    }
   });
   return wrap;
 }
@@ -24443,7 +24514,7 @@ def _mobile_replace_projection(db, username, sync):
 
 
 def _mobile_source(archive, inline, plan):
-    role, content, message, items, tools, reasoning = plan
+    role, content, message, items, tools, reasoning = plan[:6]
     media = [[archive.parts[entry] if entry in archive.parts else hashlib.sha256(inline[entry]).hexdigest(),
               name, mime, kind] for entry, _, name, mime, _, kind in items]
     value = [role, content, message.get("timestamp"), message.get("status") == "STOPPED", tools, reasoning, media]
@@ -27307,6 +27378,15 @@ class MaraHandler(BaseHTTPRequestHandler):
         elif path == "/api/cairnfiles":
             # patch34 (W2): per-chat file space for the Chat files drawer.
             self._handle_cairnfiles()
+        elif path == "/api/attachments/stop-video":
+            # Later turns send a file note instead of the clip, for a model that refused it.
+            u = self._need_user()
+            if not u:
+                return
+            body = self._json_object_body(4096)
+            if body is None:
+                return
+            self._handle_stop_video(u["username"], str(body.get("id") or ""))
         elif path == "/api/conv/model":
             # F21 (K80 2026-09-23): per-chat provider/model override.
             # {"conversation_id": id, "provider": id|"", "model": str|""} -
@@ -28729,11 +28809,12 @@ class MaraHandler(BaseHTTPRequestHandler):
                         if not isinstance(aid, str):
                             continue
                         row = db.execute(
-                            "SELECT id, name, stored_name, mime, size, kind FROM attachments WHERE id=? AND conv_id=?",
+                            "SELECT id, name, stored_name, mime, size, kind, source FROM attachments WHERE id=? AND conv_id=?",
                             (aid, conv_id)).fetchone()
                         if row:
                             atts.append({"id": row[0], "name": row[1], "stored_name": row[2],
-                                         "mime": row[3], "size": row[4], "kind": row[5]})
+                                         "mime": row[3], "size": row[4], "kind": row[5],
+                                         **({"full_video": True} if row[6] == "video" else {})})
             if not atts and not message:
                 _close_stream_rec(conv_id)  # F21/P1-J
                 self._json(400, {"error": "attachments not found for this conversation"})
@@ -28871,7 +28952,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 log_event(uname, "chat.turn.error", error_class=type(e).__name__,
                           duration_ms=int((time.time() - _f4_t0) * 1000))
                 send_event("error", {"message": ("Something went wrong with this reply - try again."
-                                                  if _is_share_principal(uname) else f"Chat failed: {e}")})
+                                                  if _is_share_principal(uname) else f"Chat failed: {e}{_model_error_reason(e, model_cfg)}")})
                 assistant_text, assistant_reasoning, tool_log = "", "", []
                 turn_files = []
             finally:
@@ -29123,6 +29204,24 @@ class MaraHandler(BaseHTTPRequestHandler):
         else:
             self._json(200, {"stopped": False})
 
+    def _handle_stop_video(self, username, att_id):
+        with sqlite3.connect(DB_PATH) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT a.conv_id FROM attachments a JOIN conversations c ON c.id=a.conv_id"
+                             " WHERE a.id=? AND a.source='video' AND c.user_id=?", (att_id, username)).fetchone()
+            if not row or _is_share_principal(username):
+                self._json(404, {"error": "not found"})
+                return
+            for mid, raw in db.execute("SELECT id, attachments FROM messages WHERE conv_id=? AND attachments LIKE ?",
+                                       (row[0], "%" + att_id + "%")).fetchall():
+                atts = json.loads(raw)
+                for a in atts:
+                    if a.get("id") == att_id:
+                        a.pop("full_video", None)
+                db.execute("UPDATE messages SET attachments=? WHERE id=?", (json.dumps(atts), mid))
+            db.execute("UPDATE attachments SET source='file' WHERE id=?", (att_id,))
+        self._json(200, {"ok": True})
+
     def _handle_upload(self):
         """P3.2: base64-JSON upload (no multipart — cgi was removed in 3.13)."""
         u = self._need_user()
@@ -29211,6 +29310,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not found"})
             return
         kind = _classify_attachment(name, mime)
+        source = body.get("source") if body.get("source") in ("file", "camera") else "file"
+        if body.get("source") == "video" and re.fullmatch(r"video/[a-z0-9.+-]{1,40}", mime.lower()):
+            source = kind = "video"   # The user chose "Full video": the model gets the clip itself.
         att_id = str(uuid.uuid4())
         stored_name = uuid.uuid4().hex[:8] + "_" + name
         _now = time.time()
@@ -29227,8 +29329,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                     " mime, size, source, kind, ts, user_id, guest_id,"
                     " pending_until, folder) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (att_id, conv_id, name, stored_name, mime, len(raw),
-                     body.get("source") if body.get("source") in ("file", "camera") else "file",
-                     kind, _now, uname, _g03, _now + UPLOAD_PENDING_SECS,
+                     source, kind, _now, uname, _g03, _now + UPLOAD_PENDING_SECS,
                      folder34))
                 db.commit()
         except QuotaExceeded as e:
@@ -30049,9 +30150,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                             self.wfile.flush()
                     self.wfile.write(b"data: [DONE]\n\n")
             except urllib.error.HTTPError as e:
-                log.error("OpenAI-compat upstream HTTP %s: %s", e.code, e.read(1024)[:200])  # P1-H/W bounded
+                _reason = _model_error_reason(e, model_cfg)
+                log.error("OpenAI-compat upstream HTTP %s%s", e.code, _reason[:200])
                 try:
-                    self.wfile.write(("data: " + json.dumps({"error": f"upstream HTTP {e.code}"}) + "\n\n").encode())
+                    self.wfile.write(("data: " + json.dumps({"error": f"upstream HTTP {e.code}{_reason}"}) + "\n\n").encode())
                 except Exception:
                     pass
             except Exception as e:
@@ -30067,8 +30169,9 @@ class MaraHandler(BaseHTTPRequestHandler):
                     if model_cfg["native"]:
                         result = _anthropic_to_oai(result)
             except urllib.error.HTTPError as e:
-                log.error("OpenAI-compat upstream HTTP %s: %s", e.code, e.read(1024)[:200])  # P1-H/W bounded
-                self._json(502, {"error": {"message": f"Upstream error: HTTP {e.code}", "type": "upstream_error", "status": e.code}})
+                _reason = _model_error_reason(e, model_cfg)
+                log.error("OpenAI-compat upstream HTTP %s%s", e.code, _reason[:200])
+                self._json(502, {"error": {"message": f"Upstream error: HTTP {e.code}{_reason}", "type": "upstream_error", "status": e.code}})
                 return
             except Exception as e:
                 log.exception("OpenAI-compat upstream request failed")
