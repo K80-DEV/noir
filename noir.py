@@ -7852,6 +7852,9 @@ def _f18_eligible(t, m_utc):
     first occurrence only — the old latch ate the repeat. 'second': only
     the repeat. 'both': both occurrences."""
     w, occ, gap = _f18_wall_info(m_utc, t["owner"])
+    if t.get("run_at"):
+        late = m_utc.timestamp() - t["run_at"]
+        return w if t.get("last_fire_utc") is None and 0 <= late <= TASK_ONCE_LATE else None
     if _f18_cron_match(t["cron"], w):
         rp = (t.get("dst_repeat") or "first")
         if rp == "first" and occ == "second":
@@ -7886,6 +7889,14 @@ def _f18_ensure_tasks(db):
         _add_col(db, "tasks", "lease_token", "TEXT")
         _add_col(db, "tasks", "dst_missing", "TEXT NOT NULL DEFAULT 'skip'")
         _add_col(db, "tasks", "dst_repeat", "TEXT NOT NULL DEFAULT 'first'")
+        # Tasks shared with the app, each with its own model and backups. The defaults keep an older task as it was.
+        for _col, _type in (("model", "TEXT"), ("backups", "TEXT"), ("runs_on", "TEXT NOT NULL DEFAULT 'server'"),
+                            ("run_at", "REAL"), ("wait_minutes", "INTEGER NOT NULL DEFAULT 15"), ("device", "TEXT"),
+                            ("last_model", "TEXT"), ("updated_at", "REAL")):
+            _add_col(db, "tasks", _col, _type)
+        db.execute("CREATE TABLE IF NOT EXISTS task_runs (task TEXT NOT NULL, due REAL NOT NULL, by TEXT NOT NULL,"
+                   " state TEXT NOT NULL, tools INTEGER NOT NULL DEFAULT 0, started REAL, finished REAL, result TEXT,"
+                   " model TEXT, PRIMARY KEY(task, due))")
         db.commit()
         _f18_migrated = True
     except Exception:
@@ -7904,6 +7915,132 @@ def _f18_ensure_tasks(db):
             db.commit()
     except Exception:
         db.rollback()
+
+
+# ── Models of a task, and who runs it ────────────────────────────────────
+TASK_BACKUPS_MAX = 8
+TASK_RUNS_ON = ("server", "phone", "server_phone")
+TASK_ONCE_LATE = 86400     # a one-time task that was missed by more than this does not run any more
+def _task_refs(raw):
+    """[{"provider", "model"}] from JSON, or ValueError. An empty provider means the account's usual one."""
+    if isinstance(raw, str):
+        raw = json.loads(raw) if raw.strip() else []
+    if not isinstance(raw, list) or len(raw) > TASK_BACKUPS_MAX:
+        raise ValueError("at most %d backup models" % TASK_BACKUPS_MAX)
+    out = []
+    for ref in raw:
+        if not isinstance(ref, dict):
+            raise ValueError("a model must have a provider and a model name")
+        provider, model = str(ref.get("provider") or "").strip(), str(ref.get("model") or "").strip()
+        if provider and provider not in MODEL_PROVIDER_IDS:
+            raise ValueError("unknown provider " + provider[:40])
+        if not model or len(model) > 200 or any(ord(ch) < 32 or ord(ch) == 127 for ch in model):
+            raise ValueError("a model must have a name of 1-200 characters")
+        if {"provider": provider, "model": model} not in out:
+            out.append({"provider": provider, "model": model})
+    return out
+def _task_saved_refs(raw):
+    try:
+        return _task_refs(raw)
+    except (ValueError, TypeError):
+        return []
+def _task_backups(t):
+    """The task's own backups, or the account's default list when it has none of its own. An empty list means none."""
+    raw = t.get("backups")
+    return _task_saved_refs(raw if raw is not None else get_setting("task_backups", "", t["owner"]))
+def _model_is_local(cfg):
+    """True when the model runs on this machine, the LAN or a VPN. A name that cannot be looked up counts as local for
+    the providers that are meant for own machines: then nothing leaves the house unasked."""
+    host = urllib.parse.urlsplit(cfg["base"]).hostname or ""
+    try:
+        ips = {a[4][0] for a in _nc_sock.getaddrinfo(host, None, type=_nc_sock.SOCK_STREAM)}
+        return bool(ips) and all(_mcp_local_address(ip) for ip in ips)
+    except (OSError, ValueError, UnicodeError):
+        return cfg["provider"] in ("custom", "ollama")
+def _task_models(t):
+    """[(label, cfg or None, why not)], the main model first, each model once."""
+    out, seen = [], set()
+    main = _task_saved_refs("[%s]" % t["model"]) if t.get("model") else []
+    for ref in (main or [None]) + _task_backups(t):
+        cfg, err = model_config(t["owner"], override=ref)
+        key = (cfg["provider"], cfg["model"]) if cfg else ((ref or {}).get("provider"), (ref or {}).get("model"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(("%s / %s" % (cfg["name"], cfg["model"]) if cfg else (ref or {}).get("model") or "usual model", cfg, err))
+    return out
+def _task_leaves_home(t):
+    """True when the main model is local and a backup is not."""
+    models = [cfg for _, cfg, _ in _task_models(t) if cfg]
+    return len(models) > 1 and _model_is_local(models[0]) and any(not _model_is_local(c) for c in models[1:])
+def _close_open_calls(messages):
+    """A model that failed halfway can leave tool calls without a result, or an empty answer."""
+    while messages and messages[-1].get("role") == "assistant" and not messages[-1].get("tool_calls") \
+            and not messages[-1].get("content"):
+        messages.pop()
+    answered = {m.get("tool_call_id") for m in messages if m.get("role") == "tool"}
+    for m in list(messages):
+        for call in m.get("tool_calls") or []:
+            if call["id"] not in answered:
+                messages.append({"role": "tool", "tool_call_id": call["id"],
+                                 "content": "Interrupted before a result came back. Check first whether it already happened."})
+def _task_agent(t, messages, models, errs, between=lambda: None, **turn):
+    """agent_loop with backups. When a model cannot be reached, refuses, stops halfway or says nothing, the next one goes
+    on with the same messages, so tools that have already run do not run again.
+    Returns (text, tool_log, label of the model that answered, [what went wrong before])."""
+    tool_log, failed, first = [], [], next((cfg for _, cfg, _ in models if cfg), None)
+    asked = get_setting("task_cloud_backups", "", t["owner"]) == "1"
+    for i, (label, cfg, why) in enumerate(models):
+        if cfg is None:
+            failed.append("%s: %s" % (label, why))
+            continue
+        if cfg is not first and not asked and _model_is_local(first) and not _model_is_local(cfg):
+            failed.append(label + ": not allowed to take over from a local model yet")
+            continue
+        between()
+        _close_open_calls(messages)
+        try:
+            text, _, _ = agent_loop(messages, cfg, username=t["owner"], tool_log=tool_log, own_params=i == 0, **turn)
+        except Exception as e:
+            if getattr(e, "from_tool", False):
+                raise
+            text = ""
+            why = "HTTP %d%s" % (e.code, _model_error_reason(e, cfg)) if isinstance(e, urllib.error.HTTPError) else \
+                "no answer in time" if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError) else \
+                "the answer broke off" if "broke off" in str(e) else \
+                "not reachable" if isinstance(e, (urllib.error.URLError, ConnectionError)) else \
+                "%s: %s" % (type(e).__name__, str(e)[:120])
+            log.warning("Task %s: %s failed: %s", t["id"], label, why)
+        else:
+            why = "empty reply"
+        if text or errs:
+            return text, tool_log, label, failed
+        failed.append("%s: %s" % (label, why))
+    return "", tool_log, None, failed
+def _task_claim(db, task, due, by):
+    """One run of one task at one minute belongs to whoever asks first. Another may take it over only if it failed
+    before it did anything. Returns (yours, what is known about the run)."""
+    row = db.execute("SELECT by, state, tools, result, model FROM task_runs WHERE task=? AND due=?", (task, due)).fetchone()
+    if row and not (row[1] == "failed" and not row[2]):
+        return False, {"by": row[0], "state": row[1], "result": row[3], "model": row[4]}
+    db.execute("INSERT OR REPLACE INTO task_runs (task, due, by, state, started) VALUES (?,?,?,'running',?)",
+               (task, due, by, time.time()))
+    db.execute("DELETE FROM task_runs WHERE task=? AND due NOT IN"
+               " (SELECT due FROM task_runs WHERE task=? ORDER BY due DESC LIMIT 100)", (task, task))
+    return True, {"by": by, "state": "running", "result": None, "model": None}
+def _task_finish(db, task, due, by, ok, tools, result, model):
+    return db.execute("UPDATE task_runs SET state=?, tools=?, finished=?, result=?, model=? WHERE task=? AND due=? AND by=?",
+                      ("ok" if ok else "failed", int(tools), time.time(), (result or "")[:F18_RESULT_CHARS],
+                       (model or "")[:200] or None, task, due, by)).rowcount == 1
+def _server_zone_name():
+    """The IANA name of this machine's time zone, or "" when it cannot be told."""
+    name = os.environ.get("TZ", "").lstrip(":")
+    if not name:
+        name = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
+    try:
+        return name if name and _f18_zi and _f18_zi(name) else ""
+    except Exception:
+        return ""
 
 
 def _f18_cron_field(spec, lo, hi):
@@ -7986,7 +8123,7 @@ def _f18_cron_match(expr, dt):
     return dom_ok or dow_ok
 
 
-def _f18_task_turn(t):
+def _f18_task_turn(t, between=None):
     """One fire of one task, as a real agent turn in the task's own
     conversation. Returns (ok, result_str, conv_id). NEVER raises — every
     failure lands in result_str so the scheduler loop survives."""
@@ -8013,9 +8150,10 @@ def _f18_task_turn(t):
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
-        cfg, err = model_config(owner)
+        models = _task_models(t)
+        cfg = next((c for _, c, _ in models if c), None)
         if cfg is None:
-            return False, "model unavailable: " + (err or "?"), conv_id
+            return False, "model unavailable: " + (models[0][2] or "?"), conv_id
         # P1-A/C1 (audit): the task runs at its CREATOR's privilege via
         # the same fence chat uses. An admin's task on an owner instance
         # is brain-only; a vanished principal fails closed (no row = no
@@ -8036,9 +8174,10 @@ def _f18_task_turn(t):
             if ev_type == "error":
                 errs.append(str(data)[:200])
         files = []
-        text, _reasoning, tool_log = agent_loop(msgs, cfg, _sink, username=owner,
-                                                allow_tools=_tallow, tool_names=tools,
-                                                conv_id=conv_id, files_sink=files)
+        text, tool_log, used, failed = _task_agent(
+            t, msgs, models, errs, between or (lambda: None), send_event=_sink, allow_tools=_tallow, tool_names=tools,
+            conv_id=conv_id, files_sink=files)
+        t["last_model"], t["tools"] = used, len(tool_log)
         with sqlite3.connect(DB_PATH) as db:
             if text:
                 db.execute(
@@ -8048,9 +8187,11 @@ def _f18_task_turn(t):
                      json.dumps(files) if files else None))
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
             db.commit()
-        res = "ok" if text else "empty reply"
+        res = "ok" if text else "no model answered: " + "; ".join(failed)
         if errs:
             res = "model error: " + errs[0]
+        elif text and failed:
+            res = "ok with backup %s (%s)" % (used, "; ".join(failed))
         if tool_log:
             res += " | tools: " + ",".join((x.get("name") or "?") for x in tool_log)[:120]
         return (bool(text) and not errs), res[:F18_RESULT_CHARS], conv_id
@@ -8059,6 +8200,9 @@ def _f18_task_turn(t):
         return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180], conv_id
 
 
+def _task_due(t, m_epoch):
+    """The minute that names this run. A one-time task that starts late keeps the minute it was planned for."""
+    return t["run_at"] // 60 * 60.0 if t.get("run_at") else m_epoch
 def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
     """Fire + record (V16: runs in the worker pool, NOT in the tick
     connection). The tick already latched + leased this fire (claim before
@@ -8076,9 +8220,19 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
     if not _tou or _tou["status"] != "active":
         result = "held: account not active"
     else:
-        ok, result, conv_id = _f18_task_turn(t)
+        def _longer():
+            # Each model gets the whole lease.
+            if lease_token is not None:
+                with sqlite3.connect(DB_PATH) as db:
+                    db.execute("UPDATE tasks SET lease_until=? WHERE id=? AND lease_token=?",
+                               (time.time() + F18_LEASE_SECS, t["id"], lease_token))
+        ok, result, conv_id = _f18_task_turn(t, _longer)
     try:
         with sqlite3.connect(DB_PATH) as db:
+            db.execute("UPDATE tasks SET last_model=?, enabled=CASE WHEN run_at IS NULL OR run_at IS NOT ? THEN enabled ELSE 0 END"
+                       " WHERE id=?", (t.get("last_model"), t.get("run_at") if m_epoch is not None else -1, t["id"]))
+            if m_epoch is not None:
+                _task_finish(db, t["id"], _task_due(t, m_epoch), "server", ok, t.get("tools") or 0, result, t.get("last_model"))
             if lease_token is None:
                 db.execute("UPDATE tasks SET conv_id=?, last_fire=?, last_result=?, last_ts=? WHERE id=?",
                            (conv_id, stamp, result, time.time(), t["id"]))
@@ -8134,7 +8288,8 @@ def _f18_tick(now=None):
     now_e = time.time()
     _cols = ("id", "owner", "name", "cron", "prompt", "enabled", "conv_id",
              "last_fire", "last_result", "last_ts", "created_at",
-             "last_fire_utc", "lease_until", "lease_token", "dst_missing", "dst_repeat")
+             "last_fire_utc", "lease_until", "lease_token", "dst_missing", "dst_repeat",
+             "model", "backups", "runs_on", "run_at", "updated_at")
     with sqlite3.connect(DB_PATH) as db:
         _f18_ensure_tasks(db)
         # V16 fairness under the 8-per-minute claim cap: oldest latch first,
@@ -8143,8 +8298,13 @@ def _f18_tick(now=None):
         rows = [dict(zip(_cols, r)) for r in db.execute(
             "SELECT id, owner, name, cron, prompt, enabled, conv_id,"
             " last_fire, last_result, last_ts, created_at,"
-            " last_fire_utc, lease_until, lease_token, dst_missing, dst_repeat"
-            " FROM tasks WHERE enabled=1 ORDER BY last_fire_utc ASC").fetchall()]
+            " last_fire_utc, lease_until, lease_token, dst_missing, dst_repeat,"
+            " model, backups, runs_on, run_at, updated_at"
+            " FROM tasks WHERE enabled=1 AND runs_on!='phone' ORDER BY last_fire_utc ASC").fetchall()]
+        if db.execute("UPDATE tasks SET enabled=0, last_result='missed: NOIR was off at that time' WHERE enabled=1"
+                      " AND runs_on!='phone' AND run_at<? AND last_fire_utc IS NULL",
+                      (now_dt.timestamp() - TASK_ONCE_LATE,)).rowcount:
+            db.commit()
     for back in range(gap - 1, -1, -1):
         m = now_dt - _f18_td(minutes=back)
         m_epoch = m.timestamp()
@@ -8179,6 +8339,10 @@ def _f18_tick(now=None):
             try:
                 db.execute("BEGIN IMMEDIATE")
                 for (t, lm) in due:
+                    if not _task_claim(db, t["id"], _task_due(t, m_epoch), "server")[0]:
+                        # The phone has already run it.
+                        db.execute("UPDATE tasks SET last_fire_utc=? WHERE id=?", (m_epoch, t["id"]))
+                        continue
                     cur = db.execute(
                         "UPDATE tasks SET last_fire_utc=?, lease_until=?, lease_token=?"
                         " WHERE id=? AND enabled=1"
@@ -8318,13 +8482,20 @@ def _u46_list_core(u):
     for r in rows:
         d = dict(r)
         d["last_result"] = (d["last_result"] or "")[:200]
+        d.pop("lease_token", None)
+        with _f18_inflight_lock:
+            d["running"] = d["id"] in _f18_inflight
+        d["model"] = (_task_saved_refs("[%s]" % d["model"]) or [None])[0] if d["model"] else None
+        d["backups"] = None if d["backups"] is None else _task_saved_refs(d["backups"])
         out.append(d)
     zn = (get_setting("timezone", "", u["username"]) or "").strip()
     z = _f18_zone(u["username"])
     nowl = _f18_dt.now(z) if z else _f18_dt.now()
     tz_disp = ((zn + " (" + nowl.strftime("%Z") + ")") if z
                else "system-local (" + (time.strftime("%Z") or "?") + ")")
-    return 200, {"tasks": out, "tz": zn, "tz_display": tz_disp,
+    return 200, {"tasks": out, "tz": zn, "tz_display": tz_disp, "zone": zn or _server_zone_name(),
+                 "backups": _task_saved_refs(get_setting("task_backups", "", u["username"])),
+                 "providers": [{"id": p[0], "name": p[1]} for p in MODEL_PROVIDERS],
                  "now_local": nowl.strftime("%Y-%m-%d %H:%M %Z").strip()}
 def _u46_post_core(u, body):
     """Pure core (U46): exact _f18_api_post validations + writes, in the
@@ -8342,7 +8513,13 @@ def _u46_post_core(u, body):
         return 400, {"error": "dst_repeat must be 'first', 'second' or 'both'"}
     if not name:
         return 400, {"error": "name required (1-60 chars)"}
-    if _f18_cron_parse(cron) is None:
+    try:
+        more = _task_fields(body)
+    except ValueError as err:
+        return 400, {"error": str(err)}
+    if more.get("run_at"):
+        cron = ""
+    elif _f18_cron_parse(cron) is None:
         return 400, {"error": "cron must be 5 space-separated fields "
                                 "(minute hour day-of-month month day-of-week); "
                                 "numbers, ranges, comma lists, and */n steps only"}
@@ -8351,15 +8528,20 @@ def _u46_post_core(u, body):
     with sqlite3.connect(DB_PATH) as db:
         _f18_ensure_tasks(db)
         if tid:
-            row = db.execute("SELECT id, dst_missing, dst_repeat FROM tasks WHERE id=? AND owner=?",
+            row = db.execute("SELECT id, dst_missing, dst_repeat, updated_at, run_at, model, backups FROM tasks WHERE id=? AND owner=?",
                              (tid, u["username"],)).fetchone()
             if row is None:
                 return 404, {"error": "task not found"}
+            if "base" in body and body["base"] != row[3]:
+                return 409, {"error": "this task was changed somewhere else in the meantime"}
+            if more.get("run_at") and more["run_at"] != row[4]:
+                more["last_fire_utc"] = None    # a new time: it may run again
             dm = dm if dm is not None else (row[1] or "skip")     # V16: absent key = keep existing
             dr = dr if dr is not None else (row[2] or "first")    # V16
-            db.execute("UPDATE tasks SET name=?, cron=?, prompt=?, enabled=?, dst_missing=?, dst_repeat=? WHERE id=? AND owner=?",
-                       (name, cron, prompt, enabled, dm, dr, tid, u["username"]))  # P1-F/N2: match the delete path
-        else:
+        ask = _task_cloud_question(u, body, {"model": row[5], "backups": row[6], **more} if tid else more)
+        if ask:
+            return ask
+        if not tid:
             n = db.execute("SELECT COUNT(*) FROM tasks WHERE owner=?",
                            (u["username"],)).fetchone()[0]
             if n >= F18_MAX_TASKS:
@@ -8368,9 +8550,112 @@ def _u46_post_core(u, body):
             db.execute("INSERT INTO tasks (id, owner, name, cron, prompt, enabled, created_at, dst_missing, dst_repeat) VALUES (?,?,?,?,?,?,?,?,?)",
                        (tid, u["username"], name, cron, prompt, enabled, time.time(),
                         dm or "skip", dr or "first"))  # V16 defaults = old implicit behavior
+        else:
+            db.execute("UPDATE tasks SET name=?, cron=?, prompt=?, enabled=?, dst_missing=?, dst_repeat=? WHERE id=? AND owner=?",
+                       (name, cron, prompt, enabled, dm, dr, tid, u["username"]))  # P1-F/N2: match the delete path
+        more["updated_at"] = time.time()
+        db.execute("UPDATE tasks SET %s WHERE id=? AND owner=?" % ", ".join(k + "=?" for k in more),   # our own names
+                   (*more.values(), tid, u["username"]))
         db.commit()
     log_event(u["username"], "task.save", task_id=tid, name=name, cron=cron)
-    return 200, {"ok": True, "id": tid}
+    return 200, {"ok": True, "id": tid, "updated_at": more["updated_at"]}
+def _task_fields(body):
+    """The columns that the app and the website share. A field that is not sent stays as it is."""
+    out = {}
+    if "run_at" in body:
+        at = body["run_at"]
+        if at is not None and (type(at) not in (int, float) or not 0 < at < 1e11):
+            raise ValueError("run_at must be a time in seconds")
+        out["run_at"] = float(at) if at else None
+        if at:
+            out["cron"] = ""
+    if "model" in body:
+        out["model"] = json.dumps(_task_refs([body["model"]])[0]) if body["model"] else None
+    if "backups" in body:
+        out["backups"] = None if body["backups"] is None else json.dumps(_task_refs(body["backups"]))
+    if "runs_on" in body:
+        if body["runs_on"] not in TASK_RUNS_ON:
+            raise ValueError("runs_on must be server, phone or server_phone")
+        out["runs_on"] = body["runs_on"]
+    if "device" in body:
+        out["device"] = " ".join(str(body["device"] or "").split())[:60] or None
+    if "wait_minutes" in body:
+        if type(body["wait_minutes"]) is not int or not 1 <= body["wait_minutes"] <= 720:
+            raise ValueError("wait_minutes must be between 1 and 720")
+        out["wait_minutes"] = body["wait_minutes"]
+    return out
+def _task_cloud_question(u, body, task):
+    """Asks once per account before a cloud model may take over from a local one."""
+    if get_setting("task_cloud_backups", "", u["username"]) == "1":
+        return None
+    if not _task_leaves_home({"owner": u["username"], **task}):
+        return None
+    if body.get("cloud_ok") is True:
+        with sqlite3.connect(DB_PATH) as db:
+            db.execute("INSERT OR REPLACE INTO settings (username, key, value) VALUES (?,'task_cloud_backups','1')",
+                       (u["username"],))
+        return None
+    return 409, {"error": "The usual model runs locally and a backup runs in the cloud. If the backup takes over, the task"
+                          " and everything it has read so far is sent to that provider.", "confirm": "cloud_ok"}
+def _task_defaults_core(u, body):
+    """The backups for every task that has none of its own."""
+    try:
+        refs = _task_refs(body.get("backups"))
+    except (ValueError, TypeError) as err:
+        return 400, {"error": str(err)}
+    ask = _task_cloud_question(u, body, {"backups": json.dumps(refs)})
+    if ask:
+        return ask
+    set_setting("task_backups", json.dumps(refs), u["username"])
+    return 200, {"ok": True}
+def _task_run_now(u, tid):
+    """Runs a task once, outside its schedule."""
+    cols = "id, owner, name, prompt, conv_id, model, backups, runs_on, run_at"
+    with sqlite3.connect(DB_PATH) as db:
+        _f18_ensure_tasks(db)
+        row = db.execute("SELECT %s FROM tasks WHERE id=? AND owner=?" % cols, (str(tid or ""), u["username"])).fetchone()
+    if row is None:
+        return 404, {"error": "task not found"}
+    t = dict(zip(cols.split(", "), row))
+    if t["runs_on"] == "phone":
+        return 409, {"error": "this task runs only on the phone"}
+    with _f18_inflight_lock:
+        if t["id"] in _f18_inflight:
+            return 409, {"error": "this task is already running"}
+        _f18_inflight[t["id"]] = True
+    stamp = _f18_local(_f18_dt.now(_f18_ti.utc), u["username"]).strftime("%Y-%m-%dT%H:%M")
+    threading.Thread(target=_f18_worker, args=(t, stamp, None, None), daemon=True).start()
+    return 200, {"ok": True}
+def _task_run_core(u, action, body):
+    """The app asks before it runs a shared task (claim) and says how it went (finish)."""
+    tid, due, device = str(body.get("id") or ""), body.get("due"), " ".join(str(body.get("device") or "").split())[:60]
+    if type(due) not in (int, float) or due % 60 or not device or device == "server":
+        return 400, {"error": "a run needs a device and the minute it was due"}
+    if not -300 <= time.time() - due <= 7 * 86400:
+        return 400, {"error": "that minute is too long ago or still to come"}
+    with sqlite3.connect(DB_PATH, timeout=30) as db:
+        _f18_ensure_tasks(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT runs_on, last_ts FROM tasks WHERE id=? AND owner=?", (tid, u["username"])).fetchone()
+        if row is None:
+            return 404, {"error": "task not found"}
+        if row[0] == "server":
+            return 409, {"error": "this task runs only on the server"}
+        yours, run = _task_claim(db, tid, float(due), device)
+        if action == "finish":
+            yours = yours or run["by"] == device and run["state"] == "running"
+            if yours:
+                ok, result, model = body.get("ok") is True, str(body.get("result") or ""), str(body.get("model") or "")
+                tools = body.get("tools") if type(body.get("tools")) is int else 0
+                _task_finish(db, tid, float(due), device, ok, tools, result, model)
+                if (row[1] or 0) <= due:
+                    db.execute("UPDATE tasks SET last_ts=?, last_fire=?, last_result=?, last_model=? WHERE id=?",
+                               (time.time(), _f18_local(_f18_dt.fromtimestamp(due), u["username"]).strftime("%Y-%m-%dT%H:%M"),
+                                ("%s | on %s" % (result or ("ok" if ok else "failed"), device))[:F18_RESULT_CHARS],
+                                model[:200] or None, tid))
+                    db.execute("UPDATE tasks SET enabled=0 WHERE id=? AND run_at IS NOT NULL AND run_at<?", (tid, due + 60))
+        db.commit()
+    return 200, {"yours": yours, **run}
 def _u46_delete_core(u, tid):
     """Pure core (U46): exact _f18_api_delete body; frees the V16 in-flight
     slot on success. Owner-fenced DELETE — same statement the REST lane uses."""
@@ -8383,6 +8668,8 @@ def _u46_delete_core(u, tid):
         db.commit()
         if cur.rowcount == 0:
             return 404, {"error": "task not found"}
+        db.execute("DELETE FROM task_runs WHERE task=?", (tid,))
+        db.commit()
     with _f18_inflight_lock:
         _f18_inflight.pop(tid, None)   # V16: deleted task frees its slot
     return 200, {"ok": True}   # the task's conversation stays — history is sacred
@@ -8422,6 +8709,12 @@ def _u46_resolve_task(u, id_or_name):
         return None, ("Error: %d tasks share that name — delete by id "
                       "(list_tasks shows ids)" % len(rows))
     return None, "Error (HTTP 404): task not found"
+def _task_named_model(text):
+    """"provider/model" for a provider that NOIR knows, else a model of the usual provider."""
+    provider, _, model = text.partition("/")
+    if model and provider.lower() in MODEL_PROVIDER_IDS:
+        return {"provider": provider.lower(), "model": model}
+    return {"provider": "", "model": text}
 def _u46_task_tool(name, args, username):
     """Agent tool front for the F18 task surface (Agora parity). Every failure
     returns a clean string — the turn survives, the fence stays shut."""
@@ -8430,14 +8723,14 @@ def _u46_task_tool(name, args, username):
         return err
     args = args if isinstance(args, dict) else {}
     if name == "create_task":
+        wanted = {}
+        if str(args.get("model") or "").strip():
+            wanted["model"] = _task_named_model(str(args["model"]).strip())
+        if isinstance(args.get("backup_models"), list):
+            wanted["backups"] = [_task_named_model(str(m).strip()) for m in args["backup_models"]]
         code, payload = _u46_post_core(u, {
             "name": args.get("name"), "cron": args.get("cron"),
-            "prompt": args.get("prompt"), "enabled": args.get("enabled", 1)})
-        # schema honesty: NOIR tasks run the owner's default model — an
-        # Agora-shaped model override is accepted but noted, never pretended.
-        if code < 400 and str(args.get("model") or "").strip():
-            payload = dict(payload)
-            payload["note"] = "NOIR tasks run the conversation owner's default model; the model override was not applied"
+            "prompt": args.get("prompt"), "enabled": args.get("enabled", 1), **wanted})
     elif name == "list_tasks":
         code, payload = _u46_list_core(u)
     elif name == "delete_task":
@@ -14035,7 +14328,8 @@ TOOLS = [
                     "name": {"type": "string", "description": "A short, descriptive task name."},
                     "prompt": {"type": "string", "description": "The complete prompt to run on every occurrence."},
                     "cron": {"type": "string", "description": "A valid 5-field cron expression: minute hour day-of-month month day-of-week."},
-                    "model": {"type": "string", "description": "Optional provider-prefixed model id. Omit to use the app default model."}
+                    "model": {"type": "string", "description": "Optional model id, with its provider in front (openrouter/vendor/model) if it is not the usual one. Omit to use the usual model."},
+                    "backup_models": {"type": "array", "items": {"type": "string"}, "description": "Optional models to try in this order when the first one does not answer. Omit to use the user's default list."}
                 },
                 "required": ["name", "prompt", "cron"]
             }
@@ -17393,6 +17687,7 @@ def _iter_oai_chunks(resp, next_line_fn):
             continue
         data_str = line[6:]
         if data_str.strip() == "[DONE]":
+            yield {"done": True}
             return
         try:
             yield json.loads(data_str)
@@ -18093,7 +18388,7 @@ def _p26_pinger(wfile, wlock, stop):
         except Exception:
             return  # connection gone; the owning handler will notice too
 
-def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None):
+def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None, tool_log=None, own_params=True):
     """
     Run the agent loop: send to model, execute tools, loop until final text.
     send_event(type, data) is called for each SSE event to send to the client.
@@ -18102,6 +18397,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
     buffering). Tool-call fragments are accumulated; if the turn ends with
     tool_calls they are executed and the loop continues.
     Returns the final assistant text.
+    A caller that wants to go on with another model after a failure passes its own tool_log: with it and messages it has
+    everything that is already done. own_params=False leaves out the extra parameters written for the usual model.
     """
     # F21: model_cfg["model"] is the single source of truth (it carries the
     # per-chat override). Before F21 it always equalled the settings row, so
@@ -18133,7 +18430,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             log.warning("top_p setting %r is not a number - ignoring", _p)
     extra_params = {}
     _ep = get_setting("model_params", "", username)
-    if _ep:
+    if _ep and own_params:
         try:
             _parsed = json.loads(_ep)
             if isinstance(_parsed, dict):
@@ -18183,14 +18480,15 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
 
         final_text = ""
         reasoning_acc = []
-        tool_log = []
+        backups = tool_log is not None
+        tool_log = tool_log if backups else []
         # patch16 (K80 2026-10-04): thinking-timeline parity. _rsep marks a
         # reasoning-session boundary in the stored column (appended after each
         # tool round); tseq numbers tool_log entries with the session that
         # preceded them. The client splits on _rsep to render one thinking
         # card per session, interleaved with tool rows - in stream order AND
         # on reload. Legacy rows carry no marker and render the old way.
-        tseq = 0
+        tseq = tool_log[-1].get("s", 0) + 1 if tool_log else 0
         _rsep = chr(10) + chr(10) + chr(8280) * 3 + chr(10) + chr(10)
         resp_ref = {}
         # P1-G/T (round-5 audit Finding T): provider-stream byte budgets.
@@ -18301,6 +18599,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             _p1g_tc = [0]   # P1-H/U: per-STREAM distinct tool-call count
             _p1g_tsent = {}  # iter4: last preview length emitted per tool-call idx (tool_args stream)
             finish_reason = None
+            ended = False
 
             try:
                 _b7_resp = _provider_urlopen(model_cfg, req, timeout=300)  # P1-C/F2
@@ -18323,6 +18622,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 else:
                     chunk_iter = _iter_oai_chunks(resp, _s4e_lines)
                 for chunk in chunk_iter:
+                    ended = ended or chunk.get("done") is True
                     choices = chunk.get("choices", [])
                     if not choices:
                         continue
@@ -18384,6 +18684,9 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             if cancel is not None and cancel.is_set():
                 send_event("stopped", {})
                 return "".join(full_content), "".join(reasoning_acc), tool_log
+
+            if backups and not ended and not finish_reason:
+                raise ConnectionError("the answer broke off")
 
             # Check if model wants to call tools (P3.3 S2: never for non-admins)
             # T-C4: some providers end a tool turn with "stop"/None; only a
@@ -18468,6 +18771,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                         log_event(username, "tool.call.error", tool=tc["name"],
                                   error_class=type(_f4e).__name__,
                                   duration_ms=int((time.time() - _f4_t0) * 1000))
+                        _f4e.from_tool = True   # not the model's fault: another model would not help
                         raise
                     log_event(username, "tool.call.ok", tool=tc["name"],
                               duration_ms=int((time.time() - _f4_t0) * 1000),
@@ -22108,15 +22412,27 @@ body{padding-left:276px}
 </div>
 <div class="card" data-sec="admin">
   <h2>Scheduled Tasks</h2>
-  <div class="hint">Cron for the daemon: each task fires as a real agent turn in its own &ldquo;Task: …&rdquo; conversation, using the owner's model and tools. 5-field cron (minute hour day month weekday), matched in YOUR time zone below. Admin/owner only; the scheduler runs whether or not anyone is signed in.</div>
+  <div class="hint">Cron for the daemon: each task fires as a real agent turn in its own &ldquo;Task: …&rdquo; conversation, with your tools and the model you choose. The same list is in the NOIR app. 5-field cron (minute hour day month weekday), matched in YOUR time zone below. Admin/owner only; the scheduler runs whether or not anyone is signed in.</div>
   <div class="row"><label>Your time zone</label><input id="tzName" type="text" size="24" list="tzList" placeholder="America/Chicago"><button id="tzSaveBtn">Set</button><span id="tzStatus" class="status" style="margin-left:8px"></span></div>
   <div class="hint" id="tzNow">Loading your clock&hellip;</div>
   <datalist id="tzList"><option value="UTC"></option><option value="America/Chicago"></option><option value="America/New_York"></option><option value="America/Denver"></option><option value="America/Phoenix"></option><option value="America/Los_Angeles"></option><option value="America/Anchorage"></option><option value="Pacific/Honolulu"></option><option value="America/Sao_Paulo"></option><option value="Europe/London"></option><option value="Europe/Berlin"></option><option value="Europe/Paris"></option><option value="Europe/Madrid"></option><option value="Europe/Rome"></option><option value="Europe/Amsterdam"></option><option value="Europe/Warsaw"></option><option value="Europe/Athens"></option><option value="Europe/Moscow"></option><option value="Africa/Cairo"></option><option value="Africa/Lagos"></option><option value="Asia/Jerusalem"></option><option value="Asia/Dubai"></option><option value="Asia/Kolkata"></option><option value="Asia/Shanghai"></option><option value="Asia/Singapore"></option><option value="Asia/Tokyo"></option><option value="Asia/Seoul"></option><option value="Australia/Perth"></option><option value="Australia/Sydney"></option><option value="Pacific/Auckland"></option></datalist>
   <div id="tasksList" style="margin-top:8px"></div>
+  <h3 id="taskFormTitle" style="margin-bottom:0">New task</h3>
   <div class="row"><label>Task name</label><input id="taskName" type="text" maxlength="60" placeholder="morning log digest"></div>
-  <div class="row"><label>Cron (5 fields)</label><input id="taskCron" type="text" placeholder="0 7 * * *"><span class="hint">min hour dom mon dow &mdash; e.g. every 15 min: */15 * * * *</span></div>
+  <div class="row"><label>When</label><select id="taskWhen"><option value="cron">Repeats (cron)</option><option value="once">Once</option></select>
+    <input id="taskCron" type="text" placeholder="0 7 * * *"><input id="taskOnce" type="datetime-local" hidden>
+    <span class="hint" id="taskCronHint">min hour dom mon dow &mdash; e.g. every 15 min: */15 * * * *</span></div>
   <div class="row"><label>Prompt</label><textarea id="taskPrompt" rows="3" maxlength="4000" style="width:100%" placeholder="What the agent should do when this fires…"></textarea></div>
-  <div><button id="taskAddBtn">Add task</button><span id="taskStatus" class="status" style="margin-left:8px"></span></div>
+  <div class="row"><label>Runs on</label><select id="taskRunsOn"><option value="server">Server</option><option value="server_phone">Server, then phone</option></select>
+    <span class="hint" id="taskWaitRow" hidden>The phone steps in when it cannot reach the server or the server did not run the task, after <input id="taskWait" type="number" min="1" max="720" value="15" style="max-width:5em"> minutes. If the server is running and only the phone's connection to it is down, both can run the task.</span></div>
+  <div class="row"><label>Model</label><div id="taskModel"></div><span class="hint">Empty: the model of your account.</span></div>
+  <div class="row"><label>Backup models</label><div><label class="check"><input type="checkbox" id="taskOwnBackups"> Only for this task</label><div id="taskBackups"></div></div></div>
+  <div><button id="taskAddBtn">Add task</button> <button id="taskCancelBtn" hidden>Cancel</button><span id="taskStatus" class="status" style="margin-left:8px"></span></div>
+  <h3 style="margin-bottom:0">Backup models for all tasks</h3>
+  <div class="hint">When a model cannot be reached, is over its limit or gives no answer, the next one goes on where it stopped. Commands that have already run do not run again.</div>
+  <div class="row"><div id="taskDefaults"></div></div>
+  <div><button id="taskDefaultsBtn">Save backups</button><span id="taskDefaultsStatus" class="status" style="margin-left:8px"></span></div>
+  <datalist id="taskModelList"></datalist>
 </div>
   <div id="f22Wrap" style="display:none">
   <div class="card" data-sec="owner">
@@ -24435,10 +24751,78 @@ async function resetAvatarCard() {
     }
   } catch (e) { avatarStatus('Reset failed (network)', false); }
 }
+// Tasks: one list for the website and the app. A model is {provider, model}; an empty provider is the account's own.
+const taskState = { providers: [], defaults: [], edit: null, search: 0 };
+const tEl = id => document.getElementById(id);
+function taskModelRow(ref, onRemove) {
+  const row = document.createElement('div'); row.className = 'taskModelRow'; row.style.cssText = 'display:flex;gap:6px;margin-top:4px;flex-wrap:wrap';
+  const prov = document.createElement('select'); prov.setAttribute('aria-label', 'Provider');
+  [{ id: '', name: 'My provider' }].concat(taskState.providers).forEach(p => { const o = document.createElement('option'); o.value = p.id; o.textContent = p.name; prov.appendChild(o); });
+  prov.value = (ref && ref.provider) || '';
+  const name = document.createElement('input'); name.type = 'text'; name.maxLength = 200; name.setAttribute('list', 'taskModelList');
+  name.placeholder = 'model name'; name.setAttribute('aria-label', 'Model'); name.value = (ref && ref.model) || '';
+  let timer = null;
+  name.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(async () => {
+    const v = name.value.trim().toLowerCase(); if (v.length < 2) return;
+    const my = ++taskState.search;
+    try {
+      const d = await (await fetch('api/models?q=' + encodeURIComponent(v) + (prov.value ? '&provider=' + encodeURIComponent(prov.value) : ''))).json();
+      if (my !== taskState.search) return;
+      const dl = tEl('taskModelList'); dl.textContent = '';
+      (d.models || []).forEach(id => { const o = document.createElement('option'); o.value = id; dl.appendChild(o); });
+    } catch (e) {}
+  }, 300); });
+  row.append(prov, name);
+  if (onRemove) {
+    const x = document.createElement('button'); x.type = 'button'; x.textContent = 'Remove'; x.onclick = () => onRemove(row); row.appendChild(x);
+  }
+  return row;
+}
+function taskRefs(box) {
+  return Array.from(box.querySelectorAll('.taskModelRow')).map(r => ({ provider: r.children[0].value, model: r.children[1].value.trim() })).filter(m => m.model);
+}
+function taskModelRows(box, refs) {
+  box.textContent = '';
+  const add = document.createElement('button'); add.type = 'button'; add.textContent = 'Add a backup'; add.style.marginTop = '4px';
+  const put = ref => { box.insertBefore(taskModelRow(ref, row => { row.remove(); add.hidden = false; }), add); add.hidden = box.querySelectorAll('.taskModelRow').length >= 8; };
+  add.onclick = () => put(null);
+  box.appendChild(add); (refs || []).forEach(put);
+}
+function taskFormShow() {
+  const once = tEl('taskWhen').value === 'once';
+  tEl('taskOnce').hidden = !once; tEl('taskCron').hidden = once; tEl('taskCronHint').hidden = once;
+  tEl('taskWaitRow').hidden = tEl('taskRunsOn').value !== 'server_phone';
+  tEl('taskBackups').hidden = !tEl('taskOwnBackups').checked;
+}
+function taskForm(t) {
+  taskState.edit = t || null;
+  tEl('taskFormTitle').textContent = t ? 'Edit "' + t.name + '"' : 'New task';
+  tEl('taskAddBtn').textContent = t ? 'Save task' : 'Add task'; tEl('taskCancelBtn').hidden = !t;
+  tEl('taskName').value = t ? t.name : ''; tEl('taskCron').value = t ? t.cron : ''; tEl('taskPrompt').value = t ? t.prompt : '';
+  tEl('taskWhen').value = t && t.run_at ? 'once' : 'cron';
+  const at = t && t.run_at ? new Date(t.run_at * 1000) : null;
+  tEl('taskOnce').value = at ? new Date(at - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+  tEl('taskRunsOn').value = (t && t.runs_on) || 'server'; tEl('taskWait').value = (t && t.wait_minutes) || 15;
+  tEl('taskModel').textContent = ''; tEl('taskModel').appendChild(taskModelRow(t && t.model));
+  tEl('taskOwnBackups').checked = !!(t && t.backups); taskModelRows(tEl('taskBackups'), t && t.backups);
+  taskFormShow();
+}
+async function taskPost(path, body, st, done) {
+  try {
+    let r, d;
+    for (let i = 0; i < 2; i++) {
+      r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      d = await r.json().catch(() => ({}));
+      if (r.status !== 409 || !d.confirm || body[d.confirm] || !confirm(d.error + '\\n\\nAllow this for all of your tasks?')) break;
+      body = Object.assign({}, body, { [d.confirm]: true });
+    }
+    st.textContent = r.ok ? done : ('\u2717 ' + (d.error || 'failed'));
+    return r.ok;
+  } catch (e) { st.textContent = '\u2717 failed (network)'; return false; }
+}
 async function loadTasks() {
-  const div = document.getElementById('tasksList');
+  const div = tEl('tasksList');
   if (!div) return;
-  const st = document.getElementById('taskStatus');
   try {
     const r = await fetch('api/tasks');
     if (r.status === 401) { div.innerHTML = '<div class="status">Sign in to manage tasks.</div>'; return; }
@@ -24446,62 +24830,61 @@ async function loadTasks() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const dd = await r.json();
     const ts = dd.tasks || [];
-    const zn = document.getElementById('tzNow');
+    const first = !taskState.providers.length;
+    taskState.providers = dd.providers || [];
+    if (first) { taskModelRows(tEl('taskDefaults'), dd.backups); taskForm(null); }
+    const zn = tEl('tzNow');
     if (zn && dd.tz_display) zn.textContent = 'Schedules match your zone: ' + dd.tz_display + ' \u00b7 your local time now: ' + (dd.now_local || '');
-    const tzIn = document.getElementById('tzName');
+    const tzIn = tEl('tzName');
     if (tzIn && document.activeElement !== tzIn) tzIn.value = dd.tz || '';
     div.innerHTML = '';
     if (!ts.length) { const e = document.createElement('div'); e.className = 'hint'; e.textContent = 'No tasks yet.'; div.appendChild(e); return; }
     ts.forEach(t => {
+      const phone = t.runs_on === 'phone';
       const row = document.createElement('div'); row.className = 'row';
       const info = document.createElement('div');
-      const b = document.createElement('b'); b.textContent = t.name + (t.enabled ? '' : ' (paused)');
+      const b = document.createElement('b'); b.textContent = t.name + (t.running ? ' (running)' : t.enabled ? '' : ' (paused)');
       info.appendChild(b);
       const meta = document.createElement('div'); meta.className = 'hint';
-      meta.textContent = t.cron + (t.last_fire ? (' | last: ' + t.last_fire + ' \u2192 ' + ((t.last_result || '').slice(0, 90) || 'no result')) : ' | never fired');
+      const where = phone ? 'on ' + (t.device || 'a phone') : t.runs_on === 'server_phone' ? 'server, then phone' : 'server';
+      const last = t.last_ts || t.last_fire ? 'last: ' + (t.last_fire || new Date(t.last_ts * 1000).toLocaleString()) + ' \u2192 ' + ((t.last_result || '').slice(0, 160) || 'no result') + (t.last_model ? ' | ' + t.last_model : '') : 'never fired';
+      meta.textContent = [t.run_at ? 'once, ' + new Date(t.run_at * 1000).toLocaleString() : t.cron, where, last].join(' | ');
       info.appendChild(meta);
       row.appendChild(info);
+      const st = tEl('taskStatus');
       const mk = (label, fn) => { const x = document.createElement('button'); x.textContent = label; x.style.marginLeft = '6px'; x.onclick = fn; row.appendChild(x); };
-      mk(t.enabled ? 'Pause' : 'Resume', () => saveTask(Object.assign({}, t, { enabled: t.enabled ? 0 : 1 })));
-      mk('Delete', () => { if (confirm('Delete task "' + t.name + '"? Its conversation stays.')) delTask(t); });
+      if (phone) { const h = document.createElement('span'); h.className = 'hint'; h.textContent = 'Change it in the app.'; row.appendChild(h); }
+      else {
+        if (!t.running) mk('Run now', async () => { await taskPost('api/tasks/run', { id: t.id }, st, 'Started. Its answer appears in the chat \u201cTask: ' + t.name + '\u201d.'); loadTasks(); });
+        mk('Edit', () => { taskForm(t); st.textContent = ''; tEl('taskName').focus(); });
+        mk(t.enabled ? 'Pause' : 'Resume', async () => { await taskPost('api/tasks', { id: t.id, name: t.name, cron: t.cron, run_at: t.run_at, prompt: t.prompt, enabled: t.enabled ? 0 : 1, base: t.updated_at }, st, 'Saved.'); loadTasks(); });
+      }
+      mk(phone ? 'Remove from list' : 'Delete', async () => {
+        if (!confirm(phone ? 'Remove "' + t.name + '" from this list? It stays on the phone, and comes back here when that phone syncs.' : 'Delete task "' + t.name + '"? Its conversation stays.')) return;
+        await taskPost('api/tasks/delete', { id: t.id }, st, 'Deleted.');
+        if (taskState.edit && taskState.edit.id === t.id) taskForm(null);
+        loadTasks();
+      });
       div.appendChild(row);
     });
   } catch (e) { div.innerHTML = '<div class="status">Tasks: could not load.</div>'; }
 }
-async function saveTask(t) {
-  const st = document.getElementById('taskStatus');
-  try {
-    const r = await fetch('api/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: t.id, name: t.name, cron: t.cron, prompt: t.prompt, enabled: t.enabled }) });
-    const d = await r.json();
-    st.textContent = r.ok ? 'Saved.' : ('\u2717 ' + (d.error || 'failed'));
-    loadTasks();
-  } catch (e) { st.textContent = '\u2717 save failed (network)'; }
-}
-async function delTask(t) {
-  const st = document.getElementById('taskStatus');
-  try {
-    const r = await fetch('api/tasks/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: t.id }) });
-    st.textContent = r.ok ? 'Deleted.' : '\u2717 delete failed';
-    loadTasks();
-  } catch (e) { st.textContent = '\u2717 delete failed (network)'; }
-}
-document.getElementById('taskAddBtn').onclick = async () => {
-  const st = document.getElementById('taskStatus');
-  const body = { name: document.getElementById('taskName').value.trim(),
-                 cron: document.getElementById('taskCron').value.trim(),
-                 prompt: document.getElementById('taskPrompt').value.trim() };
-  if (!body.name || !body.cron || !body.prompt) { st.textContent = 'Name, cron, and prompt are all required.'; return; }
-  try {
-    const r = await fetch('api/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    const d = await r.json();
-    if (r.ok) {
-      st.textContent = 'Added.';
-      document.getElementById('taskName').value = ''; document.getElementById('taskCron').value = ''; document.getElementById('taskPrompt').value = '';
-      loadTasks();
-    } else { st.textContent = '\u2717 ' + (d.error || 'failed'); }
-  } catch (e) { st.textContent = '\u2717 add failed (network)'; }
+['taskWhen', 'taskRunsOn', 'taskOwnBackups'].forEach(id => tEl(id).addEventListener('change', taskFormShow));
+tEl('taskCancelBtn').onclick = () => { taskForm(null); tEl('taskStatus').textContent = ''; };
+tEl('taskAddBtn').onclick = async () => {
+  const st = tEl('taskStatus'), t = taskState.edit, once = tEl('taskWhen').value === 'once';
+  const at = once && tEl('taskOnce').value ? new Date(tEl('taskOnce').value).getTime() / 1000 : null;
+  const body = { name: tEl('taskName').value.trim(), cron: once ? '' : tEl('taskCron').value.trim(), run_at: at, prompt: tEl('taskPrompt').value.trim(),
+                 enabled: t && !(once && at !== t.run_at) ? t.enabled : 1, runs_on: tEl('taskRunsOn').value,
+                 model: taskRefs(tEl('taskModel'))[0] || null, backups: tEl('taskOwnBackups').checked ? taskRefs(tEl('taskBackups')) : null };
+  if (body.runs_on === 'server_phone') body.wait_minutes = parseInt(tEl('taskWait').value, 10) || 15;
+  if (!body.name || !(once ? at : body.cron) || !body.prompt) { st.textContent = 'Name, time and prompt are all required.'; return; }
+  if (once && at < Date.now() / 1000 - 60 && !(t && t.run_at === at)) { st.textContent = 'That time is in the past.'; return; }
+  if (t) { body.id = t.id; body.base = t.updated_at; }
+  if (await taskPost('api/tasks', body, st, t ? 'Saved.' : 'Added.')) taskForm(null);
+  loadTasks();
 };
+tEl('taskDefaultsBtn').onclick = () => taskPost('api/tasks/defaults', { backups: taskRefs(tEl('taskDefaults')) }, tEl('taskDefaultsStatus'), 'Saved.');
 document.getElementById('tzSaveBtn').onclick = async () => {
   const st = document.getElementById('tzStatus');
   const v = document.getElementById('tzName').value.trim();
@@ -25921,6 +26304,35 @@ def _push_api(handler, body=None):
         for d in devices]})
 
 
+def _mobile_tasks_handler(handler, action, query, write):
+    """The task list for the app: the same rules as on the website, admin and owner only."""
+    user = _f18_guard(handler)
+    if user is None:
+        return
+    if not write:
+        if action == "":
+            return handler._json(*_u46_list_core(user))
+        if action == "models":
+            q = str(query.get("q") or "").strip().lower()[:_MODEL_Q_MAX]
+            names, err, _ = _model_catalog(user["username"], str(query.get("provider") or ""))
+            if names is None:
+                return handler._json(502, {"error": err})
+            return handler._json(200, {"models": _model_qfilter(names, q, _MODEL_SEARCH_CAP)})
+        return handler._json(404, {"error": "unknown mobile sync route"})
+    body = handler._json_object_body()
+    if body is None:
+        return
+    if action == "":
+        return handler._json(*_u46_post_core(user, body))
+    if action == "defaults":
+        return handler._json(*_task_defaults_core(user, body))
+    if action == "delete":
+        return handler._json(*_u46_delete_core(user, body.get("id")))
+    if action == "run":
+        return handler._json(*_task_run_now(user, body.get("id")))
+    if action in ("claim", "finish"):
+        return handler._json(*_task_run_core(user, action, body))
+    handler._json(404, {"error": "unknown mobile sync route"})
 def _mobile_sync_handler(handler, path, write=False):
     # Normally only Android and this daemon may decrypt the connection, so
     # forwarded HTTPS headers count only after the owner allowed the local proxy.
@@ -25957,6 +26369,8 @@ def _mobile_sync_handler(handler, path, write=False):
         if result is not None:
             handler._json(200, result)
         return
+    if path == _MOBILE_SYNC_PATH + "/tasks" or path.startswith(_MOBILE_SYNC_PATH + "/tasks/"):
+        return _mobile_tasks_handler(handler, path[len(_MOBILE_SYNC_PATH + "/tasks"):].lstrip("/"), query, write)
     try:
         with sqlite3.connect(DB_PATH) as db:
             if path == _MOBILE_SYNC_PATH + "/conversations" and not write:
@@ -27712,6 +28126,16 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "decision": decided})
         elif path == "/api/tasks":
             _f18_api_post(self)
+        elif path == "/api/tasks/run":
+            u = _f18_guard(self)
+            body = self._json_object_body() if u else None
+            if body is not None:
+                self._json(*_task_run_now(u, body.get("id")))
+        elif path == "/api/tasks/defaults":
+            u = _f18_guard(self)
+            body = self._json_object_body() if u else None
+            if body is not None:
+                self._json(*_task_defaults_core(u, body))
         elif path == "/api/tasks/delete":
             _f18_api_delete(self)
         elif path == "/api/loops/start":  # PATCH61/U44
