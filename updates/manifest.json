@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7k/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7l/",
   "files": [
     {
-      "bytes": 1725112,
+      "bytes": 1736384,
       "path": "cairn.py",
-      "sha256": "40365a220627e21bf044e6d7c5223cb04a4701912f81c422a2b1a6c857b8136f"
+      "sha256": "afe06662e0c93e4e654d4e935f1a6bd911b2b4d8439e7ace38012c056b81376e"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 28,
-  "notes": "NOIR 0.7k - app approvals and names. The NOIR Android app can now wait for command requests (GET /api/cmd-approvals long-poll) and approve or deny in-app; the website card stays and the first answer counts. New per-account 'run commands without asking' mode, off by default (Settings > Passwords & approvals or the app); imports cannot turn it on; NOIR_SHELL_APPROVAL=always still overrides. The app receives the agent's name for its notifications. Imported prompts and already-stored prompts rename Agora to NOIR once; the old system_prompt.md is kept as system_prompt.md.bak-before-noir-names. Imported secrets are named noir-import-...; existing agora-import-... keep their names. ssh_run and run_with_secret still ask the owner every time. No database changes; export a fresh backup after updating. ALPHA build: automatic update from older builds is not supported. If you run an earlier build, please update manually (download and swap) after taking a backup. Nonce 28.",
-  "released_utc": "2026-12-22T20:45:00Z",
+  "nonce": 29,
+  "notes": "NOIR 0.7l - splash and full video. The sign-in page can play a short NOIR splash (about 1.5 seconds, once per browser tab; a click or any key skips it; off with reduced motion or without JavaScript; drawn in the page, nothing extra downloaded). On the website, attaching a video now offers Send full video (with sound) next to Send snapshots; if the model cannot take video, the chat and the /v1 address show the reason the model server gave instead of a bare HTTP error, and Stop sending video below the message ends the per-message clip. Backups and exports keep the choice. Nonce 29.",
+  "released_utc": "2026-12-23T04:00:08Z",
   "schema": 1,
-  "version": "0.7k",
-  "sig": "uQttaSpczjmcxvA5el6dULp4ESoU+NL+A/H18M6nNpyPMjmvStL2ntjBL8HjIofffPqtigOjFPURcPpw4/BYDQ=="
+  "version": "0.7l",
+  "sig": "2gN+ekOxOBVzBg10ktJcNA0sHk0jlxWTlYkP/STrm5An82rAqnUlhPHr/RT8PrUs9DXrNyumpi26VmUIQ7PvCw=="
 }
