@@ -85,6 +85,21 @@ lives (§4 — you can defer, but read it first).
 State lives under `$NOIR_HOME/state/` (default `/var/lib/cairn/state/`); the
 account registry is `$NOIR_REGISTRY` (default `/var/lib/cairn/users.db`). Back it
 all up any time from Settings → Backup (password-encrypted, everything included).
+
+**Automatic backups** are on the same page (owner only): every day or week, to a
+folder you choose, keeping as many as you want. Use a folder on another drive or a
+mounted network share; the service user must be able to write there (with
+`ProtectSystem=` in the unit, add the folder to `ReadWritePaths=`). When that drive
+is not mounted, NOIR reports it instead of filling the local disk. NOIR keeps a key
+made from the backup password in `state/backup-auto.json`, not the password itself.
+
+**Restore** is on that page too. NOIR checks the backup, replaces itself with a
+process that only restores, and starts again under the same process ID, so systemd
+does not notice. If the restore breaks off (also by a power cut) or NOIR does not
+start with the restored data, the data from before comes back. That data stays in
+`state/pre-import-<time>/` (the newest three are kept). When NOIR does not run at
+all: `python3 cairn.py --import-backup <file>` with the service stopped.
+
 Current builds export authenticated (v2) backup containers. Older v1 files
 carry no integrity signature: current builds verify their structure but
 refuse to restore them, because their provenance cannot be trusted. If you
