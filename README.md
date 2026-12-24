@@ -24,7 +24,8 @@ keeping the lights on.
 
 - **Web chat UI** with streaming, attachments, per-chat model switching
 - **BYOK**: any OpenAI-compatible endpoint (OpenAI, OpenRouter, Featherless,
-  Ollama on your own box, …). Keys are write-only, never echoed, never logged.
+  Ollama on your own box, …). The website never shows a saved key, and keys are never logged.
+  The NOIR app can sync them with your account if you turn that on there and enter your password.
 - **Multi-user with tiers** (owner/admin/user) and per-user memory isolation
 - **First-boot setup wizard** with an honest, un-skippable explanation of
   what an AI with local tools can do — you accept it with eyes open or you

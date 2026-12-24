@@ -24601,6 +24601,7 @@ async function loadAppCard() {
   add('code', address.slice(0, -1), add('li', 'Enter this address: ', steps));
   add('li', 'Sign in with your NOIR username and password.', steps);
   add('p', 'Use the address that your phone uses, for example over your VPN.');
+  add('p', 'The app can also sync your API keys and connections. That is off until you turn it on in NOIR Sync and enter your password. Signing the app out ends it.');
   if (s.proxy) {
     if (location.protocol !== 'https:') add('p', 'This page is not open over HTTPS. The app needs the https:// address of your proxy instead.');
     add('p', 'With a public certificate, the app only asks you to confirm the address.');
