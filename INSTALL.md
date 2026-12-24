@@ -228,9 +228,11 @@ This shape is proven on Caddy 2.11.4 (upstream package) **and** on the ancient
 > (restart, not reload) → probe your front desk.
 
 ## 7. The updater (if you're here to do that)
-The updater is **off by default** and **pull-only**.
+The updater only pulls. **Security updates are on from the start**: NOIR looks
+every six hours and installs the latest one by itself. Normal updates are off
+until you allow them, by hand as below or automatically after a waiting time.
 1. Finish the wizard, sign in as the owner.
-2. Settings → System card → enable updates.
+2. Settings → Updates → allow normal updates.
 3. Set the manifest URL to
    `https://raw.githubusercontent.com/K80-DEV/noir/main/updates/manifest.json`
    (recent builds know this URL already; only older builds need it pasted once).
@@ -243,14 +245,32 @@ The updater is **off by default** and **pull-only**.
    "Ghostlight" is the held build name for the whole Basalt (0.X) series through 1.0;
    each build differs only by its version letter and sha.
 6. The next Check should say you are up to date.
-If anything fails mid-install, the updater keeps the pre-update snapshot in
-`backups/pre-update-<stamp>/` and prints how to restore. It refuses to apply
+If the new version does not start or does not answer, the old one comes back by
+itself. If the old one cannot start with the changed databases either, the copies
+from just before the update come back, too. All of it is kept in
+`backups/pre-update-<stamp>/`. It refuses to apply
 downgrades unless overridden from the CLI (`--update-install --force`).
 
 > The updater never renames your running file. Updating *across* the 0.6x →
 > 0.7a rename leaves you with new bytes under the old name until you run the
 > ferry below — that is by design; the daemon does not rename the floor it is
 > standing on.
+
+### Publishing a release
+
+An update brings one file, so the connectors have to be inside it:
+
+```
+NOIR_HOME=$(mktemp -d) python3 noir.py --pack-release updates/<version>/cairn.py
+```
+
+This prints the size and the sha256 for the manifest. Sign the manifest as before
+and publish it as `updates/manifest.json`. For a **security update**, put
+`"security": true` into the manifest before signing, and publish the same signed
+file as `updates/security.json`, too. That file always holds the latest security
+update and stays there when normal versions follow. To withdraw a version that
+servers may still be waiting for, delete its file, or publish a newer version
+whose `min_allowed_version` is higher.
 
 ## 7a. Brand-new box: the one-time key bootstrap
 A box installed from the current release carries the **bootstrap master pin**
