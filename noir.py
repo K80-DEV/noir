@@ -250,7 +250,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7p"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
+VERSION = "0.7q"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
                    # published, so this release takes 0.7g and nonce 24 rather than colliding with it:
                    # installs accept either order, and anti-rollback makes a later 0.7f a no-op instead
                    # of a downgrade error. BUILD_SERIES/BUILD_NAME stay BASALT/GHOSTLIGHT by ruling -
@@ -11875,7 +11875,7 @@ HELP_BODIES["ha"] = """
 <h2>Setup</h2>
 <ol>
 <li>In Home Assistant: your profile &rarr; Security &rarr; Long-lived access tokens &rarr; Create token. Copy it, it is shown only once.</li>
-<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.168.1.10:8123</code>, and the token.</li>
+<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.0.2.10:8123</code>, and the token.</li>
 <li>Ask your agent: &ldquo;Which lights are on?&rdquo;</li>
 </ol>
 <h2>What your agent can do</h2>
