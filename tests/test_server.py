@@ -6,6 +6,7 @@ import http.server
 import io
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -14,6 +15,7 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.parse
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -392,6 +394,66 @@ class ServerTest(unittest.TestCase):
             self.noir.set_setting(key, value, "owner")
         return seen
 
+    def test_large_uploads_go_straight_to_disk(self):
+        noir, cid = self.noir, "77777777-2222-4333-8444-555555555555"
+
+        def upload(data, headers=None, cookie=None, **about):
+            about = dict({"conversation_id": cid, "name": "é clip.bin", "mime": "application/x-thing", "source": "file"}, **about)
+            status, reply = self.send("POST", "/api/upload", data, dict(
+                {"Content-Type": "application/octet-stream", "X-Noir-Upload": urllib.parse.quote(json.dumps(about))},
+                **(headers or {})), cookie)
+            return status, json.loads(reply)
+
+        def left():
+            with contextlib.closing(sqlite3.connect(noir.DB_PATH)) as db:
+                used = db.execute("SELECT used_bytes FROM user_quota WHERE username='owner'").fetchone()
+                rows = db.execute("SELECT count(*) FROM attachments WHERE conv_id=?", (cid,)).fetchone()
+            return used, rows, sorted(p.name for p in (noir.UPLOADS_DIR / cid).glob("*"))
+        data = os.urandom(1024 * 1024) * 40
+        with patch.object(noir.base64, "b64decode", side_effect=AssertionError("not through base64")):
+            status, reply = upload(data)
+        self.assertEqual((status, reply["size"], reply["name"]), (200, len(data), "clip.bin"), reply)
+        self.assertEqual(self.send("GET", "/api/attachments/" + reply["id"])[1], data)
+        self.assertEqual(self.send("GET", "/api/attachments/" + reply["id"], cookie=self.base.alice)[0], 404)
+        before = left()
+        self.assertEqual(upload(b"x", cookie=self.base.alice)[0], 404)
+        self.assertEqual(upload(b"")[0], 411)
+        self.assertEqual(upload(b"x", {"X-Noir-Upload": "[1]"})[0], 400)
+        self.assertEqual(upload(b"x", conversation_id="../x")[0], 400)
+        with patch.object(noir, "UPLOAD_MAX_BYTES", 10):
+            self.assertEqual(upload(b"x" * 11)[0], 413)
+        with patch.object(noir, "FULL_VIDEO_MAX", 10):
+            self.assertEqual(upload(b"x" * 11, source="video", mime="video/mp4")[0], 413)
+        with patch.object(noir, "USER_UPLOAD_QUOTA", 10):
+            self.assertEqual(upload(b"x" * 300_000)[0], 507)
+        with patch.object(noir, "UPLOAD_KEEP_FREE", 1 << 60):
+            self.assertIn("disk space", upload(b"x")[1]["error"])
+        # The connection breaks off in the middle.
+        client = http.client.HTTPSConnection("127.0.0.1", self.base.server.server_port, timeout=60, context=self.base.trust)
+        client.putrequest("POST", "/api/upload")
+        for name, value in (("Cookie", self.owner), ("Content-Type", "application/octet-stream"), ("Content-Length", "1000"),
+                            ("X-Noir-Upload", urllib.parse.quote(json.dumps({"conversation_id": cid, "name": "cut"})))):
+            client.putheader(name, value)
+        client.endheaders(b"only a part")
+        client.sock.shutdown(2)
+        client.close()
+        for _ in range(100):
+            if left() == before:
+                break
+            time.sleep(0.05)
+        self.assertEqual(left(), before)
+
+    def test_the_newest_whole_video_goes_along_on_top_of_the_budget(self):
+        noir = self.noir
+
+        def row(*attachments):
+            return {"role": "user", "attachments": json.dumps([dict(a, id=n) for n, a in attachments])}
+        image, video = {"kind": "image", "size": 60}, {"kind": "video", "full_video": True, "size": 90}
+        with patch.object(noir, "INLINE_IMAGE_BUDGET", 100), patch.object(noir, "FULL_VIDEO_MAX", 95):
+            self.assertIsNone(noir._inline_image_allow([row(("a", image)), row(("b", video))]))
+            self.assertEqual(noir._inline_image_allow([row(("a", video)), row(("b", image)), row(("c", video))]), {"b", "c"})
+            self.assertEqual(noir._inline_image_allow([row(("a", dict(video, size=200)))]), set())
+
     def test_the_model_gets_the_whole_video_only_when_the_user_chose_it(self):
         noir, clip, kind = self.noir, b"\0\0\0\x18ftypmp42" + b"v" * 50000, {"Content-Type": "application/json"}
         reply = [200, "text/event-stream", b'data: {"choices":[{"delta":{"content":"A cat."}}]}\n\ndata: [DONE]\n\n']
@@ -485,8 +547,9 @@ class ServerTest(unittest.TestCase):
         item = {"id": "v1", "name": "clip.mp4", "stored_name": "a", "mime": "video/mp4", "size": 3000, "kind": "video",
                 "full_video": True}
         with patch.object(noir, "INLINE_IMAGE_BUDGET", 2000):
-            allowed = noir._inline_image_allow([{"role": "user", "attachments": json.dumps([item])}])
-        self.assertEqual(allowed, set())
+            allowed = noir._inline_image_allow([{"role": "user", "attachments": json.dumps([dict(item, id=i)])}
+                                                for i in ("v1", "v2")])
+        self.assertEqual(allowed, {"v2"})
         self.assertIn("not re-sent", noir.expand_attachment_parts("budget-chat", json.dumps([item]), "", allowed)[0])
         parts, text = noir.expand_attachment_parts("budget-chat", json.dumps([item]), "")
         self.assertGreater(noir.messages_token_count([{"content": parts, "_text": text}]),

@@ -25,7 +25,7 @@ Endpoints:
   GET  /api/conversations/{id}/export?fmt=md|json → Conversation export
   GET  /api/export/all         → S4f7: full account export (.cairn, Agora-v4 compatible)
   POST /api/import             → S4f7: import .cairn/.agora / ChatGPT / Claude / Kai archive
-  POST /api/upload              → Attachment upload (base64 JSON, 15 MB cap)
+  POST /api/upload              → Attachment upload (the file itself, or base64 JSON)
   POST /api/stop                → Kill switch: stop in-flight generation for a conversation
   GET  /api/attachments/{id}   → Attachment download / inline image
   POST /v1/chat/completions → OpenAI-compatible (for phone apps)
@@ -335,8 +335,12 @@ TIER = os.environ.get("NOIR_TIER", "owner").strip().lower()
 TIER_TOOLS = {"owner": None, "admin": None, "user": frozenset(("web_search", "web_fetch", "memory", "recall",
                            "list_conversations", "read_conversation"))}
 # ─── Uploads & attachments (P3.2) ─────────────────────────────────────────────
-UPLOAD_MAX_BYTES = 15 * 1024 * 1024   # 15 MB per file (decoded)
+# A file is sent as it is and goes straight to disk. Older pages and scripts send base64 in JSON,
+# which has to fit into memory and stays at 15 MB.
 UPLOAD_BODY_MAX = 24 * 1024 * 1024    # hard JSON body cap (15 MB decodes to ~20 MB b64)
+SHARE_UPLOAD_MAX = 15 * 1024 * 1024   # guests of a share
+SHARE_UPLOAD_QUOTA = 256 * 1024 * 1024
+UPLOAD_KEEP_FREE = 1024 * 1024 * 1024  # an upload never fills the disk further than this
 # V15 (0.6w): the per-file cap above never bounded the SUM of files -
 # repeated 15 MB uploads grew disk without limit. Aggregate quotas, in
 # bytes, env-overridable for tests and small disks; 0 disables a tier.
@@ -346,8 +350,10 @@ def _env_bytes(name, default):
         return v if v >= 0 else default
     except (ValueError, TypeError):
         return default
-USER_UPLOAD_QUOTA = _env_bytes("NOIR_USER_UPLOAD_QUOTA_BYTES", 256 * 1024 * 1024)
-GLOBAL_UPLOAD_QUOTA = _env_bytes("NOIR_GLOBAL_UPLOAD_QUOTA_BYTES", 2 * 1024 * 1024 * 1024)
+UPLOAD_MAX_BYTES = _env_bytes("NOIR_UPLOAD_MAX_BYTES", 512 * 1024 * 1024)
+FULL_VIDEO_MAX = _env_bytes("NOIR_FULL_VIDEO_MAX_BYTES", 100 * 1024 * 1024)   # travels inside the request to the model
+USER_UPLOAD_QUOTA = _env_bytes("NOIR_USER_UPLOAD_QUOTA_BYTES", 5 * 1024 * 1024 * 1024)
+GLOBAL_UPLOAD_QUOTA = _env_bytes("NOIR_GLOBAL_UPLOAD_QUOTA_BYTES", 20 * 1024 * 1024 * 1024)
 UPLOAD_PENDING_SECS = 600   # V15: reserve expires if the file write never lands
 _QUOTA_GLOBAL = "*"         # sentinel user_quota row: instance-wide used_bytes
 TEXT_INLINE_MAX = 64 * 1024           # text files larger than this become tool pointers
@@ -6559,6 +6565,8 @@ def _quota_reserve(db, actor, nbytes):
     for who, cap in ((actor, USER_UPLOAD_QUOTA), (_QUOTA_GLOBAL, GLOBAL_UPLOAD_QUOTA)):
         if cap <= 0:
             continue
+        if who == actor and _is_share_principal(actor):
+            cap = min(cap, SHARE_UPLOAD_QUOTA)
         row = db.execute("SELECT used_bytes FROM user_quota WHERE username=?",
                          (who,)).fetchone()
         used = row[0] if row else 0
@@ -14185,7 +14193,7 @@ def _inline_image_allow(history_rows):
     the set of attachment ids that may ride inline this request."""
     if INLINE_IMAGE_BUDGET <= 0:
         return None
-    allow, used, over = set(), 0, False
+    allow, used, over, whole_video = set(), 0, False, False
     for h in reversed(list(history_rows)):
         try:
             if h["role"] != "user" or not h["attachments"]:
@@ -14202,7 +14210,11 @@ def _inline_image_allow(history_rows):
                 sz = max(0, int(a.get("size") or 0))
             except (TypeError, ValueError):
                 sz = 0
-            if used + sz <= INLINE_IMAGE_BUDGET:
+            if a.get("full_video") and not whole_video and sz <= FULL_VIDEO_MAX:
+                whole_video = True   # the newest one always goes along, on top of the budget
+                allow.add(a.get("id"))
+                over = over or sz > INLINE_IMAGE_BUDGET
+            elif used + sz <= INLINE_IMAGE_BUDGET:
                 used += sz
                 allow.add(a.get("id"))
             else:
@@ -14262,7 +14274,9 @@ def expand_attachment_parts(conv_id: str, att_json: str, user_text: str, inline_
                 text_bits.append("[attached file: %s, inlined]" % name)
                 handled = True
         if not handled:
-            if _b14_skip:
+            if _b14_skip and size > (FULL_VIDEO_MAX if full_video else INLINE_IMAGE_BUDGET):
+                note = "\n[%s: %s (%s, %s B) — too large to show to you; stored at %s]" % (kind, name, mime, size, fpath)
+            elif _b14_skip:
                 note = ("\n[%s: %s (%s, %s B) — shown to you earlier in this conversation; not re-sent "
                         "this turn (inline image budget). Ask the user to attach it again if you need "
                         "to look at it once more.]" % (kind, name, mime, size))
@@ -21235,20 +21249,25 @@ function flashNote(msg) {
   setTimeout(() => n.remove(), 5000);
 }
 
-function fileToB64(file) {
-  return new Promise((resolve, reject) => {
-    const fr = new FileReader();
-    fr.onerror = () => reject(new Error('could not read file'));
-    fr.onload = () => {
-      const bytes = new Uint8Array(fr.result);
-      let bin = '';
-      const CHUNK = 0x8000;
-      for (let i = 0; i < bytes.length; i += CHUNK) {
-        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
-      }
-      resolve(btoa(bin));
+const UPLOAD_MAX = __UPLOAD_MAX__, FULL_VIDEO_MAX = __FULL_VIDEO_MAX__;
+/* Sends the file from disk, never through the page's memory. */
+function sendFile(file, about, progress) {
+  return new Promise((done, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', 'api/upload');
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.setRequestHeader('X-Noir-Upload', encodeURIComponent(JSON.stringify(about)));
+    let last = 0;
+    if (progress && file.size > 4194304) x.upload.onprogress = (e) => {
+      const share = Math.floor(100 * e.loaded / e.total);
+      if (share > last) { last = share; progress(share); }
     };
-    fr.readAsArrayBuffer(file);
+    x.onerror = () => fail(new Error('Upload failed: connection lost'));
+    x.onload = () => {
+      let j = {}; try { j = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 200) done(j); else fail(new Error('Upload failed: ' + (j.error || ('HTTP ' + x.status))));
+    };
+    x.send(file);
   });
 }
 
@@ -21264,7 +21283,7 @@ function addPendingFiles(fileList, src) {
       if (vidCountFiles() >= 8) { flashNote('Max 8 attachments per message — extra files skipped.'); break; }
       if (pendingAtts.length >= 64) { flashNote('Message attachment budget (64) reached — extra files skipped.'); break; }
     }
-    if (f.size > 15 * 1024 * 1024) { flashNote(f.name + ' is over the 15 MB cap — skipped.' + (src === 'video' ? ' The NOIR app can shrink it.' : '')); continue; }
+    if (f.size > (src === 'video' ? FULL_VIDEO_MAX : UPLOAD_MAX)) { flashNote(f.name + ' is over ' + fmtSize(src === 'video' ? FULL_VIDEO_MAX : UPLOAD_MAX) + ' — skipped.' + (src === 'video' ? ' The NOIR app can shrink it.' : '')); continue; }
     pendingAtts.push({
       file: f,
       id: null,
@@ -21292,7 +21311,7 @@ function renderAttachChips() {
     const an = document.createElement('span');
     an.className = 'aname'; an.textContent = p.file.name; an.title = p.file.name;
     const asz = document.createElement('span');
-    asz.className = 'asz'; asz.textContent = p.uploading ? '…' : fmtSize(p.file.size);
+    asz.className = 'asz'; asz.textContent = p.uploading ? (p.share ? p.share + '%' : '…') : fmtSize(p.file.size);
     const ax = document.createElement('button');
     ax.className = 'ax'; ax.textContent = '✕'; ax.setAttribute('aria-label', 'Remove attachment');
     ax.addEventListener('click', () => {
@@ -21359,11 +21378,11 @@ function vidIngest(file) {
   info.textContent = file.name + ' — ' + fmtSize(file.size);
   body.appendChild(info);
   var fullBtn = document.createElement('button'); fullBtn.className = 'btn'; fullBtn.id = 'vidFull'; fullBtn.textContent = 'Send full video';
-  fullBtn.disabled = file.size > 15 * 1024 * 1024;
+  fullBtn.disabled = file.size > FULL_VIDEO_MAX;
   var fullRow = document.createElement('div'); fullRow.className = 'vbtns'; fullRow.appendChild(fullBtn);
   body.appendChild(fullRow);
   body.appendChild(toolSheetEl('vest', fullBtn.disabled
-    ? 'Full video: this clip is over the 15 MB cap. Shorten it, or send it from the NOIR app, which shrinks it.'
+    ? 'Full video: this clip is over ' + fmtSize(FULL_VIDEO_MAX) + '. Shorten it, or send it from the NOIR app, which shrinks it.'
     : 'With sound. If the model can’t take video, it will tell you.'));
   fullBtn.addEventListener('click', function () {
     vidCleanup(st); if (vidState === st) vidState = null;
@@ -21642,16 +21661,14 @@ cfPick.addEventListener('change', function () {
   (async function () {
     var done = 0, fail = 0, skip = 0;
     for (const f of fs) {
-      if (f.size > 15 * 1024 * 1024) { skip++; continue; }
+      if (f.size > UPLOAD_MAX) { skip++; continue; }
       try {
-        const b64 = await fileToB64(f);
-        const ur = await fetch('api/upload', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation_id: cfConv, name: f.name, mime: f.type || 'application/octet-stream', data: b64, source: 'file', folder: cfDir }) });
-        if (!ur.ok) { fail++; continue; }
+        await sendFile(f, { conversation_id: cfConv, name: f.name, mime: f.type || 'application/octet-stream', source: 'file', folder: cfDir });
         done++;
       } catch (e) { fail++; }
     }
-    if (done) flashNote('uploaded ' + done + ' — tap a file to attach' + (skip ? ' (' + skip + ' over 15 MB skipped)' : '') + (fail ? ' — ' + fail + ' failed' : ''));
-    else if (skip) flashNote(skip + ' file(s) over the 15 MB cap skipped');
+    if (done) flashNote('uploaded ' + done + ' — tap a file to attach' + (skip ? ' (' + skip + ' over ' + fmtSize(UPLOAD_MAX) + ' skipped)' : '') + (fail ? ' — ' + fail + ' failed' : ''));
+    else if (skip) flashNote(skip + ' file(s) over ' + fmtSize(UPLOAD_MAX) + ' skipped');
     else if (fail) flashNote('upload failed');
     cfLoad();
   })();
@@ -21960,24 +21977,12 @@ function send() {
         if (p.id) { attIds.push(p.id); continue; }  // patch34: link chip — bytes already server-side
         p.uploading = true;
         renderAttachChips();
-        const b64 = await fileToB64(p.file);
-        const ur = await fetch('api/upload', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            conversation_id: conv,
-            name: p.file.name,
-            mime: p.file.type || 'application/octet-stream',
-            data: b64,
-            source: p.src
-          })
-        });
-        if (!ur.ok) {
-          let em = 'HTTP ' + ur.status;
-          try { em = (await ur.json()).error || em; } catch (e2) {}
-          throw new Error('Upload failed: ' + em);
-        }
-        const uj = await ur.json();
+        const uj = await sendFile(p.file, {
+          conversation_id: conv,
+          name: p.file.name,
+          mime: p.file.type || 'application/octet-stream',
+          source: p.src
+        }, (share) => { p.share = share; renderAttachChips(); });
         p.id = uj.id;
         attIds.push(uj.id);
       }
@@ -22543,6 +22548,8 @@ if ('serviceWorker' in navigator) {
 </body>
 </html>
 """
+WEB_UI_CHAT = (WEB_UI_CHAT.replace("__UPLOAD_MAX__", str(UPLOAD_MAX_BYTES))
+               .replace("__FULL_VIDEO_MAX__", str(FULL_VIDEO_MAX)))
 WEB_UI_CHAT = WEB_UI_CHAT.replace("\n<body>\n", "\n<body>\n" + NOIR_SPLASH, 1)
 
 # ─── HTTP Handler ────────────────────────────────────────────────────────────
@@ -31658,27 +31665,73 @@ class MaraHandler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True})
 
     def _handle_upload(self):
-        """P3.2: base64-JSON upload (no multipart — cgi was removed in 3.13)."""
+        """The file is the body and X-Noir-Upload describes it (JSON, percent-encoded), or
+        everything is one JSON object with the file as base64 (P3.2)."""
         u = self._need_user()
         if not u:
             return
         try:
-            length = int(self.headers.get("Content-Length", 0))
+            length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            length = 0
-        if length > UPLOAD_BODY_MAX:
-            self._json(413, {"error": "file too large (15 MB cap)"})
-            return
-        body = self._json_object_body(UPLOAD_BODY_MAX)
-        if body is None:
-            # P1-C/F1: _read_body already ANSWERED (400/413) and returned
-            # None. json.loads(None) used to raise, the except fired, and a
-            # SECOND full response hit the same keep-alive connection. The
-            # helper keeps that guard: None always means "already answered".
-            return
+            length = -1
+        most = SHARE_UPLOAD_MAX if _is_share_principal(u["username"]) else UPLOAD_MAX_BYTES
+        source = None
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip() == "application/octet-stream":
+            if not 0 < length <= most:
+                self._upload_refuse(None, 413 if length > most else 411,
+                                    "file too large (%d MB cap)" % (most // 1048576) if length > most else "empty file")
+                return
+            try:
+                body = json.loads(urllib.parse.unquote(self.headers.get("X-Noir-Upload") or "", errors="strict"))
+                if not isinstance(body, dict):
+                    raise ValueError
+            except ValueError:
+                self._upload_refuse(None, 400, "invalid X-Noir-Upload header")
+                return
+            _deadline_arm(self.connection, 60.0 + length / 65536.0)
+            source, size = _F22Body(self, length), length
+        else:
+            if length > UPLOAD_BODY_MAX:
+                self._json(413, {"error": "file too large (15 MB cap)"})
+                return
+            body = self._json_object_body(UPLOAD_BODY_MAX)
+            if body is None:
+                # P1-C/F1: _read_body already ANSWERED (400/413) and returned
+                # None. json.loads(None) used to raise, the except fired, and a
+                # SECOND full response hit the same keep-alive connection. The
+                # helper keeps that guard: None always means "already answered".
+                return
+            try:
+                raw = base64.b64decode(body.get("data") or "", validate=True)
+            except (ValueError, TypeError):
+                self._json(400, {"error": "invalid base64 data"})
+                return
+            if not raw:
+                self._json(400, {"error": "data (base64) required"})
+                return
+            if len(raw) > min(most, 15 * 1024 * 1024):
+                self._json(413, {"error": "file too large (15 MB cap)"})
+                return
+            source, size = io.BytesIO(raw), len(raw)
+        try:
+            self._store_upload(u, body, source, size)
+        finally:
+            if isinstance(source, _F22Body):
+                _deadline_disarm(self.connection)
+
+    def _upload_refuse(self, source, status, reason):
+        if not isinstance(source, io.BytesIO):   # what was not read cannot be followed by another request
+            self.close_connection = True
+            with contextlib.suppress(OSError, ValueError):
+                for _ in range(64 if source is not None else 0):   # else a browser may not show the reason
+                    if not source.read(131072):
+                        break
+        self._json(status, {"error": reason})
+
+    def _store_upload(self, u, body, source, size):
         conv_id = body.get("conversation_id", "")
         if not _valid_conv_id(conv_id):
-            self._json(400, {"error": "invalid conversation_id"})
+            self._upload_refuse(source, 400, "invalid conversation_id")
             return
         # P3.3 S2 + V03 (0.6w): ownership AND guest gating now live in the
         # claim below. Upload used to read user_id alone, which let one share
@@ -31698,25 +31751,13 @@ class MaraHandler(BaseHTTPRequestHandler):
         mime = str(body.get("mime") or "application/octet-stream")[:128]
         if mime == "image/svg+xml" or name.lower().endswith((".svg", ".xhtml", ".htm", ".html")):
             mime = "application/octet-stream"
-        data = body.get("data")
-        if not isinstance(data, str) or not data:
-            self._json(400, {"error": "data (base64) required"})
-            return
-        try:
-            raw = base64.b64decode(data, validate=True)
-        except Exception:
-            self._json(400, {"error": "invalid base64 data"})
-            return
-        if len(raw) > UPLOAD_MAX_BYTES:
-            self._json(413, {"error": "file too large (15 MB cap)"})
-            return
         cdir = UPLOADS_DIR / conv_id
         if cdir.resolve().parent != UPLOADS_DIR.resolve():
             # P1-C/F0 belt: containment BEFORE mkdir/chmod. With the old id
             # shape, ".." made this "create in the install base, chmod 755
             # the install base, plant attacker bytes there". The hand-stamped
             # chmod is gone entirely - uploads never needed world-readable.
-            self._json(400, {"error": "invalid conversation_id"})
+            self._upload_refuse(source, 400, "invalid conversation_id")
             return
         # V03 (0.6w): claim the target BEFORE any file write, through the
         # same claim-or-mint choke point chat uses (P1-I/S03). Foreign-owner
@@ -31735,19 +31776,25 @@ class MaraHandler(BaseHTTPRequestHandler):
             # "new"/empty sentinels own nothing; an upload needs a real id.
             # Chat may mint a thread in peace - an upload minting the shared
             # "new" conversation was just a collision waiting to happen.
-            self._json(400, {"error": "invalid conversation_id"})
+            self._upload_refuse(source, 400, "invalid conversation_id")
             return
         if verdict == "bad":
-            self._json(400, {"error": "invalid conversation_id"})
+            self._upload_refuse(source, 400, "invalid conversation_id")
             return
         if verdict == "denied":
             # P3.3 S2 posture kept: foreign conversations are invisible.
-            self._json(404, {"error": "not found"})
+            self._upload_refuse(source, 404, "not found")
             return
         kind = _classify_attachment(name, mime)
-        source = body.get("source") if body.get("source") in ("file", "camera") else "file"
+        origin = body.get("source") if body.get("source") in ("file", "camera") else "file"
         if body.get("source") == "video" and re.fullmatch(r"video/[a-z0-9.+-]{1,40}", mime.lower()):
-            source = kind = "video"   # The user chose "Full video": the model gets the clip itself.
+            origin = kind = "video"   # The user chose "Full video": the model gets the clip itself.
+            if size > FULL_VIDEO_MAX:
+                self._upload_refuse(source, 413, "a full video can have up to %d MB" % (FULL_VIDEO_MAX // 1048576))
+                return
+        if shutil.disk_usage(STATE).free < size + UPLOAD_KEEP_FREE:
+            self._upload_refuse(source, 507, "the server does not have enough free disk space for this file")
+            return
         att_id = str(uuid.uuid4())
         stored_name = uuid.uuid4().hex[:8] + "_" + name
         _now = time.time()
@@ -31758,21 +31805,21 @@ class MaraHandler(BaseHTTPRequestHandler):
         try:
             with sqlite3.connect(DB_PATH) as db:
                 db.execute("BEGIN IMMEDIATE")
-                _quota_reserve(db, uname, len(raw))
+                _quota_reserve(db, uname, size)
                 db.execute(
                     "INSERT INTO attachments (id, conv_id, name, stored_name,"
                     " mime, size, source, kind, ts, user_id, guest_id,"
                     " pending_until, folder) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (att_id, conv_id, name, stored_name, mime, len(raw),
-                     source, kind, _now, uname, _g03, _now + UPLOAD_PENDING_SECS,
+                    (att_id, conv_id, name, stored_name, mime, size,
+                     origin, kind, _now, uname, _g03, _now + UPLOAD_PENDING_SECS + size / 65536.0,
                      folder34))
                 db.commit()
         except QuotaExceeded as e:
-            self._json(507, {"error": str(e)})
+            self._upload_refuse(source, 507, str(e))
             return
         except sqlite3.Error:
             log.exception("Upload reservation failed for conv %s", conv_id)
-            self._json(500, {"error": "could not record upload"})
+            self._upload_refuse(source, 500, "could not record upload")
             return
         def _v03_undo():
             # A reserved row whose bytes never landed is a quota leak and a
@@ -31785,7 +31832,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                         "DELETE FROM attachments WHERE id=? AND pending_until IS NOT NULL",
                         (att_id,))
                     if cur.rowcount:
-                        _quota_release(db, uname, len(raw))
+                        _quota_release(db, uname, size)
                     db.commit()
             except sqlite3.Error:
                 log.exception("V03 undo failed for attachment %s", att_id)
@@ -31799,7 +31846,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             try:
                 fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "wb") as fh:
-                    fh.write(raw)
+                    shutil.copyfileobj(source, fh, 1024 * 1024)
+                    if fh.tell() != size:
+                        raise OSError("the connection ended early")
                 os.replace(str(tmp), str(fpath))
             except OSError:
                 try:
@@ -31811,7 +31860,7 @@ class MaraHandler(BaseHTTPRequestHandler):
         except OSError:
             _v03_undo()
             log.exception("Upload staging write failed for conv %s", conv_id)
-            self._json(500, {"error": "could not store upload"})
+            self._upload_refuse(source, 500, "could not store upload")
             return
         try:
             with sqlite3.connect(DB_PATH) as db:
@@ -31825,11 +31874,11 @@ class MaraHandler(BaseHTTPRequestHandler):
                 pass
             _v03_undo()
             log.exception("Upload finalize failed for conv %s", conv_id)
-            self._json(500, {"error": "could not record upload"})
+            self._upload_refuse(source, 500, "could not record upload")
             return
-        log.info("Upload: conv=%s name=%s size=%d kind=%s", conv_id, name, len(raw), kind)
+        log.info("Upload: conv=%s name=%s size=%d kind=%s", conv_id, name, size, kind)
         self._json(200, {"id": att_id, "conv_id": conv_id, "name": name,
-                         "mime": mime, "size": len(raw), "kind": kind})
+                         "mime": mime, "size": size, "kind": kind})
 
     def _handle_avatar_get(self):
         # S4f10: the face of this agent for this user. Session-gated (the
