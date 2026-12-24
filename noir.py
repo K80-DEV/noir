@@ -24573,8 +24573,8 @@ async function loadTlsCard() {
     '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
     '<div class="row"><button class="btn" onclick="tlsSaveMode()">Save</button> <span id="tlsModeMsg" style="font-size:12px"></span></div>' +
     '<div class="hint" style="margin:8px 0">Right now this socket is ' + (s.tls_served ? '<b>HTTPS</b>' : 'plain HTTP (fine behind a TLS proxy)') + (s.env_lock ? ' &middot; <b>NOIR_TLS_MODE env lock is active (' + esc(s.env_lock) + ') - the environment wins over this page until it is removed</b>' : '') + (s.restart_required ? ' &middot; <b>restart required</b> to apply the saved mode' : '') + '.</div>' +
-    (s.tls_served ? '' : '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" id="tlsAppProxy" style="width:auto;margin-top:3px"' + (s.app_proxy ? ' checked' : '') + ' onchange="tlsSaveAppProxy()"><span>Allow NOIR app sync through a proxy on this machine</span></label>' +
-    '<div class="hint" style="margin:0 0 8px">For Caddy or nginx with your own certificate. The proxy decrypts the connection, so it can read synced chats and sign-ins, just as it already can for this website. <span id="tlsAppMsg"></span></div>') +
+    (s.tls_served ? '' : '<label style="display:flex;gap:8px;align-items:flex-start;margin:8px 0"><input type="checkbox" id="tlsAppProxy" style="width:auto;margin-top:3px"' + (s.app_proxy ? ' checked' : '') + ' onchange="tlsSaveAppProxy()"><span>Turn on NOIR app sync through a proxy on this machine for every account</span></label>' +
+    '<div class="hint" style="margin:0 0 8px">Without this, each account can turn it on for itself under Connections. For Caddy or nginx with your own certificate. The proxy decrypts the connection, so it can read synced chats and sign-ins, just as it already can for this website. <span id="tlsAppMsg"></span></div>') +
     '<div style="border-top:1px solid var(--border);margin:12px 0"></div>' +
     '<div class="row"><label>Extra names</label><input id="tlsSan" placeholder="hostnames / IPs your devices will use, e.g. myhome.local or a LAN address" style="max-width:420px"></div>' +
     '<div class="row"><button class="btn alt" onclick="tlsGenerate()">' + (s.ca_exists ? 'Renew certificate' : 'Create certificates') + '</button> <a class="btn alt" style="text-decoration:none' + (s.ca_exists ? '' : ';opacity:.5;pointer-events:none') + '" href="api/tls/ca.crt">Download CA certificate</a> <span id="tlsGenMsg" style="font-size:12px"></span></div>' +
@@ -24592,6 +24592,19 @@ async function loadAppCard() {
   try { const r = await fetch('api/tls/app', {credentials:'same-origin'}); if (r.ok) s = await r.json(); } catch (e) {}
   el.textContent = '';
   const add = (tag, text, to) => { const n = document.createElement(tag); n.textContent = text; (to || el).appendChild(n); return n; };
+  if (s && s.proxy && !s.everyone) {
+    const label = add('label', ''); label.style.cssText = 'display:flex;gap:8px;align-items:flex-start;margin:8px 0;color:var(--text)';
+    const box = add('input', '', label); box.type = 'checkbox'; box.checked = s.ready; box.style.cssText = 'width:auto;margin-top:3px';
+    add('span', 'Sync the NOIR app with my account', label);
+    const note = add('p', 'The app connects through the HTTPS proxy of this server. That proxy can read what you sync, just as it already can for this website.');
+    box.onchange = async () => {
+      box.disabled = true;
+      let ok = false;
+      try { ok = (await fetch('api/tls/app', {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({allow: box.checked})})).ok; } catch (e) {}
+      if (ok) loadAppCard(); else { box.checked = !box.checked; box.disabled = false; note.textContent = 'That could not be saved. Try again.'; }
+    };
+    if (!s.ready) return;
+  }
   if (!s || !s.ready) { add('p', s ? s.problem : 'The connection status is unavailable.'); return; }
   add('p', 'Sync the NOIR app with this server:');
   const steps = add('ol', ''); steps.style.cssText = 'padding-left:22px;line-height:2';
@@ -27260,9 +27273,32 @@ def _mobile_library_handler(handler, username, write):
         handler._json(409, {"error": "NOIR could not read or update the account library"})
 
 
-def _mobile_sync_proxy_allowed():
-    """The owner lets a TLS proxy on this machine carry app sync. Off by default: that proxy can read it."""
+def _mobile_sync_proxy_for_all():
+    """The owner turned app sync through a TLS proxy on this machine on for every account."""
     return str(get_setting("mobile_sync_proxy", "", DAEMON_OWNER) or "") == "1"
+
+
+def _mobile_sync_proxy_allowed(username):
+    """Off by default, because the proxy can read what is synced. Each account decides for its own data."""
+    return _mobile_sync_proxy_for_all() or str(get_setting("mobile_sync_proxy_own", "", username) or "") == "1"
+
+
+def _mobile_sync_proxy_api(handler):
+    """POST /api/tls/app: turn app sync through the proxy on or off for the own account."""
+    user = handler._need_user()
+    if user is None:
+        return
+    if user["role"] == "guest" or _is_share_principal(user["username"]):
+        handler._json(403, {"error": "app sync requires a regular account"})
+        return
+    body = handler._json_object_body(4096)
+    if body is None:
+        return
+    if not isinstance(body.get("allow"), bool):
+        handler._json(400, {"error": "allow must be true or false"})
+        return
+    set_setting("mobile_sync_proxy_own", "1" if body["allow"] else "", user["username"])
+    handler._json(200, {"ok": True, "own": body["allow"]})
 
 
 def _mobile_sync_from_proxy(handler):
@@ -27791,20 +27827,16 @@ def _mobile_tasks_handler(handler, action, query, write):
         return handler._json(*_task_run_core(user, action, body))
     handler._json(404, {"error": "unknown mobile sync route"})
 def _mobile_sync_handler(handler, path, write=False):
-    # Normally only Android and this daemon may decrypt the connection, so
-    # forwarded HTTPS headers count only after the owner allowed the local proxy.
+    # Normally only Android and this daemon may decrypt the connection. A proxy on this
+    # machine may do so too, for accounts that allowed it.
     from ssl import SSLSocket
-    if not isinstance(handler.connection, SSLSocket):
-        if not _mobile_sync_proxy_allowed():
-            handler._json(426, {"error": "App sync is off for connections through a proxy such as Caddy. The owner can"
-                                         " allow it on the NOIR website: Settings, Connection & TLS."})
-            return
-        if not _mobile_sync_from_proxy(handler):
-            handler._json(426, {"error": "NOIR could not confirm that this connection is encrypted. The proxy must run on"
-                                         " the same machine, use HTTPS and send X-Forwarded-For and X-Forwarded-Proto."})
-            return
+    direct = isinstance(handler.connection, SSLSocket)
+    if not direct and not _mobile_sync_from_proxy(handler):
+        handler._json(426, {"error": "NOIR could not confirm that this connection through a proxy is encrypted. The proxy must"
+                                     " run on the same machine, use HTTPS and send X-Forwarded-For and X-Forwarded-Proto."})
+        return
     if path == _MOBILE_SYNC_PATH + "/transport" and not write:
-        handler._json(200, {"transport": "tls" if isinstance(handler.connection, SSLSocket) else "proxy-tls"})
+        handler._json(200, {"transport": "tls" if direct else "proxy-tls"})
         return
     user = handler._need_user()
     if user is None:
@@ -27812,6 +27844,10 @@ def _mobile_sync_handler(handler, path, write=False):
     username = user["username"]
     if user["role"] == "guest" or _is_share_principal(username):
         handler._json(403, {"error": "mobile sync requires a regular account"})
+        return
+    if not direct and not _mobile_sync_proxy_allowed(username):
+        handler._json(426, {"error": "App sync is off for your account. Turn it on on the NOIR website: Settings, Connections,"
+                                     " NOIR app. Then sign in again."})
         return
     query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(handler.path).query))
     if path == _MOBILE_SYNC_PATH + "/archive" or path.startswith(_MOBILE_SYNC_PATH + "/pieces/"):
@@ -28759,9 +28795,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             own = "/" + str(u["slug"] or "") + "/"
             drop = own if own != "/" + (_instance_principal() or "") + "/" \
                 and _p1i_clean_path(self.path).startswith(own) else ""
-            if path == "/api/tls/app" and not TLS_SERVED and _mobile_sync_proxy_allowed():
+            if path == "/api/tls/app" and not TLS_SERVED:
                 # The proxy holds the certificate, so there is none to show here.
-                self._json(200, {"ready": True, "problem": None, "fingerprint": None, "proxy": True, "drop": drop})
+                self._json(200, {"ready": _mobile_sync_proxy_allowed(u["username"]), "problem": None, "fingerprint": None,
+                                 "proxy": True, "everyone": _mobile_sync_proxy_for_all(), "drop": drop})
                 return
             cert, problem = _tls_app_cert()
             if path == "/api/tls/app":
@@ -31011,6 +31048,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(200, {"ok": True, "rejected": target["username"]})
             else:
                 self._json(400, {"error": "decision must be approve or reject"})
+        elif path == "/api/tls/app":
+            _mobile_sync_proxy_api(self)
         elif path == "/api/tls":
             # F29 R4: owner-only transport control. Actions: mode | app-proxy | generate |
             # save-cert | restart. ACME is deliberately NOT one of them (K80
@@ -34390,7 +34429,7 @@ def _tls_app_cert():
     if not TLS_SERVED or not _TLS_SERVED_LEAF:
         return None, ("The app needs HTTPS from NOIR itself. The owner can turn it on in Settings > Connection & TLS: "
                       "generate a certificate, choose Local CA, apply it and restart NOIR. If a proxy such as Caddy on this "
-                      "machine already provides HTTPS, allow app sync through it there instead.")
+                      "machine already provides HTTPS, app sync through it can be turned on in Settings > Connections instead.")
     try:
         saved = _tls_leaf(_TLS_SERVED_CERT)
     except OSError:
@@ -34506,7 +34545,7 @@ HELP_BODIES["remote"] = """<p>The honest starting point: this daemon listens on 
 <p><b>The catch nobody mentions:</b> a VPN address is not localhost to your browser. Plain <code>http://10.x.x.x</code> over the tunnel lets you log in and STAYS logged in - the Secure flag only exists where TLS exists - and that plain traffic, session token included, is readable to anything that controls a hop. A VPN is privacy, not transport security: run TLS over the tunnel too - Caddy <code>tls internal</code> bound to the tunnel address, or the daemon's own <a href="/help/tls">Local CA</a>, both covered on the TLS page.</p>
 <h2>Option 2: a reverse proxy on a gateway box</h2>
 <p>The standard home-server shape: Caddy (or nginx) with a real certificate on the machine that has the public name, daemon in <b>Proxy</b> mode on loopback, firewall exposing only 443. Walkthrough on the <a href="/help/tls">TLS &amp; Certificates</a> page. The proxy must forward <code>X-Forwarded-Proto</code> honestly so the daemon knows its users really arrive over HTTPS.</p>
-<p>The NOIR app can sync through a proxy on the same machine once the owner allows it under Settings, Connection &amp; TLS. The proxy must also send <code>X-Forwarded-For</code>. Caddy sends both headers by itself; nginx needs them in its config, plus <code>client_max_body_size 64m</code>.</p>
+<p>The NOIR app can sync through a proxy on the same machine. Each account turns that on for itself under Settings, Connections, NOIR app, or the owner does it for everyone under Connection &amp; TLS. The proxy must also send <code>X-Forwarded-For</code>. Caddy sends both headers by itself; nginx needs them in its config, plus <code>client_max_body_size 64m</code>.</p>
 <h2>Option 3 (last resort): router port forwarding</h2>
 <p><b>Port forwarding is not recommended without a thorough understanding of network security.</b> Concretely, you take on:</p>
 <ul>
@@ -34738,7 +34777,7 @@ def _tls_status():
             "cert_valid": cert_valid, "cert_error": cert_error,
             "cert_path": cpath, "key_path_present": bool(kpath),
             "restart_required": bool(restart_required), "env_lock": env_lock,
-            "app_proxy": _mobile_sync_proxy_allowed()}
+            "app_proxy": _mobile_sync_proxy_for_all()}
 def _host_is_loopback(h):
     # H08: the maintenance-door test. "localhost", empty, 127/8 and ::1 pass;
     # 0.0.0.0 explicitly does NOT (bind-all is reachable from the wire).
