@@ -14,10 +14,16 @@ lives at `updates/<version>/cairn.py` inside its tag, and its bytes are
 attested by the signed manifest that shipped with it
 (`updates/manifest.json` at that tag):
 ```bash
-curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7p/updates/0.7p/cairn.py
+curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7q/updates/0.7q/cairn.py
 sha256sum cairn.py
-# expected: 40365a220627e21bf044e6d7c5223cb04a4701912f81c422a2b1a6c857b8136f  cairn.py (1725112 bytes)
+# expected: 3ebea2b7987375e207361f6cc520980053508fc6d6eaff04f97fedfd03d65bd3  cairn.py (1877060 bytes)
 ```
+
+Since 0.7q the daemon also reads a `connectors/` folder from its own directory. Copy it
+from the same tag next to the daemon file (for example
+`git archive --remote` is not needed: download the folder's files, or clone the tag and
+copy `connectors/`), then restart. Without the folder NOIR runs, but no connection works.
+
 > 0.6x-era tags still ship `marahome.py` — that is the era spelling, not an
 > error. Coming from one of those? You arrive through the ferry in §8.
 
