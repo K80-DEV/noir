@@ -6354,11 +6354,56 @@ _CX_OLD_TOOLS = {
     "microsoft": ("outlook_search", "outlook_read", "ms_calendar_today", "onedrive_list")}
 
 
+# A released file carries the folder "connectors" in this line, because an update brings only one file.
+# "--pack-release FILE" fills it. In the source it stays empty, and the folder next to this file counts.
+_CX_BUNDLE = ""
+
+
+def _cx_folder():
+    if not _CX_BUNDLE:
+        return os.path.join(os.path.dirname(os.path.abspath(__file__)), "connectors")
+    data = base64.b64decode(_CX_BUNDLE)
+    folder = STATE / ("connectors-" + hashlib.sha256(data).hexdigest()[:16])
+    if not folder.is_dir():
+        part = Path(tempfile.mkdtemp(prefix=".connectors-", dir=STATE))
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as packed:
+                for name in packed.namelist():
+                    if not re.fullmatch(r"[A-Za-z0-9_]+\.(json|py)", name):
+                        raise RuntimeError("unexpected file in the packed connectors")
+                    (part / name).write_bytes(packed.read(name))
+            with contextlib.suppress(OSError):   # another thread was faster
+                part.rename(folder)
+        finally:
+            shutil.rmtree(part, ignore_errors=True)
+        for old in STATE.glob("connectors-*"):
+            if old != folder:
+                shutil.rmtree(old, ignore_errors=True)
+    return str(folder)
+
+
+def _pack_release(target):
+    """Writes this file with the connectors inside. That file is what gets signed and published."""
+    folder = Path(__file__).resolve().parent / "connectors"
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for path in sorted(folder.iterdir()):
+            if path.suffix in (".json", ".py"):   # a fixed date: the same source gives the same file
+                z.writestr(zipfile.ZipInfo(path.name, (1980, 1, 1, 0, 0, 0)), path.read_bytes(), zipfile.ZIP_DEFLATED, 9)
+    source, line = Path(__file__).read_text(encoding="utf-8"), '\n_CX_BUNDLE = ""\n'
+    if source.count(line) != 1:
+        raise SystemExit("this file is packed already; use the source")
+    out = source.replace(line, '\n_CX_BUNDLE = "%s"\n' % base64.b64encode(packed.getvalue()).decode()).encode("utf-8")
+    Path(target).write_bytes(out)
+    print("%s: version %s, %d bytes, sha256 %s" % (target, VERSION, len(out), hashlib.sha256(out).hexdigest()))
+    return 0
+
+
 def _cx():
     """(catalogue, engine, net). RuntimeError if the folder is missing or belongs to another version."""
     if "all" not in _CX_LOADED:
         import importlib.util
-        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "connectors")
+        folder = _cx_folder()
         parts = []
         for name in ("engine", "net", "mail"):
             path = os.path.join(folder, name + ".py")
@@ -8214,6 +8259,10 @@ def _f18_loop():
             _f22_auto_tick()
         except Exception:
             log.exception("automatic backup tick failed (continuing)")
+        try:
+            _f20_auto_tick()
+        except Exception:
+            log.exception("update tick failed (continuing)")
         try:
             _u44_tick()  # PATCH61/U44: conversation loops (own fence, same thread)
         except Exception:
@@ -23252,9 +23301,17 @@ body{padding-left:276px}
   <div id="updWrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Updates</h2>
-  <p class="hint">NOIR checks the signature of every update and installs only when you press Install.
+  <p class="hint">NOIR checks the signature of every update and makes a snapshot before it installs one.
   <a href="help/updates" target="_blank">How updates work</a></p>
-  <label class="check"><input id="updEnabled" type="checkbox"> Allow updates</label>
+  <div class="status" id="updProblem" role="alert" style="color:var(--warn,#ff6b6b)"></div>
+  <label class="check"><input id="updSecurity" type="checkbox"> Security updates: install the latest one as soon as it is out</label>
+  <div class="hint" id="updSecurityOff" style="display:none;color:var(--warn,#ff6b6b)">Off. Known security holes can stay open on this server.</div>
+  <label class="check"><input id="updEnabled" type="checkbox"> Allow normal updates</label>
+  <div id="updAutoWrap">
+  <label class="check"><input id="updAuto" type="checkbox"> Install them automatically, always the newest version</label>
+  <div class="row" id="updWaitRow"><label for="updWait">Only after it has been out for</label><select id="updWait"><option value="0">no time</option><option value="1">1 day</option><option value="3">3 days</option><option value="7">1 week</option><option value="14">2 weeks</option></select></div>
+  </div>
+  <div class="row"><label for="updKeep">Snapshots to keep</label><input id="updKeep" type="number" min="1" max="50" style="width:90px"></div>
   <label class="check"><input id="updLan" type="checkbox"> Allow http and private addresses (only for testing)</label>
   <div class="row"><input id="updUrl" style="flex:1;width:100%" aria-label="Address of the update list" placeholder="https://example/manifest.json" autocomplete="off">
   <button id="updSave">Save</button></div>
@@ -23268,6 +23325,17 @@ body{padding-left:276px}
   <div class="status" id="updStatus" style="margin-top:8px"></div>
   <div class="hint" id="updState" style="margin-top:6px"></div>
   <pre id="updNotes" class="status" style="white-space:pre-wrap;margin-top:6px"></pre>
+  <dialog id="updOff" aria-labelledby="updOffTitle" style="max-width:520px;background:var(--panel,#0b1018);color:inherit;border:1px solid var(--warn,#ff6b6b);border-radius:12px;padding:20px">
+    <h3 id="updOffTitle" style="margin:0 0 12px;color:var(--warn,#ff6b6b)">Turn off security updates?</h3>
+    <p style="margin:0 0 12px"><b>This server holds everyone's chats, passwords and keys. It can also run commands and control your connected services.</b></p>
+    <p style="margin:0 0 12px">A security update closes a hole that is already public. Anyone can read what was fixed and use it against servers that did not update.</p>
+    <p style="margin:0 0 12px">A web page, a mail or a file could then make the AI send out data or run commands. If your server can be reached from the internet, attackers search for it by themselves. You might not notice.</p>
+    <p style="margin:0 0 12px">You lose nothing by leaving this on. NOIR makes a snapshot first, installs only the security update, and goes back by itself if it does not work.</p>
+    <p style="margin:0 0 12px"><b>Please read this. The button works after <span id="updOffMin">2</span> minutes. If you close this or leave the page, the wait starts again.</b></p>
+    <label class="check"><input type="checkbox" id="updOffKnow" disabled> I understand that a known hole can be used against me and everyone on this server</label>
+    <div class="status" id="updOffSay" role="status"></div>
+    <div class="row" style="margin-top:12px"><button type="button" id="updOffKeep" autofocus>Keep them on</button><button type="button" class="btn alt" id="updOffGo" disabled>Turn off anyway</button></div>
+  </dialog>
   </div>
   </div>
   <script>
@@ -23278,6 +23346,13 @@ body{padding-left:276px}
       fetch('api/update/status',{credentials:'same-origin'}).then(function(r){return r.json();}).then(function(d){
         if(d.error){return;}
         $('updEnabled').checked=!!d.enabled;
+        $('updSecurity').checked=!!d.security;
+        $('updSecurityOff').style.display=d.security?'none':'';
+        $('updAuto').checked=!!d.auto;
+        $('updWait').value=String(d.wait);
+        $('updKeep').value=d.keep;
+        $('updProblem').textContent=d.problem||'';
+        fit();
         $('updLan').checked=!!d.lan;
         $('updUrl').value=d.url||'';
         var s='current '+d.current+' (sha '+d.build_sha+') - key: '+d.key_source;
@@ -23287,6 +23362,31 @@ body{padding-left:276px}
         $('updState').textContent=s;
       }).catch(function(){});
     }
+    function fit(){
+      $('updAutoWrap').style.display=$('updEnabled').checked?'':'none';
+      $('updWaitRow').style.display=$('updAuto').checked?'':'none';
+    }
+    $('updEnabled').onchange=$('updAuto').onchange=fit;
+    var off=$('updOff'),offTimer=0,offTicket='';
+    function offReset(){clearTimeout(offTimer);offTicket='';$('updOffKnow').checked=false;$('updOffKnow').disabled=true;$('updOffGo').disabled=true;$('updOffSay').textContent='';}
+    function offStart(){
+      offReset();
+      post('api/update/security-off',{start:true},function(st,j){
+        if(st!==200){$('updOffSay').textContent=j.error||'NOIR does not answer.';return;}
+        if(!off.open||document.hidden)return;
+        offTicket=j.ticket;$('updOffMin').textContent=Math.round(j.wait/60);
+        offTimer=setTimeout(function(){$('updOffKnow').disabled=false;},j.wait*1000+500);
+      });
+    }
+    $('updSecurity').onchange=function(){
+      if(this.checked){post('api/update/config',{security:true},function(){load();});return;}
+      this.checked=true;off.showModal();offStart();
+    };
+    $('updOffKnow').onchange=function(){$('updOffGo').disabled=!this.checked;};
+    $('updOffKeep').onclick=function(){off.close();};
+    off.addEventListener('close',offReset);
+    document.addEventListener('visibilitychange',function(){if(!off.open)return;if(document.hidden)offReset();else offStart();});
+    $('updOffGo').onclick=function(){post('api/update/security-off',{ticket:offTicket},function(st,j){if(st===200){off.close();load();}else $('updOffSay').textContent=j.error||'That did not work.';});};
     function post(p,body,cb){
       fetch(p,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})
       .then(function(r){r.json().then(function(j){cb(r.status,j);});}).catch(function(e){cb(0,{error:String(e)});});
@@ -23296,7 +23396,7 @@ body{padding-left:276px}
       $('updWrap').style.display='';load();
     }).catch(function(){});
     $('updSave').onclick=function(){
-      post('api/update/config',{enabled:$('updEnabled').checked,lan:$('updLan').checked,url:$('updUrl').value},
+      post('api/update/config',{enabled:$('updEnabled').checked,auto:$('updAuto').checked,wait:Number($('updWait').value),keep:Number($('updKeep').value),lan:$('updLan').checked,url:$('updUrl').value},
       function(st,j){say(st===200?('saved: '+(j.fields||[]).join(',')):('save failed: '+(j.error||st)));load();});
     };
     $('updCheck').onclick=function(){say('checking...');post('api/update/check',{},function(st,j){
@@ -27863,7 +27963,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             if u:
                 self._json(200, {"authenticated": True, "username": u["username"], "role": u["role"],
                                  "status": u["status"], "slug": _p1h_pub_slug(u["slug"]), "agent_name": u["agent_name"],  # P1-H/N1
-                                 "notice": _f22_problem() if u["role"] == "owner" else None})
+                                 "notice": (_f20_problem() or _f22_problem()) if u["role"] == "owner" else None})
             else:
                 self._json(200, {"authenticated": False})
         elif path == "/api/avatar":
@@ -32763,7 +32863,11 @@ START_TIME = time.time()
 # outside this design (that is why it lives offline); anti-rollback covers
 # floors this daemon has personally seen; and execv-restart means a crash in
 # the first instants after a smoke-passed swap needs the one-line cp printed
-# in the install console. Databases are never auto-restored. No auto-install.
+# in the install console. Databases are only
+# restored if the old code cannot start either after a failed update.
+# By itself NOIR installs only the latest security update (on from the start) and, if the owner
+# wants it, normal versions after a waiting time. Every install is on trial: if the new code does
+# not answer, the old code comes back (see "Updates without a click" below).
 import base64 as _f20_b64
 import hashlib as _f20_hashlib
 import ipaddress as _f20_ipa
@@ -32780,7 +32884,7 @@ import time as _f20_time
 import urllib.error as _f20_uerr
 import urllib.request as _f20_url
 from urllib.parse import urlsplit as _f20_split
-from datetime import datetime as _f20_dt
+from datetime import datetime as _f20_dt, timezone as _f20_tz
 try:  # R10-12: no crypto = no updater (fails closed in _f20_pub), not a dead daemon
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as _f20_VerifyKey
 except BaseException as _f20_ce:
@@ -33136,6 +33240,7 @@ def _f20_validate(man, murl, force=False):
                   "files": [{"path": f["path"], "bytes": f["bytes"]} for f in files],
                   "total_bytes": total, "notes": str(man.get("notes", ""))[:8000],
                   "rotation_nonce": (rot or {}).get("nonce"),
+                  "security": man.get("security") is True,
                   "key_source": ksrc}
 
 
@@ -33182,9 +33287,13 @@ def _f20_wipe_staging():
         pass
 
 
-def _f20_stage(force=False):
-    _mout = []
-    err, summ = _f20_check(force=force, out=_mout)
+def _f20_stage(force=False, man=None):
+    _mout = [man]
+    if man is None:
+        _mout = []
+        err, summ = _f20_check(force=force, out=_mout)
+    else:
+        err, summ = _f20_validate(man, _f20_manifest_url(), force=force)
     if err:
         _f20_clog("check failed: " + err)
         return err, None
@@ -33317,12 +33426,12 @@ def _f20_snapshot(stamp):
         "until the vault migration lands.\n",
         encoding="utf-8")
     # 0.6t AA (audit round 7): snapshots carried full code + DB copies forever.
-    # Keep the 5 most recent pre-update-* dirs; older ones are pruned. Other
+    # Keep the most recent pre-update-* dirs (5, or as many as the owner chose); older ones are pruned. Other
     # entries under backups/ are NEVER touched. Prune failure never fails a
     # snapshot - the write you just made is the safety net, not this.
     try:
         _keep = sorted([p for p in _F20_BACKUPS.glob("pre-update-*") if p.is_dir()])
-        for _old in _keep[:-5]:
+        for _old in _keep[:-_f20_keep()]:
             try:
                 _f20_shutil.rmtree(str(_old))
                 _f20_clog("AA prune: removed old snapshot " + _old.name)
@@ -33494,11 +33603,309 @@ def _f20_prepare(man, summ, force=False):
         _f20_os.unlink(str(_F20_JOURNAL))
     except Exception:
         pass
+    # From here on the new version is on trial: if it does not answer, the old one comes back.
+    _f20_jwrite(_F20_TRIAL, {"stamp": stamp, "from": VERSION, "to": summ["version"], "starts": 0,
+                             "snap": str(snap), "old_sha": old_sha, "new_sha": new_sha})
+    _f20_auto_note(problem="")
     _f20_clog("swap: code replaced atomically (was sha " + old_sha[:12] + ")")
     _f20_clog("rollback (manual, code only): cp " + str(snap / "marahome.py") + " " + _F20_SRC)
     log_event(_f20_owner_name(), "update.installed", **{"from": VERSION, "to": summ["version"],
               "stamp": stamp, "old_sha": old_sha[:12], "force": str(bool(force))})
     return None, {"stamp": stamp, "snap": str(snap)}
+
+
+def _f20_restart(stamp):
+    logfile = str(LOGS / ("update-" + stamp + ".log"))
+    _F20_LOGFILE[0] = logfile
+    with _F20_CLOG_LOCK:
+        try:
+            with open(logfile, "a", encoding="utf-8") as f:
+                for line in _F20_CLOG:
+                    f.write(line + "\n")
+        except Exception:
+            pass
+    _f20_clog("restart: re-exec (os.execv, same PID, systemd keeps the unit)")
+    _f20_clog("if the new build does not answer, the old one comes back by itself")
+    _f20_wipe_staging()
+    _f20_verifier(stamp)
+    _f20_os.execv(sys.executable, [sys.executable, _F20_SRC] + list(sys.argv[1:]))
+
+
+# --- Updates without a click ---------------------------------------------------
+# Two lists: the one the owner configured, and "security.json" beside it with the latest security
+# update only. That way a security fix never brings a normal version along that still has to wait.
+_F20_AUTO = STATE / "update-auto.json"      # last look, last failure, last version that was tried
+_F20_SEEN = STATE / "update-seen.json"      # signed releases that still wait
+_F20_TRIAL = STATE / "update-trial.json"    # exists while a new version is on trial
+_F20_EVERY = 6 * 3600
+_F20_RETRY = 24 * 3600
+_F20_WAITS = (0, 1, 3, 7, 14)
+_F20_OFF_WAIT = 120       # seconds the owner has to stay on the warning before security updates can go off
+_F20_TRIAL_TIME = 600     # a big database can take a while at the first start
+_f20_auto_lock = _f20_th.Lock()
+_f20_off_tickets = {}     # username -> (ticket, time)
+
+
+def _f20_security_on():
+    return get_setting("update_security", "1", _f20_owner_name()) != "0"
+
+
+def _f20_auto_on():
+    return _f20_enabled() and get_setting("update_auto", "0", _f20_owner_name()) == "1"
+
+
+def _f20_number(key, default, low, high):
+    try:
+        return min(max(int(get_setting(key, str(default), _f20_owner_name())), low), high)
+    except (TypeError, ValueError):
+        return default
+
+
+def _f20_keep():
+    return _f20_number("update_keep", 5, 1, 50)
+
+
+def _f20_auto_note(**changes):
+    note = _f20_jread(_F20_AUTO, {})
+    note = dict(note if isinstance(note, dict) else {}, **changes)
+    _f20_jwrite(_F20_AUTO, note)
+    return note
+
+
+def _f20_problem():
+    """A line for the owner's chat page when an update by itself went wrong."""
+    note = _f20_jread(_F20_AUTO, {})
+    return note.get("problem") if isinstance(note, dict) and note.get("problem") else None
+
+
+def _f20_out_days(summ):
+    """Days since the signed release time. An unreadable or future time counts as new."""
+    try:
+        when = _f20_dt.fromisoformat(summ["released_utc"].replace("Z", "+00:00"))
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=_f20_tz.utc)
+        return max(0.0, (_f20_time.time() - when.timestamp()) / 86400)
+    except ValueError:
+        return 0.0
+
+
+def _f20_auto_pick():
+    """(manifest, summary) of what should be installed now, or None. The list shows only the newest
+    release, so the ones that still wait are kept here. Otherwise every new release would start the
+    wait again. A release is out of the game when a later one raises the lowest allowed version."""
+    main, security, auto = _f20_manifest_url(), _f20_security_on(), _f20_auto_on()
+    if not main:
+        return None
+    parts = _f20_split(main)
+    beside = parts._replace(path=parts.path.rsplit("/", 1)[0] + "/security.json", query="").geturl()
+    seen = _f20_jread(_F20_SEEN, [])
+    fresh = []
+    for url in ([beside] if security else []) + [main]:
+        got = []
+        if _f20_check(murl=url, out=got)[0] is None and got[0] not in fresh:
+            fresh.append(got[0])
+    known, found = [], []
+    for man in fresh + [m for m in (seen if isinstance(seen, list) else []) if m not in fresh]:
+        err, summ = _f20_validate(man, main)   # not newer any more, or the key was changed
+        if err is None and summ["kind"] == "code":   # a new key is always accepted by hand
+            known.append(man)
+            found.append((man, summ))
+    _f20_jwrite(_F20_SEEN, known[:40])
+    floor = max((_f20_vkey(summ["floor"]) for _, summ in found), default=None)
+    due = [x for x in found if _f20_vkey(x[1]["version"]) >= floor and (
+        security and x[1]["security"]
+        or auto and _f20_out_days(x[1]) >= _f20_number("update_wait_days", 3, 0, 365))]
+    return max(due, key=lambda x: _f20_vkey(x[1]["version"]), default=None)
+
+
+def _f20_auto_drop(man):
+    seen = _f20_jread(_F20_SEEN, [])
+    _f20_jwrite(_F20_SEEN, [m for m in (seen if isinstance(seen, list) else []) if m != man])
+
+
+def _f20_quiet():
+    """Nobody waits for an answer, and no task, loop or backup runs."""
+    return not (_CANCEL_EVENTS or _STREAMS or _f18_inflight or _u44_inflight or _f22_auto_active.locked())
+
+
+def _f20_auto_run():
+    """One look at the lists, and the update if one is due. The caller holds _f20_auto_lock."""
+    try:
+        now = _f20_time.time()
+        note = _f20_auto_note(last_look=now)
+        pick = _f20_auto_pick()
+        if pick is None:
+            return
+        man, summ = pick
+        version = summ["version"]
+        if note.get("tried") == version and now - note.get("tried_at", 0) < _F20_RETRY:
+            return
+        what = ("Security update " if summ["security"] else "Version ") + version
+        end = _f20_time.monotonic() + 1800
+        while not _f20_quiet():
+            if _f20_time.monotonic() > end:
+                _f20_auto_note(last_look=now - _F20_EVERY + 1800)   # look again in half an hour
+                return
+            _f20_time.sleep(5)
+        _f20_auto_note(tried=version, tried_at=now)
+        err, _ = _f20_stage(man=man)
+        if err and not summ["security"]:
+            _f20_auto_drop(man)   # its files were taken away: the publisher does not want it any more
+            log.info("update %s left out: %s", version, err)
+            return
+        if err is None:
+            err, pair = _f20_staged()
+        if err is None:
+            err, info = _f20_prepare(*pair)   # snapshot of the databases, test start, swap
+        if err:
+            _f20_auto_note(problem="%s could not be installed: %s" % (what, err))
+            log_event(_f20_owner_name(), "update.auto", version=version, ok=0, reason=err[:100])
+            return
+        log_event(_f20_owner_name(), "update.auto", version=version, ok=1, reason="security" if summ["security"] else "waited")
+        _f20_restart(info["stamp"])
+    except Exception:
+        log.exception("update without a click failed")
+    finally:
+        _f20_auto_lock.release()
+
+
+def _f20_auto_tick():
+    if not (_f20_security_on() or _f20_auto_on()):
+        return
+    note = _f20_jread(_F20_AUTO, {})
+    last = note.get("last_look", 0) if isinstance(note, dict) else 0
+    if 0 <= _f20_time.time() - last < _F20_EVERY or _f20_time.time() - START_TIME < 300:
+        return
+    if _f20_auto_lock.acquire(blocking=False):
+        _f20_th.Thread(target=_f20_auto_run, daemon=True, name="automatic-update").start()
+
+
+def _f20_trial():
+    trial = _f20_jread(_F20_TRIAL)
+    if not isinstance(trial, dict):
+        return None
+    try:
+        live = _f20_hashlib.sha256(Path(_F20_SRC).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    if live != trial.get("new_sha"):   # somebody replaced the code since
+        _F20_TRIAL.unlink(missing_ok=True)
+        return None
+    return trial
+
+
+def _f20_go_back(trial, reason, databases=True):
+    """The old code comes back and starts. Returns only if that is impossible.
+    The databases stay as they are at first, so nothing that was written meanwhile is lost. Only if
+    the old code cannot start with them, the copies from before the update come back, too."""
+    try:
+        snap = Path(trial["snap"])
+        if trial.get("back"):
+            if trial.get("restored") or not databases:
+                _F20_TRIAL.unlink(missing_ok=True)
+                return
+            aside = snap / "after-the-update"
+            aside.mkdir(mode=0o700, exist_ok=True)
+            for name, path in (("conversations.db", Path(DB_PATH)), ("users.db", Path(REGISTRY_PATH))):
+                tmp = path.with_name(path.name + ".f20old")
+                _f20_shutil.copyfile(snap / name, tmp)
+                _f20_os.chmod(tmp, 0o600)
+                for end in ("", "-wal", "-shm"):
+                    if Path(str(path) + end).exists():
+                        _f20_shutil.move(str(path) + end, str(aside / (name + end)))
+                _f20_os.replace(tmp, path)
+            _f20_jwrite(_F20_TRIAL, dict(trial, restored=True, starts=0))
+            _f20_auto_note(problem="Version %s did not work here and had changed the databases. NOIR went back to %s and to the "
+                           "databases from just before the update. The changed ones are in %s." % (trial["to"], trial["from"], aside))
+            log.error("update to %s taken back together with the databases: %s", trial["to"], reason)
+        else:
+            old = (snap / "marahome.py").read_bytes()
+            if _f20_hashlib.sha256(old).hexdigest() != trial["old_sha"]:
+                raise ValueError("the saved code was changed")
+            tmp = _F20_SRC + ".f20old"
+            with open(tmp, "wb") as f:
+                f.write(old)
+                f.flush()
+                _f20_os.fsync(f.fileno())
+            _f20_os.chmod(tmp, 0o644)
+            _f20_os.replace(tmp, _F20_SRC)
+            _f20_fsync_dir(_F20_SRC)
+            _f20_jwrite(_F20_TRIAL, dict(trial, back=True, new_sha=trial["old_sha"], starts=0))
+            _F20_PENDING.unlink(missing_ok=True)
+            _f20_auto_note(problem="Version %s did not work here (%s). NOIR went back to %s." % (trial["to"], reason, trial["from"]))
+            log.error("update to %s taken back: %s", trial["to"], reason)
+        _f20_os.execv(sys.executable, [sys.executable, _F20_SRC] + list(sys.argv[1:]))
+    except Exception:
+        log.exception("going back to the old version failed")
+
+
+def _f20_trial_boot():
+    """Counts the starts of a version on trial: one that is killed again and again has failed, too."""
+    trial = _f20_trial()
+    if trial:
+        trial["starts"] = int(trial.get("starts", 0)) + 1
+        _f20_jwrite(_F20_TRIAL, trial)
+        if trial["starts"] > 3:
+            _f20_go_back(trial, "it started %d times without answering" % (trial["starts"] - 1))
+
+
+def _f20_failed_start(failure):
+    trial = _f20_trial()
+    if trial and not (isinstance(failure, SystemExit) and failure.code in (0, None)):
+        # NOIR ends with SystemExit when a setting or the port is the reason. No database helps there.
+        _f20_go_back(trial, "it ended at the start with " + type(failure).__name__, not isinstance(failure, SystemExit))
+
+
+def _f20_answers():
+    import http.client as _hc
+    import ssl as _ssl
+    host = {"0.0.0.0": "127.0.0.1", "::": "::1", "": "127.0.0.1"}.get(HOST, HOST)
+    if TLS_SERVED:   # only asks itself whether it is alive, so the certificate does not matter
+        client = _hc.HTTPSConnection(host, PORT, timeout=5, context=_ssl._create_unverified_context())
+    else:
+        client = _hc.HTTPConnection(host, PORT, timeout=5)
+    try:
+        client.request("GET", "/health")
+        return client.getresponse().status == 200
+    except Exception:
+        return False
+    finally:
+        client.close()
+
+
+def _f20_trial_watch():
+    trial = _f20_trial()
+    if not trial:
+        return
+    def watch():
+        end, good = _f20_time.monotonic() + _F20_TRIAL_TIME, 0
+        while _f20_time.monotonic() < end:
+            good = good + 1 if _f20_answers() else 0
+            if good >= 6:
+                _F20_TRIAL.unlink(missing_ok=True)
+                _f20_clog("NOIR " + VERSION + " answers; the trial is over")
+                return
+            _f20_time.sleep(5)
+        _f20_go_back(trial, "it did not answer", databases=False)
+    _f20_th.Thread(target=watch, daemon=True, name="update-trial").start()
+
+
+def _f20_security_off(h, u, d):
+    """Turning security updates off needs a ticket that is old enough. A new ticket starts the wait again."""
+    now = _f20_time.monotonic()
+    if d.get("start") is True:
+        ticket = _f20_os.urandom(16).hex()
+        _f20_off_tickets[u["username"]] = (ticket, now)
+        h._json(200, {"ok": True, "ticket": ticket, "wait": _F20_OFF_WAIT})
+        return
+    ticket, since = _f20_off_tickets.get(u["username"], ("", now))
+    if not ticket or d.get("ticket") != ticket or not _F20_OFF_WAIT <= now - since <= 3600:
+        h._json(409, {"error": "please read the warning first; the button works after %d minutes" % (_F20_OFF_WAIT // 60)})
+        return
+    del _f20_off_tickets[u["username"]]
+    set_setting("update_security", "0", _f20_owner_name())
+    log_event(_f20_owner_name(), "update.security", on=0)
+    h._json(200, {"ok": True})
 
 
 def _f20_apply_rotation(man, summ):
@@ -33547,6 +33954,8 @@ def _f20_route_status(h):
     with _F20_CLOG_LOCK:
         clog = list(_F20_CLOG[-60:])
     h._json(200, {"enabled": _f20_enabled(), "url": _f20_manifest_url(),
+                  "security": _f20_security_on(), "auto": get_setting("update_auto", "0", _f20_owner_name()) == "1",
+                  "wait": _f20_number("update_wait_days", 3, 0, 365), "keep": _f20_keep(), "problem": _f20_problem(),
                   "lan": _f20_lan_ok(), "xorigin": _f20_xorigin_ok(),
                   "current": VERSION, "build_sha": DAEMON_BUILD_SHA[:12],
                   "key_source": ksrc, "key_fp": kfp,
@@ -33585,6 +33994,24 @@ def _f20_route_post(h, path):
                     return
                 set_setting(skey, "1" if d[key] else "0", _f20_owner_name())
                 fields.append(key)
+        if "auto" in d:
+            if not isinstance(d["auto"], bool):
+                h._json(400, {"error": "auto must be true/false"})
+                return
+            set_setting("update_auto", "1" if d["auto"] else "0", _f20_owner_name())
+            fields.append("auto")
+        if d.get("security") is True:   # off has its own route
+            set_setting("update_security", "1", _f20_owner_name())
+            _f20_off_tickets.pop(u["username"], None)
+            log_event(_f20_owner_name(), "update.security", on=1)
+            fields.append("security")
+        for key, skey, fits in (("wait", "update_wait_days", lambda n: n in _F20_WAITS), ("keep", "update_keep", lambda n: 1 <= n <= 50)):
+            if key in d:
+                if type(d[key]) is not int or not fits(d[key]):
+                    h._json(400, {"error": key + " is not one of the choices"})
+                    return
+                set_setting(skey, str(d[key]), _f20_owner_name())
+                fields.append(key)
         if "url" in d:
             url = str(d["url"] or "").strip()
             if url:
@@ -33600,6 +34027,9 @@ def _f20_route_post(h, path):
             fields.append("url")
         log_event(_f20_owner_name(), "update.config", fields=",".join(fields)[:120])
         h._json(200, {"ok": True, "fields": fields})
+        return
+    if path == "/api/update/security-off":
+        _f20_security_off(h, u, d)
         return
     if path in ("/api/update/check", "/api/update/download", "/api/update/install") and not _f20_enabled():
         log_event(_f20_owner_name(), "update.rejected", reason="disabled " + path[-8:])
@@ -33658,22 +34088,8 @@ def _f20_route_post(h, path):
         if err2:
             h._json(400, {"error": err2})
             return
-        stamp = info["stamp"]
-        logfile = str(LOGS / ("update-" + stamp + ".log"))
-        _F20_LOGFILE[0] = logfile
-        with _F20_CLOG_LOCK:
-            try:
-                with open(logfile, "a", encoding="utf-8") as f:
-                    for line in _F20_CLOG:
-                        f.write(line + "\n")
-            except Exception:
-                pass
-        _f20_clog("restart: re-exec (os.execv, same PID, systemd keeps the unit)")
-        _f20_clog("if the new build somehow dies before answering: the console printed the manual cp rollback line")
-        _f20_wipe_staging()
-        _f20_verifier(stamp)
         try:
-            _f20_os.execv(sys.executable, [sys.executable, _F20_SRC] + list(sys.argv[1:]))
+            _f20_restart(info["stamp"])
         except Exception as e:
             h._json(500, {"error": "execv failed (live files already swapped - restart manually): " + type(e).__name__})
         return
@@ -33899,6 +34315,8 @@ def _f20_boot_note():
 
 # The closed-catalog rule (F19 scar): a slice that invents event codes must
 # register them here or the paper trail it promises does not exist.
+LOG_CATALOG["update.auto"] = ("basic", "warning", "An update without a click was installed or failed", "version, ok, reason")
+LOG_CATALOG["update.security"] = ("basic", "warning", "The owner turned security updates on or off", "on")
 LOG_CATALOG["update.staged"] = ("basic", "info", "Update staged: manifest verified, files fetched and hashed", "version, kind, bytes")
 LOG_CATALOG["update.check"] = ("verbose", "info", "Update manifest fetched and verified", "version, kind, nonce")
 LOG_CATALOG["update.installed"] = ("basic", "warning", "Code swap executed after smoke pass (re-exec follows)", "from, to, stamp, old_sha, force")
@@ -33944,42 +34362,61 @@ LOG_CATALOG["task.save"] = ("basic", "info", "A background task was created or e
 LOG_CATALOG["loop.start"] = ("basic", "info", "A conversation loop was started (PATCH61/U44)", "conv_id, interval_secs, max_cycles")
 LOG_CATALOG["loop.stop"] = ("basic", "info", "A conversation loop was stopped (PATCH61/U44)", "conv_id")
 
-HELP_INDEX.append(("updates", "Updates", "how the signed updater works and what it will never do"))
+HELP_INDEX.append(("updates", "Updates", "security updates, automatic updates and what the updater will never do"))
 _HELP_TITLE.update({"updates": "Updates"})
 HELP_BODIES["updates"] = """
-<p>The updater is <b>pull-based, owner-only, and disabled by default</b>. When enabled it fetches a signed
+<p>The updater is <b>pull-based and owner-only</b>. It fetches a signed
 update manifest from the URL you configure, verifies the signature against a key pinned inside the daemon's
 own source, and only then fetches the files it promises - each one checked against a pinned SHA-256.</p>
 <h2>What it will never do</h2>
 <ul>
-<li><b>Install anything automatically.</b> Check and download verify and stage. Install is a button you press.</li>
 <li><b>Downgrade you.</b> Every manifest carries a minimum-allowed floor and floors only move forward, so a
 stale-but-validly-signed vulnerable build is refused.</li>
 <li><b>Touch your databases.</b> The swap replaces code files on the allowlist only. A pre-update snapshot
-(code + DB copies + settings) is taken before every swap as your safety net, but it is never applied automatically.</li>
+(code + DB copies + settings) is taken before every swap. The databases come back from it only in the case described under
+"If an update fails".</li>
 <li><b>Rotate its own trust casually.</b> A verification-key change must arrive in a manifest signed by the
 OLD key, with a strictly increasing nonce, and such a manifest can never carry code files at the same time.</li>
 </ul>
+<h2>Security updates</h2>
+<p>These are <b>on from the start</b>. NOIR looks every six hours and installs the latest security update as soon as it is out,
+but no newer normal version along with it. Turning this off is slow on purpose: a warning explains why it is a bad idea, and
+the button works after two minutes. Closing the warning or leaving the page starts the wait again.</p>
+<h2>Install updates automatically</h2>
+<p>This is off until you turn it on. NOIR then always takes the newest version. You choose how long a version must have been
+out first; it then takes the newest one that is old enough. A release that was withdrawn meanwhile is left out.</p>
+<h2>How an update without a click runs</h2>
+<ol>
+<li>NOIR waits until no answer, task, loop or backup is running.</li>
+<li>It makes a snapshot with the code, both databases and the settings in <code>backups/pre-update-...</code>. If that fails, it
+does not update. You choose how many snapshots stay.</li>
+<li>It starts the new version with an empty test folder. If that fails, nothing changes.</li>
+<li>It swaps the code and restarts.</li>
+</ol>
+<h2>If an update fails</h2>
+<p>If the new version ends at the start, keeps ending or does not answer, <b>the old version comes back by itself</b>, also when
+you installed the new one with the button. The databases stay as they are, so nothing gets lost. Only if the old version cannot
+start with them either, NOIR also puts back the copies from just before the update. The changed databases are then kept in the
+folder of the snapshot. A line on your chat page tells you what happened.</p>
 <h2>What the fetch sends out</h2>
 <p>Nothing about you: one HTTPS GET of a small JSON file (plus file GETs when you press Download), with a
-plain User-Agent. No identifiers, no telemetry. The fetch happens only when the toggle is on and you act,
-or via the CLI flags (--update-check / --update-install) at a console.</p>
+plain User-Agent. No identifiers, no telemetry. While security updates or automatic updates are on, it happens every six
+hours, with a second small file, <code>security.json</code>. Otherwise it happens only when you press a button or use the CLI flags (--update-check / --update-install) at a console.</p>
 <h2>Honest limits</h2>
 <ul>
 <li>The pinned key trusts the pinned key. A stolen signing key is why it is generated and kept offline.</li>
-<li>The restart is a re-exec of the same process; if a swapped build died in its first instants (after
-passing its boot smoke test), recovery is the one-line cp the install console prints. This is deliberate:
-silent auto-rollback of code you chose to install can hide a broken release as easily as fix it.</li>
+<li>Going back works as long as the new version gets as far as starting. Every version has to pass a test start first.</li>
+<li>NOIR can only update itself if it may write its own file. In a container image it usually cannot, and it tells you so.</li>
 <li>LAN/dev mode (http and private addresses allowed for the manifest) is a testing affordance. It still
 refuses link-local metadata addresses and internal hostnames.</li>
 </ul>
 """
 HELP_BODIES["limits"] = HELP_BODIES.get("limits", "") + """
 <h2>The updater (F20)</h2>
-<p>Disabled by default and owner-only. While enabled, the daemon makes outbound HTTPS GETs to the one
-manifest URL the owner configured - nothing else, and nothing about you rides along (see help/updates).
-Signature verification is pinned in the daemon's own source; installs are manual; databases are never
-auto-restored.</p>
+<p>Owner-only. Security updates are on from the start, so the daemon makes outbound HTTPS GETs to the update
+address every six hours until the owner turns them off - nothing else, and nothing about you rides along (see help/updates).
+Signature verification is pinned in the daemon's own source. Normal versions are installed by hand unless the owner turns
+automatic updates on. Databases are restored only if the old version cannot start after a failed update.</p>
 """
 # F20-END
 
@@ -34469,10 +34906,16 @@ def _tls_wire(server):
     return False
 def main():
     global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
+    if "--pack-release" in sys.argv[1:]:
+        if sys.argv[-1] == "--pack-release":
+            sys.exit("--pack-release needs the name of the file to write")
+        sys.exit(_pack_release(sys.argv[sys.argv.index("--pack-release") + 1]))
     _f22_cli_flags = ("--export-backup", "--verify-backup", "--import-backup", "--import-staged")
     if any(_f22_f in sys.argv[1:] for _f22_f in _f22_cli_flags):
         sys.exit(_f22_cli_main(sys.argv[1:]))
     if not {"--update-check", "--update-install", "--reset-password"} & set(sys.argv[1:]):
+        _f20_trial_boot()
+        _f20_trial_watch()   # before anything that could hang
         _f22_boot()
     init_db()
     init_registry()
@@ -34552,6 +34995,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Exception, SystemExit):
+    except (Exception, SystemExit) as failure:
+        _f20_failed_start(failure)
         _f22_failed_start()
         raise
