@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7o",
+  "version": "0.7p",
   "min_allowed_version": "0.6",
-  "nonce": 32,
-  "released_utc": "2026-12-23T23:21:59Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7o/",
+  "nonce": 33,
+  "released_utc": "2026-12-24T05:34:44Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7p/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "c984a51e1926a6ba3e7362106b328f78bb9f0e6657ed38575220279b860f827e",
-      "bytes": 1841700
+      "sha256": "6af7881b151d0670c52e6a0af33138cea3aadc3135bae661bedc2565708b1cbc",
+      "bytes": 1903643
     }
   ],
-  "notes": "NOIR 0.7o - shared tasks, backup models, web MCP servers, Kai import, usage and cache share, tidier settings. Tasks run on the server, the phone, or server-then-phone with claim-first so both sides never run one; backup models carry on without repeating tools and local-to-cloud needs your OK. MCP entries may carry a url (streamable HTTP or SSE) for owners and admins; redirects are not followed and headers never go over plain HTTP to the internet. Kai exports import chats, memories and the system prompt; Claude imports keep what the user wrote again - re-import older Claude exports. Usage shows the cache share per model and day and marks what Anthropic should cache. New tables task_runs and usage_days and new columns on tasks and messages, created by the daemon at start; take a backup before updating, and update the server before the app. Nonce 32.",
-  "sig": "LamOxtkQ1Nu4Ktot2n5TQ79q3DpBxDU+lfXUFKlvva7OR6qIlrGOJOUJr7VXnzanBp3TzqZSpu8RedZ6JF2MDw=="
+  "notes": "NOIR 0.7p - automatic backups and website restore, big uploads, password-guess throttling, link check, and app key sync. Settings, Backup & data: choose a folder, a schedule, a password and how many to keep; NOIR reads each backup back before it counts and never deletes the newest complete one; a failed backup retries hourly and shows a red line in the chat; the backup password is not stored, so without it nobody can open the backups. Restoring works from the website and needs the account password and the word REPLACE; if NOIR cannot start on restored data it goes back to the old data by itself. Uploads up to 512 MB go straight to disk (5 GB per user, 20 GB total; NOIR_UPLOAD_MAX_BYTES and NOIR_FULL_VIDEO_MAX_BYTES change the limits). After 10 wrong passwords an account accepts one try every 3 minutes; devices that signed in before keep their own allowance. After a chat has read outside content the AI asks before opening an address it put together itself (Settings, Passwords & approvals). The NOIR app can sync provider keys, search keys and the GitHub, Home Assistant, Nextcloud and OPNsense connections: a saved key leaves the server only to its own account over the app's HTTPS sync, in a session where that account's password was entered for exactly this; the website still never shows a key. Every account can turn its own app sync on (Settings, Connections, NOIR app); it stays off until someone turns it on. Fixed: Outlook search always failed and outlook_read could not use the IDs it was given; the OPNsense service list asked for a page that does not exist. New column sessions.secrets is added by the daemon at start; take a backup before updating, and update the server before the app. Nonce 33.",
+  "sig": "6Bxt8iYcFqOocUTCw5B4XRTZPnCQZnoCD8DMEj/uRThONty54qRU8ZS4MMx9J0PMqYjN+eST7lAQbeljl9WRCA=="
 }
