@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7q",
+  "version": "0.7r",
   "min_allowed_version": "0.6",
-  "nonce": 34,
-  "released_utc": "2026-12-24T21:35:02Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7q/",
+  "nonce": 35,
+  "released_utc": "2026-12-24T23:21:31Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7r/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "3ebea2b7987375e207361f6cc520980053508fc6d6eaff04f97fedfd03d65bd3",
-      "bytes": 1877060
+      "sha256": "2dda61c660e1da988d14fc1d33fbf7fc9ce7939e308027009737402889459cdb",
+      "bytes": 2396191
     }
   ],
-  "notes": "NOIR 0.7q - 151 connectors in 13 categories with per-connection choices (read, create and change, send to others, delete/stop/restart, access rights and secrets; each Allow, Ask me or Off, the stricter setting counts). One tool per connection; the model finds actions with find and can call any address of the service with request, unknown kinds count as strictly as possible. Ask me uses the approval card in web and app, with all values of the action; a 15-minute allow covers one action in one chat and never deletes. The 22 old read tools are now actions of github, google, homeassistant and the rest; tasks or prompts naming them still make sense but check them. Saved connections stay with their keys; changing a service address through the old settings deletes the saved key so nobody can redirect it. Copy the connectors folder next to the live file and restart; without it the rest of NOIR runs but no connection works. The database changes by itself. Nonce 34.",
-  "sig": "yKAHkX/nUQSVrQE1Eqghv9pNFIwUSKHf5CmhotWcAlnuxZsToOvxUrVMsJGkNb92F+WGK/1Ig78K3RckyT+6CQ=="
+  "notes": "NOIR 0.7r - search by meaning with an embedding provider of its own, and updates that install themselves with a way back. Settings, Conversation memory: Embeddings from chooses a provider, an Ollama address or any OpenAI-compatible address; Chutes embeddings use the embedding address, not the chat one; a local Ollama model can be downloaded from a fixed list with progress; the index fills in the background and a failing provider retries four times then says so. Updates: security updates install themselves from the start and turning them off is slow on purpose; normal updates can install themselves after a wait you choose; a snapshot is taken before every update; nothing interrupts a running answer, task, loop or backup; a failed update goes back by itself, databases kept. The published file is PACKED: the connectors folder rides inside it, so servers updated through the updater get their connectors too - the 0.7q release did not, which is fixed here. Nonce 35.",
+  "sig": "Z50Xr2zI7StPf1iKdhgfbud1ORbol8HgoHw3VwLH1nmnSiS35zRwEJ2IOTY19A5gaxvtpW55qfYYOVI8MsrPAQ=="
 }

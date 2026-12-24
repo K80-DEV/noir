@@ -14,10 +14,17 @@ lives at `updates/<version>/cairn.py` inside its tag, and its bytes are
 attested by the signed manifest that shipped with it
 (`updates/manifest.json` at that tag):
 ```bash
-curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7q/updates/0.7q/cairn.py
+curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7r/updates/0.7r/cairn.py
 sha256sum cairn.py
-# expected: 3ebea2b7987375e207361f6cc520980053508fc6d6eaff04f97fedfd03d65bd3  cairn.py (1877060 bytes)
+# expected: 2dda61c660e1da988d14fc1d33fbf7fc9ce7939e308027009737402889459cdb  cairn.py (2396191 bytes)
 ```
+
+Since 0.7q the published `cairn.py` is a PACKED file: the connectors folder rides inside it
+(base64 in `_CX_BUNDLE`), so an updater swap brings the connectors too. A separate
+`connectors/` folder next to the daemon still works as a fallback; neither is needed
+alongside the other. Manual installers: place the packed file as the daemon file and
+restart.
+
 
 Since 0.7q the daemon also reads a `connectors/` folder from its own directory. Copy it
 from the same tag next to the daemon file (for example
