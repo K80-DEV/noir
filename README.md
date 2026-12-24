@@ -5,13 +5,15 @@ personal, private, multi-user chat assistant with your own model keys (BYOK),
 memory, scheduled tasks, media generation, file sharing, and a warm goblin
 keeping the lights on.
 
-> ## ⚠️ PRE-RELEASE — NOT YET FULLY SECURITY AUDITED
-> This build predates completion of the external security-audit process.
-> It has been through nine documented audit rounds; many findings from those
-> rounds are fixed and regression-tested, but review is ongoing — **the audit
-> is not finished.** Further hardening is expected before broad exposure. Do not expose an instance to the public internet yet. Run it
-> on your LAN (or behind a tunnel you control), pick strong passwords, and
-> understand that the assistant's tools execute with real local privileges.
+> ## ⚠️ STATUS: BETA
+> This build is **beta**. It has been through nine documented security-audit
+> rounds with regression tests, and many findings from those rounds are fixed —
+> but review continues in places, so **do not expose an instance to the public
+> internet yet**. Run it on your LAN (or behind a tunnel you control), pick
+> strong passwords, and understand that the assistant's tools execute with real
+> local privileges. Multi-factor authentication is integrated and lands in a
+> future release.
+>
 > What this is not: it is not telemetry-free-by-hope — it ships with **zero
 > telemetry and no background calls**. Network egress happens only through
 > features *you* configure or invoke: the model API you set up, the update
@@ -27,15 +29,41 @@ keeping the lights on.
 - **First-boot setup wizard** with an honest, un-skippable explanation of
   what an AI with local tools can do — you accept it with eyes open or you
   don't run it
-- **Scheduled tasks** (5-field cron, per-user timezones)
+- **Scheduled tasks** (5-field cron, per-user timezones), with task runs that
+  can execute on the server or be claimed and run by your phone
+- **Android sync**: two-way conversation sync with the NOIR for Android app —
+  branches, attachments and full history, conflict resolution by asking, not
+  guessing
+- **Command approvals**: the server asks before running something on your
+  machine; you approve or deny from the app or the web UI
+- **Push messages** (UnifiedPush) so tasks and approvals reach your phone
 - **File send/receive in chat**, OCR + audio transcription (tesseract /
-  whisper.cpp), image generation (Cloudflare Workers AI / OpenAI-compatible)
+  whisper.cpp), image generation (Cloudflare Workers AI / OpenAI-compatible),
+  and whole-video-to-model or snapshot sending from the app
+- **Imports**: Kai, ChatGPT and Claude export histories; encrypted backups
+  (`.noirbackup`) that reuse unchanged data
+- **Web MCP**: connect Model Context Protocol servers over Streamable HTTP or
+  SSE, per-user and per-tool access control
+- **Usage and cache accounting** per model and per day, including prompt-cache
+  marking where the provider reports it
 - **Vault**: secrets sealed with scrypt+AES-256-GCM; optional external key
   server for the master key
 - **Full encrypted backup/export/import** (your password, max reasonable KDF)
 - **Pull-updater**: signed manifest (Ed25519), stage-before-swap,
   gold-boot smoke test, automatic pre-update backup — disabled by default
 - No telemetry. No accounts. No cloud required. The only door is yours.
+
+## Android client
+
+[**NOIR for Android**](https://github.com/K80-DEV/NOIR-Mobile) (GPL-3.0,
+K80-DEV, based on [Agora](https://github.com/newo-ether/Agora) by Newo Ether)
+is the companion client for this server: sync, tasks on either side, command
+approvals, push messages and usage transparency, detailed in its own README.
+In-app updates come from that repository's published releases.
+
+Thank you, Newo Ether, for the Agora foundation this client is built on — and
+thank you to the beta testers who install every build and report exactly what
+breaks. The names grow when their owners say so.
 
 ## Quick start (Linux)
 
@@ -62,9 +90,10 @@ Python 3.11+.
 ## Update channel
 
 Updates are pulled (never pushed), verified against a pinned Ed25519 key,
-and only applied when you click Install. Manifests and files will live in
-this repository's tree (raw.githubusercontent.com serves them with no
-redirects — which our updater requires by design).
+and only applied when you click Install. Manifests and files live in this
+repository's tree (raw.githubusercontent.com serves them with no redirects —
+which our updater requires by design). The Android client updates itself from
+its own published releases; the two update channels are independent.
 
 ## License
 
@@ -77,6 +106,8 @@ NOIR is licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
 - Want to build a **closed-source** product on it? That requires a
   commercial license — see [`COMMERCIAL-LICENSE.md`](COMMERCIAL-LICENSE.md)
   or use the contact listed on [github.com/K80-DEV](https://github.com/K80-DEV).
+
+The Android client carries its own license (GPL-3.0) in its own repository.
 
 ## Built with AI assistance
 
