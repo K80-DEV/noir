@@ -48,7 +48,8 @@ keeping the lights on.
   marking where the provider reports it
 - **Vault**: secrets sealed with scrypt+AES-256-GCM; optional external key
   server for the master key
-- **Full encrypted backup/export/import** (your password, max reasonable KDF)
+- **Full encrypted backup and restore** (your password, max reasonable KDF): on a schedule to a
+  folder you choose, or by hand; restoring works from the website and undoes itself when it fails
 - **Pull-updater**: signed manifest (Ed25519), stage-before-swap,
   gold-boot smoke test, automatic pre-update backup — disabled by default
 - No telemetry. No accounts. No cloud required. The only door is yours.

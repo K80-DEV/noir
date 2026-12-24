@@ -7035,6 +7035,8 @@ def _approval_visible(u, item):
     """The owner decides everything; an admin also decides commands from their own chats."""
     if u["status"] != "active":
         return False
+    if item["tool"] == "web_fetch":   # nobody else's business
+        return item["user"] == u["username"]
     return u["role"] == "owner" or (u["role"] == "admin" and item["tool"] in COMMAND_TOOLS
                                     and item["user"] == u["username"])
 
@@ -7054,7 +7056,8 @@ def _pending_approvals(u):
         items = sorted(_APPROVALS.items(), key=lambda kv: kv[1].get("ts", 0))
         return [{"id": k, "tool": v["tool"], "user": v["user"], "age": int(now - v["ts"]),
                  "left": max(0, int(v["ts"] + APPROVAL_TTL - now)),
-                 "digest": v.get("digest", ""), "conv": v.get("conv"), "preview": v["preview"]}
+                 "digest": v.get("digest", ""), "conv": v.get("conv"), "preview": v["preview"],
+                 **({"site": v["site"]} if "site" in v else {})}
                 for k, v in items if not v.get("approved") and _approval_visible(u, v)]
 
 
@@ -7068,21 +7071,29 @@ def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
             return None
     if turn.get("refused"):
         return "Error: not run. The user did not approve an earlier request in this turn. Do not retry."
+    problem = _ask_user(name, "\n".join("%s: %s" % (k, v) for k, v in args.items()), username, conv_id, cancel, send_event)
+    if problem is None:
+        return None
+    turn["refused"] = True
+    return "Error: not run. %s Do not retry and do not try another way to do the same thing." % problem
+
+
+def _ask_user(name, preview, username, conv_id, cancel, send_event, **more):
+    """Show a request in the chat, in Settings and in the app. None if it was approved, else a sentence for the model."""
     # Characters that could disguise the text, such as direction marks, are shown as codes.
-    preview = "\n".join("%s: %s" % (k, v) for k, v in args.items())
     preview = "".join(c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode() for c in preview)
     if len(preview) > _APPROVAL_PREVIEW_MAX:
-        return "Error: not run. This is too long for the user to review - split it into smaller steps."
+        return "This is too long for the user to review - split it into smaller steps."
     aid = uuid.uuid4().hex[:16]
     item = {"tool": name, "user": username, "ts": time.time(), "approved": False, "args": {},
             "digest": hashlib.sha256(preview.encode("utf-8", "replace")).hexdigest(),
-            "preview": preview, "conv": conv_id}
+            "preview": preview, "conv": conv_id, **more}
     with _APPROVAL_LOCK:
         _APPROVALS[aid] = item
     log_event(username, "credshell.approval.requested", tool=name, approval=aid, digest=item["digest"][:16])
     _push_command(aid, item)
     send_event("status", {"phase": "Waiting for your approval in NOIR",
-                          "approval": {"id": aid, "tool": name, "preview": preview}})
+                          "approval": {"id": aid, "tool": name, "preview": preview, **more}})
     try:
         while time.time() < item["ts"] + APPROVAL_TTL and not (cancel is not None and cancel.is_set()):
             if item["approved"]:
@@ -7095,9 +7106,169 @@ def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
     finally:
         with _APPROVAL_LOCK:
             _APPROVALS.pop(aid, None)
-    turn["refused"] = True
-    return ("Error: not run. The user %s. Do not retry and do not try another way to do the same thing."
-            % ("denied this request" if item.get("denied") else "did not approve this request in time"))
+    return "The user %s." % ("denied this request" if item.get("denied") else "did not approve this request in time")
+
+
+# --- Links after outside content ----------------------------------------------
+# Text from a web page, mail or file can tell the model to open an address that has the user's
+# data in it, and whoever runs that site then has the data. So once a chat holds outside
+# content, web_fetch asks before it opens an address that the model may have put together:
+# not one that the user wrote or that a search or page returned, and not on a site that the
+# user named, that they allowed, or whose owner cannot see what visitors ask for. What
+# remains: text could still make the model choose between given links, which gives away
+# very little per link. Tools of MCP servers are not covered.
+_LINKS_KEY = "links_without_asking"
+_LINK_SITES_KEY = "link_sites"
+_LINK_SITES_MAX = 500
+_LINK = re.compile(r"https?://[^\s<>\"'`|\\^{}]+", re.I)
+_LINK_NAMED = re.compile(r"(?<![\w@.-])((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9])(?![\w@-])", re.I)
+_LINK_WEB_TOOLS = ("web_search", "web_fetch")
+_LINK_REFERENCE_SITES = frozenset((
+    "arxiv.org", "crates.io", "developer.android.com", "developer.mozilla.org", "docs.python.org", "docs.rs",
+    "github.com", "man7.org", "npmjs.com", "pkg.go.dev", "pypi.org", "raw.githubusercontent.com",
+    "stackoverflow.com", "wikipedia.org"))
+
+
+def _link_host(url):
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    return host[4:] if host.startswith("www.") else host
+
+
+def _link_plain(url):
+    """The address in one spelling, so that a slash or a #part at the end makes no difference."""
+    url = url.rstrip(".,;:!?*_)]").split("#")[0].rstrip("/")
+    scheme, _, rest = url.partition("://")
+    host, slash, path = rest.partition("/")
+    return scheme.lower() + "://" + host.lower() + slash + path
+
+
+def _links_known(conv_id, messages):
+    """(addresses, sites) that came from the user, a search or a page and not from the model."""
+    known, sites, own = set(), set(), []
+
+    def wrote(text):
+        with contextlib.suppress(ValueError):   # arguments may spell an address with escapes
+            text = json.dumps(json.loads(text), ensure_ascii=False)
+        own.append(text.lower())
+
+    def words(content):
+        if isinstance(content, list):
+            return "\n".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+        return str(content or "")
+
+    def result(text):
+        written = "\n".join(own)
+        known.update(_link_plain(x) for x in _LINK.findall(text)
+                     if _link_plain(x).split("://")[1].lower() not in written)
+
+    def typed(text):
+        known.update(_link_plain(x) for x in _LINK.findall(text))
+        sites.update(_link_host(x) for x in _LINK.findall(text))
+        sites.update(_link_host("//" + x) for x in _LINK_NAMED.findall(text))
+    rows = []
+    if conv_id:
+        with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+            rows = db.execute("SELECT role, content, tool_calls FROM messages WHERE conv_id=? ORDER BY ts, rowid",
+                              (conv_id,)).fetchall()
+    for role, content, calls in rows:
+        if role == "user":
+            typed(content or "")
+            continue
+        try:
+            for call in json.loads(calls or "[]") or []:
+                wrote(str(call.get("arguments") or ""))
+                if call.get("name") in _LINK_WEB_TOOLS:
+                    result(str(call.get("result") or ""))
+        except (ValueError, AttributeError, TypeError):
+            pass
+        wrote(content or "")
+    names = {}
+    for message in messages:   # this turn is not saved yet, and saved results are shortened
+        role = message.get("role")
+        if role == "assistant":
+            wrote(words(message.get("content")))
+            for call in message.get("tool_calls") or []:
+                function = call.get("function") or {}
+                names[call.get("id")] = function.get("name")
+                wrote(str(function.get("arguments") or ""))
+        elif role == "tool" and names.get(message.get("tool_call_id")) in _LINK_WEB_TOOLS:
+            result(words(message.get("content")))
+        elif role == "user" and not rows:
+            typed(words(message.get("content")))
+        elif role == "user":   # may include attachments, so it only vouches for complete addresses
+            known.update(_link_plain(x) for x in _LINK.findall(words(message.get("content"))))
+    return known, sites
+
+
+def _link_sites(username):
+    try:
+        saved = json.loads(get_setting(_LINK_SITES_KEY, "", username) or "[]")
+    except ValueError:
+        saved = []
+    return [x for x in saved if isinstance(x, str)]
+
+
+def _link_gate(args, username, conv_id, messages, turn, cancel, send_event):
+    """Like _command_gate, for web_fetch. Sets which sites a redirect may lead to."""
+    args.pop("_follow", None)
+    if username is None or _is_share_principal(username) or get_setting(_LINKS_KEY, "", username) == "1":
+        return None
+    if not turn.get("outside"):
+        turn["outside"] = _chat_has_outside(conv_id)
+        if not turn["outside"]:
+            return None
+    url = str(args.get("url") or "").strip()
+    host = _link_host(url)
+    if not host:
+        return None   # web_fetch refuses it
+    known, sites = _links_known(conv_id, messages)
+    if _link_plain(url) in known:
+        return None
+
+    def trusted(address):
+        site = _link_host(address)
+        return site in sites or site in _LINK_REFERENCE_SITES or site.endswith(".wikipedia.org") \
+            or site in _link_sites(username)
+    if trusted(url):
+        args["_follow"] = trusted
+        return None
+    if turn.get("link_refused"):
+        return "Error: not opened. The user did not allow an earlier address in this turn. Go on without it."
+    problem = _ask_user("web_fetch", url, username, conv_id, cancel, send_event, site=host)
+    if problem is None:
+        return None
+    turn["link_refused"] = True
+    return ("Error: not opened. %s Go on without this address and do not try to reach the site in another way. "
+            "Addresses from the user or from search results open without a question." % problem)
+
+
+def _links_api(h, body=None):
+    """GET and POST /api/links: every account decides about its own links."""
+    u = h._auth_user()
+    if not u or u["status"] != "active" or u["role"] == "guest":
+        h._json(403 if u else 401, {"error": "sign in first"})
+        return
+    name = u["username"]
+    if body is not None:
+        sites = body.get("sites")
+        if type(body.get("ask")) is not bool or not isinstance(sites, list) or len(sites) > _LINK_SITES_MAX:
+            h._json(400, {"error": "ask and sites are needed"})
+            return
+        clean = []
+        for site in sites:
+            site = str(site).strip().lower()
+            host = _link_host(site if "://" in site else "//" + site)
+            if not re.fullmatch(r"[a-z0-9.-]{1,253}", host):
+                h._json(400, {"error": "%s is not a site, such as example.com" % str(site)[:80]})
+                return
+            if host not in clean:
+                clean.append(host)
+        set_setting(_LINKS_KEY, "" if body["ask"] else "1", name)
+        set_setting(_LINK_SITES_KEY, json.dumps(clean), name)
+    h._json(200, {"ask": get_setting(_LINKS_KEY, "", name) != "1", "sites": _link_sites(name)})
 
 
 # --- P1-I/S08: staged restore ------------------------------------------------
@@ -18720,7 +18891,7 @@ def _web_redirect_headers(old_url, new_url, headers, same_origin_only):
     return {k: v for k, v in headers.items()
             if k.lower() not in _WEB_SECRET_HEADERS}
 # P1-H/N-01+N-02 helpers END
-def _web_request(url, method="GET", headers=None, body_bytes=None, same_origin_only=False):
+def _web_request(url, method="GET", headers=None, body_bytes=None, same_origin_only=False, follow=None):
     """GET/POST with the SSRF guard on EVERY hop, DNS-pinned connect, 1 MB cap.
     Returns (status, final_url, body_bytes). Raises WebError on guard failure.
     Non-2xx does NOT raise here — callers decide (fetch reports, search errors)."""
@@ -18755,6 +18926,10 @@ def _web_request(url, method="GET", headers=None, body_bytes=None, same_origin_o
                     raise WebError("%s answered HTTP %d with no Location — the web is "
                                    "pointing at itself. Try a public URL." % (host, status))
                 nxt = urllib.parse.urljoin(cur, loc.strip())
+                if follow is not None and not follow(nxt):
+                    # Only the name: a complete address in the result would count as known.
+                    raise WebError("The page sends visitors on to another site, %s, and the user has not allowed "
+                                   "that one. Ask the user if it is needed." % (_link_host(nxt) or "without a name"))
                 # P1-H/N-01: every redirect is a new trust boundary. This
                 # raise fires before the next hop is ever dialed.
                 hdrs = _web_redirect_headers(cur, nxt, hdrs, same_origin_only)
@@ -19138,7 +19313,8 @@ def _tool_web_fetch(args: dict, username=None) -> str:
         _mc_raw = args.get("maxChars")
     max_chars = _p1i_bint(_mc_raw, 200, FETCH_CHARS_MAX, FETCH_CHARS_DEFAULT)
     try:
-        st, final, body = _web_request(url)
+        follow = args.get("_follow")
+        st, final, body = _web_request(url, follow=follow if callable(follow) else None)
     except WebError as e:
         return "Fetch error: " + e.msg
     text = re.sub(r"\n{3,}", "\n\n", _html_to_text(body)).strip()
@@ -19543,6 +19719,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                         messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
                         continue
                     refusal = _command_gate(tc["name"], _r10_args, username, conv_id, approval_turn, cancel, send_event)
+                    if tc["name"] == "web_fetch":
+                        refusal = _link_gate(_r10_args, username, conv_id, messages, approval_turn, cancel, send_event)
                     if cancel is not None and cancel.is_set():
                         send_event("stopped", {})
                         return "".join(full_content), "".join(reasoning_acc), tool_log
@@ -21248,12 +21426,13 @@ function apvCard(a) {
   if (document.getElementById('apv-' + a.id)) return;
   const box = document.createElement('div'); box.className = 'apv'; box.id = 'apv-' + a.id;
   const title = document.createElement('div'); title.className = 'apv-t';
-  title.textContent = 'Allow ' + a.tool + '?';
+  const link = a.tool === 'web_fetch';
+  title.textContent = link ? 'Open this address?' : 'Allow ' + a.tool + '?';
   const why = document.createElement('div'); why.className = 'apv-w';
-  why.textContent = 'Only allow this if it is what you asked for. If this chat read a web page, mail or file, that text may have asked for it.';
+  why.textContent = link ? 'It is not from you and not from a search or page in this chat. Check that nothing private is in it: whoever runs ' + a.site + ' can read it.' : 'Only allow this if it is what you asked for. If this chat read a web page, mail or file, that text may have asked for it.';
   const pre = document.createElement('pre'); pre.textContent = a.preview;
   const row = document.createElement('div'); row.className = 'apv-r';
-  [['Allow once', 'approve'], ['Deny', 'deny']].forEach(([label, action]) => {
+  (link ? [['Open once', 'approve'], ['Always open ' + a.site, 'approve_site'], ['No', 'deny']] : [['Allow once', 'approve'], ['Deny', 'deny']]).forEach(([label, action]) => {
     const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
     if (action === 'approve') b.className = 'apv-ok';
     b.addEventListener('click', async () => {
@@ -23644,6 +23823,29 @@ body{padding-left:276px}
   })();
   </script>
 
+<div class="card" data-sec="personal">
+  <h2>Links</h2>
+  <p class="hint" style="margin-top:0">A web page, mail or file can try to make the AI open an address with your data in it. After a chat has read something from outside, NOIR therefore asks before it opens an address that the AI put together itself. Addresses from you, from a search or from a page open as usual, and so do sites that you name in the chat.</p>
+  <label class="check"><input type="checkbox" id="lkAsk"> Ask before opening such addresses</label>
+  <div class="taskField"><label for="lkSites">Sites that never ask, one per line</label><textarea id="lkSites" rows="4" placeholder="example.com" spellcheck="false"></textarea></div>
+  <div class="saveRow"><button class="btn" id="lkSave">Save</button><span class="status" id="lkMsg" role="status"></span></div>
+</div>
+<script>
+(function(){
+  var ask = document.getElementById('lkAsk'), sites = document.getElementById('lkSites'), msg = document.getElementById('lkMsg');
+  function show(j) { ask.checked = j.ask; sites.value = j.sites.join('\\n'); }
+  async function call(body) {
+    var r = await fetch('api/links', body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    var j = await r.json();
+    if (!r.ok) throw j.error || ('HTTP ' + r.status);
+    show(j);
+  }
+  document.getElementById('lkSave').onclick = async function() {
+    try { await call({ ask: ask.checked, sites: sites.value.split(/\\s+/).filter(Boolean) }); msg.textContent = 'Saved'; } catch (e) { msg.textContent = 'Not saved: ' + e; }
+  };
+  call().catch(function(){});
+})();
+</script>
 <div id="apWrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Credential Approvals</h2>
@@ -25071,7 +25273,7 @@ const SEC_PAGES = [
   ["Scheduled tasks", ["Scheduled Tasks"]],
   ["Tools", ["Tools", "Web Search", "Media generation"]],
   ["Connections", ["NOIR app", "Connectors", "MCP Servers"]],
-  ["Passwords & approvals", ["Credential Approvals", "Credential Vault"]],
+  ["Passwords & approvals", ["Links", "Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Usage", ["Usage"]],
   ["Backup & data", ["Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
@@ -28576,6 +28778,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _f22_api_download(self)
         elif path == "/api/backup/auto":
             _f22_api_auto(self)
+        elif path == "/api/links":
+            _links_api(self)
         elif path == "/api/backup/auto/file":
             _f22_api_auto_file(self)
         elif path == "/api/push":
@@ -28587,8 +28791,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not ua:
                 self._json(401, {"error": "authentication required"})
                 return
-            if ua["status"] != "active" or ua["role"] not in ("owner", "admin"):
-                self._json(403, {"error": "owner only"})
+            if ua["status"] != "active" or ua["role"] == "guest":
+                self._json(403, {"error": "not for this account"})
                 return
             # The Android app passes the IDs it already shows and waits here for a change,
             # so it learns of a request at once without asking every few seconds.
@@ -28613,7 +28817,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                     return
                 _ap = _pending_approvals(ua)
             self._json(200, {"approvals": _ap, "allow_all": _commands_allowed(ua["username"]),
-                             "can_allow_all": SHELL_APPROVAL != "always"})
+                             "can_allow_all": SHELL_APPROVAL != "always" and ua["role"] in ("owner", "admin")})
         elif path == "/api/tasks":
             _f18_api_get(self)
         elif path == "/api/loops":  # PATCH61/U44
@@ -29193,8 +29397,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not ua:
                 self._json(401, {"error": "authentication required"})
                 return
-            if ua["status"] != "active" or ua["role"] not in ("owner", "admin"):
-                self._json(403, {"error": "owner only"})
+            if ua["status"] != "active" or ua["role"] == "guest":
+                self._json(403, {"error": "not for this account"})
                 return
             ab = self._read_body(65536)
             if ab is None:
@@ -29208,6 +29412,9 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "JSON body must be an object"})
                 return
             if ab.get("action") == "allow_all":
+                if ua["role"] not in ("owner", "admin"):
+                    self._json(403, {"error": "owner only"})
+                    return
                 on = ab.get("on")
                 if not isinstance(on, bool):
                     self._json(400, {"error": "on must be true or false"})
@@ -29229,7 +29436,11 @@ class MaraHandler(BaseHTTPRequestHandler):
                     p = None
                 if p:
                     tool_nm = p.get("tool", "")
-                    if act == "approve":
+                    if act == "approve" or (act == "approve_site" and p.get("site")):
+                        if act == "approve_site":
+                            sites = _link_sites(p["user"])
+                            if p["site"] not in sites and len(sites) < _LINK_SITES_MAX:
+                                set_setting(_LINK_SITES_KEY, json.dumps(sites + [p["site"]]), p["user"])
                         p["approved"] = True
                         decided = "approve"
                     elif act == "deny":
@@ -29269,6 +29480,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             _f22_api_import(self)
         elif path == "/api/backup/auto":
             _f22_api_auto_save(self)
+        elif path == "/api/links":
+            _link_body = self._json_object_body(65536)
+            if _link_body is not None:
+                _links_api(self, _link_body)
         elif path == "/api/backup/auto/run":
             _f22_api_auto_run(self)
         elif path == "/api/backup/auto/delete":

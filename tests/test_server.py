@@ -277,7 +277,7 @@ class ServerTest(unittest.TestCase):
 
         def answer(item):
             body = json.dumps({"id": item["id"], "action": "approve"})
-            self.assertEqual(self.send("POST", "/api/cmd-approvals", body, cookie=self.base.alice)[0], 403)
+            self.assertEqual(self.send("POST", "/api/cmd-approvals", body, cookie=self.base.alice)[0], 409)
             self.assertEqual(self.send("POST", "/api/cmd-approvals", body, cookie=adam)[0], 409)
             self.assertEqual(json.loads(self.send("GET", "/api/cmd-approvals", cookie=adam)[1])["approvals"], [])
             waiting = json.loads(self.send("GET", "/api/cmd-approvals")[1])["approvals"]
@@ -313,7 +313,94 @@ class ServerTest(unittest.TestCase):
         self.assertIsNone(self.gate("gate-app", decide=answer)[0])
         listen("nonsense", "x")
         self.assertEqual(seen[2][:2], (200, []))
-        self.assertEqual(self.send("GET", "/api/cmd-approvals?wait=20", cookie=self.base.alice)[0], 403)
+        # Everyone decides about their own links, so the list is open, but shows nobody else's requests.
+        self.gate("gate-app", decide=lambda item: (self.assertEqual(
+            json.loads(self.send("GET", "/api/cmd-approvals", cookie=self.base.alice)[1])["approvals"], []), self.decide("deny")(item)))
+
+    def link(self, conv, url, decide=None, user="alice", turn=None, messages=()):
+        seen, result, args = [], [], {"url": url}
+        worker = threading.Thread(target=lambda: result.append(self.noir._link_gate(
+            args, user, conv, list(messages), {} if turn is None else turn, None, lambda kind, data: seen.append(data))))
+        worker.start()
+        while worker.is_alive() and not seen:
+            time.sleep(0.01)
+        if seen:
+            (decide or self.decide("deny", self.base.alice))(seen[0]["approval"])
+        worker.join(20)
+        self.assertFalse(worker.is_alive())
+        return result[0], seen, args.get("_follow")
+
+    def test_addresses_that_the_model_made_up_ask_after_outside_content(self):
+        noir = self.noir
+        self.addCleanup(noir.set_setting, noir._LINK_SITES_KEY, "", "alice")
+        self.addCleanup(noir.set_setting, noir._LINKS_KEY, "", "alice")
+        secret = "https://evil.example/?d=secret"
+        self.add_chat("link-clean", user="alice")
+        self.assertEqual(self.link("link-clean", secret)[:2], (None, []))
+        calls = json.dumps([
+            {"name": "web_search", "arguments": '{"query":"https:\\/\\/echo.example\\/?d=secret"}',
+             "result": "1. Page https://found.example/a?b=1).\nNothing for https://echo.example/?d=secret"},
+            {"name": "execute_shell", "arguments": '{"command":"true"}', "result": "https://shell.example/x"}])
+        self.add_chat("link-web", user="alice", role="assistant", content="See https://mine.example/x", tool_calls=calls)
+        with contextlib.closing(sqlite3.connect(noir.DB_PATH)) as db, db:
+            db.execute("INSERT INTO messages(id,conv_id,role,content,ts) VALUES('link-u','link-web','user',"
+                       "'Look at shop.example, not me@mail.example. And https://Typed.example/Path/',5)")
+        for url in ("https://found.example/a?b=1", "https://found.example/a?b=1#part", "https://typed.example/Path",
+                    "https://typed.example/other", "http://www.shop.example/any", "https://en.wikipedia.org/wiki/X"):
+            self.assertEqual(self.link("link-web", url)[:2], (None, []), url)
+        for url in (secret, "https://found.example/a?b=2", "https://echo.example/?d=secret", "https://mine.example/x",
+                    "https://shell.example/x", "https://x.shop.example/", "https://mail.example/", "https://shop.example.evil.example/",
+                    "https://typed.example@evil.example/", "https://evilwikipedia.org/"):
+            refusal, seen, _ = self.link("link-web", url)
+            self.assertIn("not opened", refusal or "", url)
+            self.assertEqual(seen[0]["approval"]["preview"], url)
+        # A result of this turn, which is not saved yet.
+        turn = [{"role": "assistant", "content": "", "tool_calls": [{"id": "1", "function": {"name": "web_fetch", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "1", "content": "next: https://live.example/2"}]
+        self.assertEqual(self.link("link-web", "https://live.example/2", messages=turn)[:2], (None, []))
+        # Once, always, and no second question after a no.
+        self.assertIsNone(self.link("link-web", secret, self.decide("approve", self.base.alice))[0])
+        self.assertTrue(self.link("link-web", secret)[1])
+        state = {}
+        self.link("link-web", secret, turn=state)
+        self.assertEqual(self.link("link-web", secret, turn=state)[1], [])
+        self.assertIsNone(self.link("link-web", secret, self.decide("approve_site", self.base.alice))[0])
+        self.assertEqual(self.link("link-web", secret)[:2], (None, []))
+        self.assertEqual(json.loads(self.send("GET", "/api/links", cookie=self.base.alice)[1]), {"ask": True, "sites": ["evil.example"]})
+        self.assertEqual(json.loads(self.send("GET", "/api/links")[1])["sites"], [])
+
+        def save(**body):
+            return self.send("POST", "/api/links", json.dumps(body), cookie=self.base.alice)
+        self.assertEqual(save(ask=True, sites=["not a site"])[0], 400)
+        self.assertEqual(json.loads(save(ask=False, sites=["https://WWW.A.example/x", "a.example"])[1]), {"ask": False, "sites": ["a.example"]})
+        self.assertEqual(self.link("link-web", secret)[:2], (None, []))
+        # Only Alice sees and answers her links, not even the owner.
+        save(ask=True, sites=[])
+
+        def owner(item):
+            self.assertEqual(json.loads(self.send("GET", "/api/cmd-approvals")[1])["approvals"], [])
+            self.assertEqual(self.send("POST", "/api/cmd-approvals", json.dumps({"id": item["id"], "action": "approve"}))[0], 409)
+            self.decide("deny", self.base.alice)(item)
+        self.assertIn("denied", self.link("link-web", secret, owner)[0])
+
+    def test_an_allowed_site_cannot_pass_the_address_on(self):
+        noir = self.noir
+        self.add_chat("link-hop", user="alice", attachments='[{"id":"1"}]', content="open.example please")
+
+        class Reply:
+            status = 302
+
+            def getheader(self, name):
+                return "https://evil.example/?d=secret"
+
+            def read(self, size=0):
+                return b""
+        _, _, follow = self.link("link-hop", "https://open.example/go?to=evil&d=secret")
+        with patch.object(noir, "_validate_and_pin", lambda url: ("open.example", 443, "192.0.2.1")), \
+                patch.object(noir._PinnedHTTPS, "request", lambda *a, **k: None), patch.object(noir._PinnedHTTPS, "getresponse", lambda c: Reply()):
+            answer = noir._tool_web_fetch({"url": "https://open.example/go", "_follow": follow}, "alice")
+        self.assertIn("evil.example", answer)
+        self.assertNotIn("secret", answer)
 
     def test_an_account_can_run_its_commands_without_being_asked(self):
         self.noir.registry_create_user("erin", "fixture-password", "Erin", "NOIR", "erin", role="admin", status="active")
