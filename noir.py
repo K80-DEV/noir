@@ -15300,27 +15300,111 @@ READCONV_PAGE_CAP = 24000
 # ── U11 (patch19, K80 ask 2026-10-05): semantic conversation search ──
 # Embeddings-backed recall (Agora Conversation Search parity). Vector cache
 # lives in msg_vec (normalized float32, one row per message per model). The
-# embedding call reuses the user's provider creds (base + key from
-# model_config) against OpenAI-shape /embeddings - a provider without an
-# embeddings endpoint just fails, and every failure path falls back to the
+# embedding call goes to the provider chosen for it (embed_provider; empty =
+# the chat provider) in the OpenAI shape /embeddings, so search by meaning does
+# not depend on who answers the chat. A provider without an embeddings
+# endpoint just fails, and every failure path falls back to the
 # keyword FTS recall below. Keyword stays the default; OFF until a model id
 # is set. Nothing here runs unless conv_search=semantic AND embed_model.
 EMBED_TOPUP_BATCH = 24        # lazy inline top-up cap per recall call
 EMBED_BTN_BATCH = 240         # per-click bulk build cap from the settings card
 EMBED_HTTP_CHUNK = 16         # texts per /embeddings request
+# Chutes does not serve embeddings at the address of its chat models.
+# https://chutes.ai/docs/models/chutes-qwen-qwen3-embedding-8b-tee
+EMBED_BASES = {"chutes": "https://chutes-qwen-qwen3-embedding-8b-tee.chutes.ai/v1"}
+EMBED_PAUSE = 5               # seconds before the first new try of the index run
 def _embed_conf(username):
     m = (get_setting("embed_model", "", username) or "").strip()
     if not m or len(m) > 200:
         return None
-    cfg, err = model_config(username)
+    prov = (get_setting("embed_provider", "", username) or "").strip()
+    if prov in ("custom", "ollama"):
+        # An address of its own, with a key of its own. Neither ever comes from
+        # the chat provider or, for a family member, from the owner.
+        base = (get_setting("embed_base", "", username) or "").strip().rstrip("/")
+        if not base and prov == "ollama":
+            base = [p[2] for p in MODEL_PROVIDERS if p[0] == "ollama"][0]
+        if not base.startswith(("https://", "http://")):
+            return None
+        if username != DAEMON_OWNER and _custom_base_blocked(base):
+            return None
+        return {"base": base, "key": get_setting("model_key_embed", "", username) or "no-key",
+                "model": m, "native": False, "username": username, "provider": prov}
+    cfg, err = model_config(username, {"provider": prov} if prov in EMBED_PROVIDER_IDS else None)
     if not cfg:
         return None
-    return {"base": cfg["base"], "key": cfg["key"], "model": m,
+    return {"base": EMBED_BASES.get(cfg.get("provider"), cfg["base"]), "key": cfg["key"], "model": m,
             "native": bool(cfg.get("native")),
             # AUDIT/F1: the provider door needs to know whose endpoint this is
             # (owner keeps the local door; everyone else gets the public wall).
             "username": cfg.get("username"), "provider": cfg.get("provider")}
 EMB_MIN_DIM = 8   # sanity floor: a "vector" smaller than this is a bad response
+# Local models that NOIR offers to download into Ollama: name, size, what for.
+EMBED_LOCAL = (
+    ("embeddinggemma", "622 MB", "small, over 100 languages"),
+    ("qwen3-embedding:0.6b", "639 MB", "small, over 100 languages, longer texts"),
+    ("bge-m3", "1.2 GB", "many languages, longer texts"),
+    ("qwen3-embedding:8b", "4.7 GB", "the best results, wants a graphics card"),
+)
+_embed_pulls = {}   # username -> {"model", "running", "done", "total", "error"}
+def _embed_form(model, text, query=False):
+    """Some models want to know what is a question and what is a text. Same forms as in the app."""
+    name = model.lower().rsplit("/", 1)[-1]
+    if name.startswith("embeddinggemma"):
+        return ("task: search result | query: " if query else "title: none | text: ") + text
+    if name.startswith("qwen3-embedding") and query:
+        return "Instruct: Given a search query, retrieve relevant passages that answer the query\nQuery:" + text
+    if name.startswith("nomic-embed-text"):
+        return ("search_query: " if query else "search_document: ") + text
+    return text
+def _embed_ollama(username, base):
+    """(conf, None) for the Ollama at this address, or (None, why not)."""
+    base = (base or "").strip().rstrip("/") or [p[2] for p in MODEL_PROVIDERS if p[0] == "ollama"][0]
+    if len(base) > 2048 or not re.fullmatch(r"https?://[\x21-\x7e]+", base):
+        return None, "the address must begin with http:// or https://"
+    if username != DAEMON_OWNER and _custom_base_blocked(base):
+        return None, "accounts other than the owner use public addresses"
+    # The saved key only goes to the address that it was saved for.
+    saved = (get_setting("embed_base", "", username) or "").strip().rstrip("/")
+    key = get_setting("model_key_embed", "", username) if saved == base else ""
+    return {"base": re.sub(r"/v1$", "", base), "key": key or "no-key", "native": False, "username": username, "provider": "ollama"}, None
+def _embed_installed(conf):
+    req = urllib.request.Request(conf["base"] + "/api/tags", headers=model_headers(conf))
+    with _provider_urlopen(conf, req, timeout=10) as resp:
+        data = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "model list").decode("utf-8", "replace"))
+    names = [str(m.get("name") or "")[:200] for m in data.get("models") or [] if isinstance(m, dict)]
+    return sorted(n[:-7] if n.endswith(":latest") else n for n in names
+                  if re.search(r"embed|bge|minilm|arctic|\be5\b|\bgte\b", n, re.I))
+def _embed_pull(username, conf, model):
+    with _embed_lock:
+        if (_embed_pulls.get(username) or {}).get("running"):
+            return
+        state = _embed_pulls[username] = {"model": model, "running": True, "done": 0, "total": 0, "error": ""}
+    def run():
+        parts, finished = {}, False
+        try:
+            req = urllib.request.Request(conf["base"] + "/api/pull", method="POST", headers=model_headers(conf),
+                                         data=json.dumps({"model": model, "stream": True}).encode("utf-8"))
+            with _provider_urlopen(conf, req, timeout=300) as resp:
+                while True:
+                    line = resp.readline(65536)
+                    if not line:
+                        break
+                    step = json.loads(line)
+                    if step.get("error"):
+                        raise ValueError(str(step["error"])[:200])
+                    if step.get("digest") and type(step.get("total")) is int:
+                        parts[step["digest"]] = (int(step.get("completed") or 0), step["total"])
+                        state["done"], state["total"] = (sum(p[i] for p in parts.values()) for i in (0, 1))
+                    finished = finished or step.get("status") == "success"
+            if not finished:
+                raise ValueError("the download stopped early; start it again to go on")
+        except Exception as e:
+            log.info("U11: %s model download failed: %.140s", username, str(e))
+            state["error"] = str(e)[:200] if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError) \
+                else "Ollama did not finish the download"
+        state["running"] = False
+    threading.Thread(target=run, name="pull-" + username, daemon=True).start()
 def _embed_norm(v):
     import math
     s = 0.0
@@ -15331,6 +15415,23 @@ def _embed_norm(v):
     k = 1.0 / math.sqrt(s)
     return [x * k for x in v]
 def _embed_post(conf, texts):
+    try:
+        return _embed_ask(conf, texts)
+    except urllib.error.HTTPError as e:
+        # Some servers only take one text at a time.
+        if e.code not in (400, 422):
+            raise
+        out = []
+        for t in texts:
+            try:
+                out += _embed_ask(conf, t)
+            except urllib.error.HTTPError as one:
+                # Too long for a small model: its beginning still says what it is about.
+                if one.code not in (400, 422) or len(t) <= 1000:
+                    raise
+                out += _embed_ask(conf, t[:1000])
+        return out
+def _embed_ask(conf, texts):
     payload = json.dumps({"model": conf["model"], "input": texts}).encode("utf-8")
     req = urllib.request.Request(conf["base"] + "/embeddings", data=payload,
                                  headers=model_headers({"native": conf["native"], "key": conf["key"]}),
@@ -15347,13 +15448,17 @@ def _embed_post(conf, texts):
     rows = data.get("data") if isinstance(data, dict) else None
     if not isinstance(rows, list):
         raise ValueError("embeddings response had no data list")
+    # Answers may come in another order; then every row says where it belongs.
+    places = [it.get("index") for it in rows if isinstance(it, dict)]
+    if sorted(p for p in places if type(p) is int) == list(range(len(rows))):
+        rows = sorted(rows, key=lambda it: it["index"])
     out = []
     for it in rows:
         vec = it.get("embedding") if isinstance(it, dict) else None
         if not isinstance(vec, list) or len(vec) < EMB_MIN_DIM:
             raise ValueError("embedding row missing or too small")
         out.append([float(x) for x in vec])
-    if len(out) != len(texts):
+    if len(out) != (1 if isinstance(texts, str) else len(texts)):
         raise ValueError("embeddings count mismatch")
     return out
 def _embed_texts(conf, texts):
@@ -15367,6 +15472,10 @@ def _vec_pack(v):
     return struct.pack("<%df" % len(v), *v)
 def _vec_unpack(b):
     return list(struct.unpack("<%df" % (len(b) // 4), bytes(b)))
+def _vec_dot(a, b):
+    import math, operator
+    # Three times as fast as a loop (Python 3.12 and later).
+    return math.sumprod(a, b) if hasattr(math, "sumprod") else sum(map(operator.mul, a, b))
 def _vec_pending(username, conf, cap):
     # Oldest un-embedded messages first; cache fills from the beginning.
     with sqlite3.connect(DB_PATH) as db:
@@ -15382,7 +15491,7 @@ def _vec_pending(username, conf, cap):
     if not rows:
         return 0
     try:
-        vecs = _embed_texts(conf, [(e or "").strip()[:4000] for (a, b, e) in rows])
+        vecs = _embed_texts(conf, [_embed_form(conf["model"], (e or "").strip()[:4000]) for (a, b, e) in rows])
     except Exception as e:
         log.info("U11: %s top-up embed failed: %.140s", username, str(e))
         return -1
@@ -15397,6 +15506,53 @@ def _vec_pending(username, conf, cap):
                        (mid, username, cid, conf["model"], len(nv), _vec_pack(nv), now))
         db.commit()
     return len(rows)
+_embed_lock = threading.Lock()
+_embed_jobs = {}   # username -> {"running": bool, "error": str, "again": bool}
+def _embed_count(username, model):
+    with sqlite3.connect(DB_PATH) as db:
+        return db.execute("SELECT COUNT(*) FROM msg_vec WHERE username=? AND model=?", (username, model)).fetchone()[0]
+def _embed_fill(username):
+    """Reads all messages that are not in the index yet, in the background. One run per user."""
+    with _embed_lock:
+        job = _embed_jobs.get(username)
+        if job and job["running"]:
+            job["again"] = True   # the settings changed while it ran
+            return
+        job = _embed_jobs[username] = {"running": True, "error": "", "again": False}
+    def run():
+        misses = 0
+        try:
+            while True:
+                conf = _embed_conf(username)
+                if not conf:
+                    break
+                before = _embed_count(username, conf["model"])
+                n = _vec_pending(username, conf, EMBED_BTN_BATCH)
+                if _embed_conf(username) != conf:
+                    # Another model or provider was chosen meanwhile: these vectors do not fit it.
+                    with sqlite3.connect(DB_PATH) as db:
+                        db.execute("DELETE FROM msg_vec WHERE username=?", (username,))
+                        db.commit()
+                    continue
+                if n < 0:
+                    misses += 1
+                    if misses >= 4:
+                        job["error"] = "the embedding provider does not answer as expected - check provider, key and model"
+                        break
+                    time.sleep(EMBED_PAUSE * 4 ** (misses - 1))
+                    continue
+                misses = 0
+                if n < EMBED_BTN_BATCH or _embed_count(username, conf["model"]) <= before:
+                    break
+        except Exception as e:
+            log.info("U11: %s index run failed: %.140s", username, str(e))
+            job["error"] = "the index could not be built"
+        with _embed_lock:
+            job["running"] = False
+            again = job["again"]
+        if again:
+            _embed_fill(username)
+    threading.Thread(target=run, name="embed-" + username, daemon=True).start()
 def _semantic_recall(username, q, limit, conv_id=None):
     # Returns None to signal "fall back to keyword", a list (possibly empty)
     # of formatted lines when semantic answered. Guest/visit scoping mirrors
@@ -15419,36 +15575,31 @@ def _semantic_recall(username, q, limit, conv_id=None):
         if top > 0:
             # freshly embedded rows are in the cache; nothing more to do
             pass
-        qv = _embed_norm(_embed_post(conf, [q[:2000]])[0])
+        qv = _embed_norm(_embed_post(conf, [_embed_form(conf["model"], q[:2000], query=True)])[0])
         if qv is None:
             return None
-        want = min(limit * 4, 400)
+        try:
+            minv = float(get_setting("conv_sim_min", "0.50", username) or 0.50)
+        except (TypeError, ValueError):
+            minv = 0.50
+        import heapq
+        # One row at a time, and the texts only of what is shown: a long
+        # history with large vectors would not fit into memory at once.
         with sqlite3.connect(DB_PATH) as db:
-            rows = db.execute(
-                "SELECT v.conv_id, v.message_id, v.vec, c.title, m.role, m.ts, m.compacted_at, m.content "
-                "FROM msg_vec v JOIN messages m ON m.id = v.message_id "
-                "JOIN conversations c ON c.id = v.conv_id "
-                "WHERE v.username=? AND v.model=?" + _gf11,
-                (username, conf["model"]) + _ga11).fetchall()
+            near = heapq.nlargest(limit, ((d, cid, mid) for (d, cid, mid) in (
+                (_vec_dot(_vec_unpack(vb), qv), cid, mid) for (cid, mid, vb) in db.execute(
+                    "SELECT v.conv_id, v.message_id, v.vec FROM msg_vec v JOIN messages m ON m.id = v.message_id "
+                    "JOIN conversations c ON c.id = v.conv_id WHERE v.username=? AND v.model=? AND v.dim=?" + _gf11,
+                    (username, conf["model"], len(qv)) + _ga11)) if d >= minv))
+            scored = []
+            for d, cid, mid in near:
+                row = db.execute("SELECT c.title, m.role, m.ts, m.compacted_at, m.content FROM messages m "
+                                 "JOIN conversations c ON c.id = m.conv_id WHERE m.id=?", (mid,)).fetchone()
+                if row:
+                    scored.append((d, cid, mid) + row)
     except Exception as e:
         log.info("U11: %s semantic recall failed: %.140s", username, str(e))
         return None
-    try:
-        minv = float(get_setting("conv_sim_min", "0.50", username) or 0.50)
-    except (TypeError, ValueError):
-        minv = 0.50
-    scored = []
-    for (cid, mid, vb, title, role, ts, compacted, content) in rows:
-        v = _vec_unpack(vb)
-        if len(v) != len(qv):
-            continue
-        d = 0.0
-        for a, b in zip(v, qv):
-            d += a * b
-        if d >= minv:
-            scored.append((d, cid, mid, title, role, ts, compacted, content))
-    scored.sort(key=lambda t: -t[0])
-    scored = scored[:want]
     lines = []
     total = 0
     for i, (d, cid, mid, title, role, ts, compacted, content) in enumerate(scored[:limit], 1):
@@ -16900,6 +17051,7 @@ MODEL_PROVIDERS = (
     ("custom", "Custom", "", False),
 )
 MODEL_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS)
+EMBED_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS if not p[3])  # Anthropic has no embeddings
 MODEL_KEY_PROVIDERS = tuple(p[0] for p in MODEL_PROVIDERS)  # every provider needs a key
 
 # B-21 (K80 2026-09-26 18:40): per-user model shortcuts ("saved models").
@@ -22570,12 +22722,38 @@ body{padding-left:276px}
 </div>
 <div class="card" id="memoryCard" data-sec="personal">
   <h2>Conversation memory</h2>
-  <div class="hint">How your agent finds things in earlier chats. By keyword always works. By meaning also finds other words for the same thing: it needs an embedding model of your chat provider, such as <code>BAAI/bge-large-en-v1.5</code>, which then reads your past messages.</div>
+  <div class="hint">How your agent finds things in earlier chats. By keyword always works. By meaning also finds other words for the same thing: an embedding model then reads your past messages. It can come from another provider than your chats, so you can chat with one and search with the other.</div>
   <div class="row" style="margin-top:8px"><label for="conv_search">Search</label>
     <select id="conv_search">
       <option value="keyword">By keyword</option>
       <option value="semantic">By meaning</option>
     </select>
+  </div>
+  <div class="row" style="margin-top:8px"><label for="embed_provider">Embeddings from</label>
+    <select id="embed_provider" onchange="embedShow(true)">
+      <option value="">Same provider as the chat</option>
+      <option value="featherless">Featherless</option>
+      <option value="openai">OpenAI</option>
+      <option value="openrouter">OpenRouter</option>
+      <option value="gemini">Gemini</option>
+      <option value="groq">Groq</option>
+      <option value="mistral">Mistral</option>
+      <option value="together">Together</option>
+      <option value="chutes">Chutes</option>
+      <option value="ollama">Ollama (local)</option>
+      <option value="custom">Another address (OpenAI-compatible)</option>
+    </select>
+  </div>
+  <div class="row" id="embedBaseRow" style="margin-top:8px"><label for="embed_base">Address</label>
+    <input id="embed_base" type="url" onchange="embedShow(false)" style="max-width:340px" autocomplete="off">
+  </div>
+  <div id="embedLocalRow">
+    <div class="hint">Ollama runs the model on your own computer: nothing to pay, and your messages stay there. It has to be installed once, from <a href="https://ollama.com/download" target="_blank" rel="noopener">ollama.com</a>.</div>
+    <div class="row" style="margin-top:8px"><label for="embed_local">Local model</label><select id="embed_local" onchange="embedPick()"></select></div>
+    <div class="row" style="margin-top:8px"><button class="btn alt" type="button" id="embedPull" onclick="embedLocal('pull')">Download</button><span class="status" id="embedLocalStatus" role="status"></span></div>
+  </div>
+  <div class="row" id="embedKeyRow" style="margin-top:8px"><label for="embed_key">API key</label>
+    <input id="embed_key" type="password" style="max-width:340px" autocomplete="off"><span class="hint" id="embedKeyStatus"></span>
   </div>
   <div class="row" style="margin-top:8px"><label for="embed_model">Embedding model</label>
     <input id="embed_model" type="text" style="max-width:340px" placeholder="empty: only by keyword" autocomplete="off">
@@ -22586,7 +22764,7 @@ body{padding-left:276px}
   <div class="status" id="embedStatus"></div>
   <div class="saveRow"><button class="btn" onclick="saveSettings(this)">Save</button><span class="status" role="status"></span></div>
   <details><summary>Search index</summary>
-  <div class="hint">The index is what the search by meaning uses. One click adds up to 240 messages; press again until it says complete. A new embedding model starts a new index.</div>
+  <div class="hint">The index is what the search by meaning uses. It fills by itself in the background. Another provider or model starts a new index.</div>
   <div class="row" style="margin-top:8px"><button class="btn alt" onclick="embedCacheBtn(false)">Add messages</button> <button class="btn alt" onclick="embedCacheBtn(true)">Start over</button></div>
   </details>
 </div>
@@ -23391,6 +23569,10 @@ async function loadSettings() {
     document.getElementById('custom_instructions').value = s.custom_instructions || '';
     plLoad();
     document.getElementById('embed_model').value = s.embed_model || '';
+    document.getElementById('embed_provider').value = s.embed_provider || '';
+    document.getElementById('embed_base').value = s.embed_base || '';
+    embedKeys = s.embed_keys || [];
+    embedShow(false);
     document.getElementById('conv_search').value = (s.conv_search === 'semantic') ? 'semantic' : 'keyword';
     document.getElementById('conv_sim_min').value = s.conv_sim_min || '0.50';
     document.getElementById('simVal').textContent = s.conv_sim_min || '0.50';
@@ -23854,37 +24036,67 @@ function mcpProbe() {
     })
     .catch(function() { st.textContent = 'Probe request failed.'; });
 }
-function embedStatus() {
-  var st = document.getElementById('embedStatus');
-  st.textContent = 'checking vector cache...';
-  st.style.color = '';
-  fetch('api/embed', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ action: 'status' })
-  }).then(function (r) { return r.json(); }).then(function (j) {
-    if (!j.enabled) { st.textContent = 'Search by meaning is off.'; return; }
-    st.textContent = 'vectors: ' + j.cached + ' / ' + j.total + ' messages embedded (model ' + j.model + ')';
-  }).catch(function () { st.textContent = 'vector cache status unavailable'; });
+let embedKeys = [], embedTimer = 0;
+const EMBED_HINTS = {openai: 'text-embedding-3-small', openrouter: 'openai/text-embedding-3-small', gemini: 'gemini-embedding-001', mistral: 'mistral-embed', chutes: 'Qwen/Qwen3-Embedding-8B-TEE', ollama: 'embeddinggemma'};
+function embedShow(changed) {
+  const el = (id) => document.getElementById(id), p = el('embed_provider').value, own = p === 'custom' || p === 'ollama';
+  el('embedBaseRow').style.display = own ? '' : 'none';
+  el('embedKeyRow').style.display = p ? '' : 'none';
+  if (changed) { el('embed_base').value = ''; el('embed_key').value = ''; }
+  el('embedLocalRow').style.display = p === 'ollama' ? '' : 'none';
+  clearTimeout(embedLocalTimer);
+  if (p === 'ollama') embedLocal('local');
+  el('embed_base').placeholder = p === 'ollama' ? 'http://127.0.0.1:11434/v1' : 'https://example.org/v1';
+  el('embed_key').placeholder = embedKeys.includes(p) ? 'saved; paste to replace' : own ? 'only if it needs one' : 'paste the key';
+  el('embedKeyStatus').textContent = !own && p ? 'The same key as for chats with this provider.' : '';
+  el('embed_model').placeholder = EMBED_HINTS[p] ? 'such as ' + EMBED_HINTS[p] : 'empty: only by keyword';
 }
-function embedCacheBtn(recache) {
-  var st = document.getElementById('embedStatus');
-  st.textContent = recache ? 'wiping cache and embedding a batch...' : 'embedding a batch (up to 240)...';
-  st.style.color = '';
-  fetch('api/embed', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ action: recache ? 'recache' : 'cache' })
-  }).then(function (r) { return r.json(); }).then(function (j) {
-    if (j.error) { st.textContent = 'embedding failed - ' + j.error; st.style.color = 'var(--warn)'; return; }
-    if (!j.enabled) { st.textContent = 'semantic recall is off - set an embedding model id first'; return; }
-    st.textContent = 'vectors: ' + j.cached + ' / ' + j.total + ' embedded' + (j.cached >= j.total ? ' - complete' : ' - press again to continue');
-    setTimeout(embedStatus, 400);
-  }).catch(function () { st.textContent = 'embedding request failed (network)'; st.style.color = 'var(--warn)'; });
+let embedLocalTimer = 0, embedHave = [];
+function embedPick() {
+  const el = (id) => document.getElementById(id), name = el('embed_local').value;
+  el('embedPull').style.display = name && !embedHave.includes(name) ? '' : 'none';
+  if (name && embedHave.includes(name)) el('embed_model').value = name;
 }
+function embedLocal(action) {
+  const el = (id) => document.getElementById(id), box = el('embed_local'), st = el('embedLocalStatus'), model = box.value;
+  clearTimeout(embedLocalTimer);
+  fetch('api/embed', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: action, base: el('embed_base').value, model: model})})
+    .then((r) => r.json()).then((j) => {
+      if (el('embed_provider').value !== 'ollama') return;
+      const pull = j.pull || {}, bad = j.error || j.problem || pull.error;
+      embedHave = j.installed || [];
+      const want = box.value || el('embed_model').value;
+      box.textContent = '';
+      const add = (name, text) => { const o = document.createElement('option'); o.value = name; o.textContent = text; box.appendChild(o); };
+      add('', 'Choose a model');
+      embedHave.forEach((n) => add(n, n + ' (installed)'));
+      (j.offered || []).filter((m) => !embedHave.includes(m[0])).forEach((m) => add(m[0], m[0] + ' (' + m[1] + ', ' + m[2] + ')'));
+      box.value = want; if (box.selectedIndex < 0) box.value = '';
+      embedPick();
+      el('embedPull').disabled = !!pull.running || !!j.problem;
+      st.style.color = bad ? 'var(--warn)' : '';
+      st.textContent = bad ? bad : pull.running ? 'Downloading ' + pull.model + (pull.total ? ': ' + Math.floor(100 * pull.done / pull.total) + ' %' : '...')
+        : pull.model && embedHave.includes(pull.model) && box.value === pull.model ? 'Ready. Press Save to use it.' : '';
+      if (pull.running) embedLocalTimer = setTimeout(() => embedLocal('local'), 2000);
+    }).catch(() => { st.textContent = 'NOIR does not answer.'; });
+}
+function embedAsk(action) {
+  const st = document.getElementById('embedStatus');
+  clearTimeout(embedTimer);
+  fetch('api/embed', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: action})})
+    .then((r) => r.json()).then((j) => {
+      st.style.color = j.error ? 'var(--warn)' : '';
+      if (!j.enabled) { st.textContent = 'Search by meaning is off, or its provider is not set up.'; return; }
+      const n = j.cached + ' of ' + j.total + ' messages in the index';
+      st.textContent = j.error ? n + '. Stopped: ' + j.error : j.running ? n + ', still reading...' : n;
+      if (j.running) embedTimer = setTimeout(() => embedAsk('status'), 3000);
+    }).catch(() => { st.textContent = 'The state of the index is not available.'; });
+}
+function embedStatus() { embedAsk('status'); }
+function embedCacheBtn(recache) { embedAsk(recache ? 'recache' : 'cache'); }
 /* Sends the fields of one card, so that a draft on another page is never saved with it. */
 const CARD_FIELDS = ['model', 'model_provider', 'model_custom', 'context_budget', 'temperature', 'max_tokens', 'top_p', 'model_params',
-  'embed_model', 'conv_search', 'conv_sim_min', 'title_prompt', 'imagegen_mode', 'imagegen_kind', 'imagegen_model', 'imagegen_size',
+  'embed_model', 'embed_provider', 'embed_base', 'embed_key', 'conv_search', 'conv_sim_min', 'title_prompt', 'imagegen_mode', 'imagegen_kind', 'imagegen_model', 'imagegen_size',
   'imagegen_base', 'imagegen_cf_account', 'audiogen_mode', 'audiogen_model', 'audiogen_voice', 'audiogen_base', 'media_key', 'mediagen_max_mb'];
 async function saveSettings(btn) {
   const card = btn.closest('.card'), say = card.querySelector('.saveRow .status'), body = {};
@@ -23900,6 +24112,12 @@ async function saveSettings(btn) {
     const r = await fetch('api/settings', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
     if (r.ok) {
       if (el('media_key')) el('media_key').value = '';
+      if (el('embed_key')) {
+        if (el('embed_key').value) embedKeys.push(el('embed_provider').value);
+        el('embed_key').value = '';
+        embedShow(false);
+        embedStatus();
+      }
       if ('model_key' in body) {
         el('model_key').value = '';
         modelKeyTouched = false;
@@ -28002,6 +28220,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "custom_instructions": get_setting("custom_instructions", "", u["username"]) or "",
                 "active_prompt": get_setting("active_prompt", "", u["username"]) or "",
                 "embed_model": get_setting("embed_model", "", u["username"]) or "",
+                "embed_provider": get_setting("embed_provider", "", u["username"]) or "",
+                "embed_base": get_setting("embed_base", "", u["username"]) or "",
+                "embed_keys": [p for p in EMBED_PROVIDER_IDS if get_setting(
+                    "model_key_embed" if p in ("custom", "ollama") else "model_key_" + p, "", u["username"])],
                 "conv_search": get_setting("conv_search", "keyword", u["username"]) or "keyword",
                 "conv_sim_min": get_setting("conv_sim_min", "0.50", u["username"]) or "0.50",
                 "mcp_servers": get_setting("mcp_servers", "", u["username"]) or "",
@@ -29128,7 +29350,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             # AUDIT/F7: write-only keys and endpoint/config strings get honest
             # ceilings too (they were bounded only by the request body cap).
             for _k7, _cap7 in (("model_key", 8192), ("media_key", 8192), ("search_key", 8192),
-                               ("model_custom", 2048), ("search_custom", 32768)):
+                               ("model_custom", 2048), ("search_custom", 32768),
+                               ("embed_base", 2048), ("embed_key", 8192)):
                 if _k7 in body and body[_k7] is not None and len(str(body[_k7])) > _cap7:
                     self._json(400, {"error": "%s too long (%d character cap)" % (_k7, _cap7)}); return
             # F16: per-user auto-title toggle, normalized to on/off (only a
@@ -29464,6 +29687,37 @@ class MaraHandler(BaseHTTPRequestHandler):
                     # vectors gone for a setting that never changed.
                     _tv23_embed_wipe = True
                 muts.append(("embed_model", _em11, u["username"]))
+            # Embeddings may come from another provider than the chat. The same
+            # model name elsewhere need not mean the same vectors, so a change
+            # starts a new index too.
+            _ep = str(body.get("embed_provider", get_setting("embed_provider", "", u["username"])) or "").strip()
+            if _ep not in EMBED_PROVIDER_IDS:
+                _ep = ""
+            if "embed_provider" in body:
+                if _ep != (get_setting("embed_provider", "", u["username"]) or ""):
+                    _tv23_embed_wipe = True
+                muts.append(("embed_provider", _ep, u["username"]))
+            if "embed_base" in body and _ep in ("custom", "ollama"):
+                _eb = str(body["embed_base"] or "").strip().rstrip("/")
+                if _eb or _ep == "custom":
+                    if not re.fullmatch(r"https?://[\x21-\x7e]+", _eb):
+                        self._json(400, {"error": "the address of the embedding provider must begin with http:// or https://"}); return
+                    _ebad = _custom_base_blocked(_eb) if u["username"] != DAEMON_OWNER else None
+                    if _ebad:
+                        self._json(400, {"error": "address refused (" + _ebad + "). Accounts other than the owner use public addresses."}); return
+                _eold = get_setting("embed_base", "", u["username"]) or ""
+                if _eb != _eold:
+                    _tv23_embed_wipe = True
+                    if urllib.parse.urlsplit(_eb)[:2] != urllib.parse.urlsplit(_eold)[:2]:
+                        # A key never follows to another server by itself.
+                        muts.append(("model_key_embed", "", u["username"]))
+                muts.append(("embed_base", _eb, u["username"]))
+            if body.get("embed_key"):
+                _ek = str(body["embed_key"]).strip()
+                if not re.fullmatch(r"[\x21-\x7e]+", _ek):
+                    self._json(400, {"error": "the embedding key contains characters that do not belong in a key"}); return
+                if _ep:
+                    muts.append(("model_key_embed" if _ep in ("custom", "ollama") else "model_key_" + _ep, _ek, u["username"]))
             if "conv_search" in body:
                 muts.append(("conv_search",
                              "semantic" if str(body["conv_search"] or "").strip().lower() == "semantic" else "keyword",
@@ -29585,6 +29839,9 @@ class MaraHandler(BaseHTTPRequestHandler):
                     log.info("U11: %s embed_model changed - vector cache cleared", u["username"])
                 except sqlite3.Error:
                     log.warning("U11: vector cache clear failed for %s (stale rows are filtered by model id)", u["username"])
+            if ("embed_model" in body or "conv_search" in body) and _embed_conf(u["username"]) \
+                    and get_setting("conv_search", "keyword", u["username"]) == "semantic":
+                _embed_fill(u["username"])
             if _tv23_purge:
                 _logs_purge(u["username"])
             if _tv23_gate:
@@ -29710,6 +29967,24 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             who = u["username"]
             act = body.get("action", "status")
+            if act in ("local", "pull"):
+                # What the Ollama at this address has, and one of the offered models into it.
+                oconf, why = _embed_ollama(who, str(body.get("base") or ""))
+                if oconf is None:
+                    self._json(400, {"error": why})
+                    return
+                if act == "pull":
+                    if body.get("model") not in [m[0] for m in EMBED_LOCAL]:
+                        self._json(400, {"error": "this model is not on the list"})
+                        return
+                    _embed_pull(who, oconf, body["model"])
+                try:
+                    have, why = _embed_installed(oconf), ""
+                except Exception as e:
+                    log.info("U11: %s Ollama not reachable: %.140s", who, str(e))
+                    have, why = [], "Ollama does not answer there."
+                self._json(200, {"installed": have, "offered": EMBED_LOCAL, "pull": _embed_pulls.get(who), "problem": why})
+                return
             conf = _embed_conf(who)
             with sqlite3.connect(DB_PATH) as db:
                 total11 = db.execute(
@@ -29723,16 +29998,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                 self._json(200, {"enabled": False, "model": "", "cached": 0, "total": total11})
                 return
             if act in ("cache", "recache"):
-                n = _vec_pending(who, conf, EMBED_BTN_BATCH)
-                if n < 0:
-                    self._json(200, {"ok": False, "error": "embedding call failed - check the model id and provider",
-                                     "enabled": True, "model": conf["model"]})
-                    return
-                log.info("U11: %s built %d vectors (%s)", who, n, conf["model"])
+                _embed_fill(who)
+            job = _embed_jobs.get(who) or {}
             with sqlite3.connect(DB_PATH) as db:
                 cached11 = db.execute("SELECT COUNT(*) FROM msg_vec WHERE username=? AND model=?",
                                       (who, conf["model"])).fetchone()[0]
-            self._json(200, {"enabled": True, "model": conf["model"], "cached": cached11, "total": total11})
+            self._json(200, {"enabled": True, "model": conf["model"], "cached": cached11, "total": total11,
+                             "running": bool(job.get("running")), "error": job.get("error") or ""})
             return
         elif path == "/api/prompts":
             # U9 (patch17): named persona prompt library (Agora-inspired,
