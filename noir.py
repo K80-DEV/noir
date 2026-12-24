@@ -2823,7 +2823,12 @@ def _share_login(h):
             pass
         h._json(401, {"error": "wrong link or password"})
         return
+    failures = "shareaccount|" + sid, 20, 1
+    if not _rate_allow(*failures, peek=True):
+        h._json(429, {"error": "too many attempts - wait a few minutes"})
+        return
     if not _share_verify_pw(sh, pw):
+        _rate_allow(*failures)
         h._json(401, {"error": "wrong link or password"})
         return
     # R11-04: a closed/expired/suspended share must NOT reveal that the
@@ -3586,6 +3591,38 @@ def rotate_user_id(username):
 def _session_cookie(tok, secure=True):
     # R4: secure flag follows what the BROWSER sees (see _cookie_secure), not a constant.
     return "cairn-session=%s; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=%d" % (tok, " Secure;" if secure else " ", SESSION_MAX_AGE)
+# Wrong passwords are counted per account as well as per address, because an attacker can have
+# many addresses. A device that signed in to the account before proves that with a cookie and has
+# an allowance of its own, so nobody can lock the account's user out by guessing.
+# The key of the proof is the account's password hash: a new password ends all old proofs.
+_DEVICE_COOKIE_AGE = 2 * 365 * 86400
+
+
+def _device_proof(user, nonce):
+    return hmac.new(bytes.fromhex(user["pw_hash"]), ("noir-known-device|%s|%s" % (user["id"], nonce)).encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _device_cookie(user, secure=True):
+    nonce = os.urandom(16).hex()
+    return "noir-device=%s.%s; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=%d" % (
+        nonce, _device_proof(user, nonce), " Secure;" if secure else "", _DEVICE_COOKIE_AGE)
+
+
+def _login_bucket(h, username):
+    """(bucket, capacity, refill per minute) that wrong passwords for this account count against."""
+    known = re.search(r"(?:^|;\s*)noir-device=([0-9a-f]{32})\.([0-9a-f]{64})", h.headers.get("Cookie", ""))
+    user = registry_get_user(username) if known else None
+    if user is not None and hmac.compare_digest(_device_proof(user, known[1]), known[2]):
+        return "logindevice|" + known[1], 10, 2
+    return "loginaccount|" + hashlib.sha256(username.encode("utf-8", "replace")).hexdigest(), 10, 1 / 3
+
+
+def _login_with_device(h, tok, user):
+    """The cookies after a correct password."""
+    return [_session_cookie(tok, h._cookie_secure()), _device_cookie(user, h._cookie_secure())]
+
+
 def _clear_cookie(secure=True):
     return "cairn-session=; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=0" % (" Secure;" if secure else " ")
 
@@ -27545,8 +27582,8 @@ class MaraHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
+        for one in [cookie] if isinstance(cookie, str) else cookie or []:
+            self.send_header("Set-Cookie", one)
         self.end_headers()
         self.wfile.write(body)
 
@@ -30244,7 +30281,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             registry_set_password(u["id"], new)
             tok = session_create(u["username"], u["slug"], u["id"])
             log_event(u["username"], "auth.password.change")
-            self._json(200, {"ok": True}, cookie=_session_cookie(tok, self._cookie_secure()))
+            self._json(200, {"ok": True}, cookie=_login_with_device(self, tok, registry_get_by_id(u["id"])))
         elif path == "/api/login":
             # P1-B (audit M1): brute-force nozzle. 20 burst, refills 12/min
             # per source - far beyond a human retyping, under a script.
@@ -30265,8 +30302,16 @@ class MaraHandler(BaseHTTPRequestHandler):
                     not isinstance(body.get("password", ""), str):
                 self._json(400, {"error": "username and password must be strings"})
                 return
+            failures = _login_bucket(self, body.get("username", ""))
+            if not _rate_allow(*failures, peek=True):
+                if _logs_user_exists(body.get("username", "")):
+                    log_event(body["username"], "auth.login.failure", reason="too_many")
+                self._json(429, {"error": "too many wrong passwords for this account - wait a few minutes, "
+                                          "or sign in on a device that you used before"})
+                return
             u = registry_authenticate(body.get("username", ""), body.get("password", ""))
             if not u:
+                _rate_allow(*failures)
                 # F4: record the failure under the attempted account's own log,
                 # but only if that account exists (no junk rows for strangers;
                 # the stranger's target still sees the attempt in their logs).
@@ -30305,7 +30350,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "username": u["username"], "role": u["role"],
                              "slug": _p1h_pub_slug(u["slug"]),  # P1-H/N1
                              "agent_name": u["agent_name"], "redirect": _red},
-                       cookie=_session_cookie(tok, self._cookie_secure()))
+                       cookie=_login_with_device(self, tok, u))
         elif path == "/api/signup":
             # P1-B: signup spam is how pending queues die. 6 burst, 2/min.
             if not _rate_allow("signup|" + _client_ip(self), 6, 2):

@@ -178,6 +178,44 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, reply.get("staged")), (200, True), reply)
         self.assertEqual(staged.read_bytes(), data)
 
+    # --- signing in ----------------------------------------------------------
+    def test_guessing_from_many_addresses_is_slowed_down_but_locks_nobody_out(self):
+        noir = self.noir
+        self.addCleanup(noir._RATE_BUCKETS.clear)
+        noir._RATE_BUCKETS.clear()
+        turn = iter(range(10 ** 6))
+
+        def sign_in(name, password, cookie="none=1"):
+            body = json.dumps({"username": name, "password": password})
+            with patch.object(noir, "_client_ip", lambda h: "198.51.100.%d" % next(turn)):
+                client = http.client.HTTPSConnection("127.0.0.1", self.base.server.server_port, context=self.base.trust)
+                with contextlib.closing(client):
+                    client.request("POST", "/api/login", body, {"Content-Type": "application/json", "Cookie": cookie})
+                    response = client.getresponse()
+                    response.read()
+                    return response.status, response.headers.get_all("Set-Cookie") or []
+        status, cookies = sign_in("bob", "fixture-password")
+        self.assertEqual((status, [c.split("=")[0] for c in cookies]), (200, ["cairn-session", "noir-device"]))
+        known = cookies[1].split(";")[0]
+        with patch.object(noir, "PBKDF2_ITERS", 1):   # quick wrong guesses; the hashes of real accounts then never match
+            self.assertEqual([sign_in("bob", "guess")[0] for _ in range(12)], [401] * 10 + [429] * 2)
+            self.assertEqual([sign_in("nobody", "guess")[0] for _ in range(12)], [401] * 10 + [429] * 2)
+        self.assertEqual(sign_in("bob", "fixture-password")[0], 429)
+        self.assertEqual(sign_in("bob", "fixture-password", known)[0], 200)
+        self.assertEqual(sign_in("alice", "fixture-password")[0], 200)
+        forged = known[:-4] + ("0000" if known[-4:] != "0000" else "1111")
+        self.assertEqual(sign_in("bob", "fixture-password", forged)[0], 429)
+        with patch.object(noir, "PBKDF2_ITERS", 1):
+            self.assertEqual([sign_in("bob", "guess", known)[0] for _ in range(12)], [401] * 10 + [429] * 2)
+        noir._RATE_BUCKETS["loginaccount|" + hashlib.sha256(b"bob").hexdigest()][1] -= 200
+        self.assertEqual(sign_in("bob", "fixture-password")[0], 200)
+        # Bob's proof says nothing about other accounts, and a new password ends it.
+        user = noir.registry_get_user("bob")
+        self.assertFalse(noir._login_bucket(SimpleNamespace(headers={"Cookie": known}), "alice")[0].startswith("logindevice"))
+        noir.registry_set_password(user["id"], "fixture-password")
+        self.assertFalse(noir._login_bucket(SimpleNamespace(headers={"Cookie": known}), "bob")[0].startswith("logindevice"))
+        self.base.bob = self.base.login("bob")
+
     # --- command approval ----------------------------------------------------
     def gate(self, conv, turn=None, name="execute_shell", args=None, decide=None, user="owner", cancel=None):
         """Run the gate and answer as [decide] does. Returns the refusal and the request."""
