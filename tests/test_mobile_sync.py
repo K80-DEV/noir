@@ -698,6 +698,24 @@ class MobileSyncTest(unittest.TestCase):
                 self.assertEqual(ask(allowed.items())[0], 426)
                 self.assertEqual(permit(True, self.alice), 403)
                 self.assertEqual(ask(allowed.items())[0], 426)
+
+                # Every account decides for itself, and only for itself.
+                def own(allow, cookie):
+                    return self.request("/api/tls/app", cookie=cookie, body={"allow": allow})[0]
+                self.assertFalse(self.request("/api/tls/app", cookie=self.alice)[1]["ready"])
+                self.assertEqual(own(True, None), 401)
+                self.assertEqual(own("yes", self.alice), 400)
+                self.assertEqual(own(True, self.alice), 200)
+                card = self.request("/api/tls/app", cookie=self.alice)[1]
+                self.assertEqual((card["ready"], card["everyone"]), (True, False))
+                self.assertEqual(ask(allowed.items())[0], 200)
+                self.assertEqual(ask([])[0], 426)
+                status, body = ask(allowed.items(), cookie=self.bob)
+                self.assertEqual((status, "your account" in body["error"]), (426, True))
+                self.assertEqual(ask(allowed.items(), path="secrets", cookie=self.bob)[0], 426)
+                self.assertEqual(own(False, self.alice), 200)
+                self.assertEqual(ask(allowed.items())[0], 426)
+
                 self.assertEqual(permit("yes", owner), 400)
                 self.assertEqual(permit(True, owner), 200)
                 self.assertTrue(self.request("/api/tls", cookie=owner)[1]["app_proxy"])
