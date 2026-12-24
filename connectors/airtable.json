@@ -1,0 +1,37 @@
+{
+"id":"airtable",
+"title":"Airtable",
+"cat":"Tasks, notes and wikis",
+"base":"https://api.airtable.com/v0",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://airtable.com/create/tokens",
+"check":{
+"op":"whoami",
+"show":"/id"
+},
+"ops":{
+"Account":[
+"r whoami GET /meta/whoami"
+],
+"Bases and tables":[
+"r bases.list GET /meta/bases",
+"w fields.create POST /meta/bases/{base_id}/tables/{table_id}/fields +name!,type!,options",
+"w tables.create POST /meta/bases/{base_id}/tables +name!,fields!,description",
+"r tables.list GET /meta/bases/{base_id}/tables"
+],
+"Records":[
+"w record.update PATCH /{base_id}/{table}/{record_id} +fields!",
+"w records.create POST /{base_id}/{table} +records,fields,typecast",
+"d records.delete DELETE /{base_id}/{table}/{record_id}",
+"r records.get GET /{base_id}/{table}/{record_id}",
+"r records.list GET /{base_id}/{table} ?filterByFormula,maxRecords,pageSize,offset,view,sort[0][field],sort[0][direction]",
+"w records.update PATCH /{base_id}/{table} +records!,typecast",
+"s comments.create POST /{base_id}/{table}/{record_id}/comments +text!"
+]
+}
+}

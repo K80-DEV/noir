@@ -1,0 +1,32 @@
+{
+"id":"netdata",
+"title":"Netdata",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:19999",
+"base":"/api/v1",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"check":{
+"op":"info",
+"show":"/version"
+},
+"ops":{
+"Metrics":[
+"r alarm_log GET /alarm_log ?after",
+"r alarms GET /alarms ?all,active",
+"r charts GET /charts",
+"r data GET /data ?chart!,after,before,points,group,format,options",
+"r info GET /info",
+"r weights GET /weights ?after,before,method"
+]
+}
+}

@@ -1,0 +1,124 @@
+{
+"id":"wikijs",
+"title":"Wiki.js",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:3000",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"error":{
+"list":"/errors"
+},
+"setup":"Administration, API Access.",
+"check":{
+"op":"pages",
+"show":"/data/pages/list/0/title"
+},
+"custom":[
+{
+"n":"pages",
+"k":"r",
+"a":"Pages",
+"d":"List pages",
+"m":"POST",
+"p":"/graphql",
+"b":{
+"query":{
+"=":"{pages{list(limit:200,orderBy:UPDATED,orderByDirection:DESC){id path title updatedAt}}}"
+}
+}
+},
+{
+"n":"search",
+"k":"r",
+"a":"Pages",
+"d":"Search pages",
+"m":"POST",
+"p":"/graphql",
+"args":"words!",
+"b":{
+"query":{
+"=":"query($q:String!){pages{search(query:$q){results{id title path description}}}}"
+},
+"variables":{
+"q":"{words}"
+}
+}
+},
+{
+"n":"page",
+"k":"r",
+"a":"Pages",
+"d":"Read a page by id",
+"m":"POST",
+"p":"/graphql",
+"args":"id!",
+"b":{
+"query":{
+"=":"query($i:Int!){pages{single(id:$i){id path title description content tags{tag} updatedAt}}}"
+},
+"variables":{
+"i":"{id:int}"
+}
+}
+},
+{
+"n":"page_new",
+"k":"w",
+"a":"Pages",
+"d":"New page in Markdown",
+"m":"POST",
+"p":"/graphql",
+"args":"path!,title!,text!,description,locale",
+"b":{
+"query":{
+"=":"mutation($c:String!,$d:String!,$l:String!,$p:String!,$t:String!){pages{create(content:$c,description:$d,editor:\"markdown\",isPublished:true,isPrivate:false,locale:$l,path:$p,tags:[],title:$t){responseResult{succeeded message} page{id}}}}"
+},
+"variables":{
+"c":"{text}",
+"d":"{description|}",
+"l":"{locale|en}",
+"p":"{path}",
+"t":"{title}"
+}
+}
+},
+{
+"n":"graphql",
+"k":"x",
+"a":"Everything else",
+"d":"Any GraphQL query or change. Put the query in text",
+"m":"POST",
+"p":"/graphql",
+"args":"text!,variables",
+"b":{
+"query":"{text}",
+"variables":"{variables:json}"
+},
+"by":[
+"{text}"
+],
+"byrules":[
+[
+"x",
+"\\bmutation\\b.*(member|token|apikey|webhook|permission|invite|user(create|update|delete|add|remove)|(create|update|delete|add|remove)[a-z]*user)"
+],
+[
+"d",
+"\\bmutation\\b.*(delete|archive|remove|trash|unlink|stop|reboot|restart|shutdown|poweroff|reset)"
+],
+[
+"w",
+"\\bmutation\\b"
+],
+[
+"r",
+"."
+]
+]
+}
+]
+}

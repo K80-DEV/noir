@@ -1,0 +1,56 @@
+{
+"id":"digitalocean",
+"title":"DigitalOcean",
+"cat":"Servers and containers",
+"base":"https://api.digitalocean.com/v2",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://cloud.digitalocean.com/account/api/tokens",
+"notes":"New resources cost money.",
+"check":{
+"op":"account",
+"show":"/account/email"
+},
+"ops":{
+"Apps, databases and Kubernetes":[
+"r apps.list GET /apps",
+"r clusters.list GET /kubernetes/clusters",
+"w apps.deploy POST /apps/{id}/deployments +force_build",
+"x databases.list GET /databases"
+],
+"Billing":[
+"r balance GET /customers/my/balance",
+"r invoices GET /customers/my/invoices"
+],
+"Droplets":[
+"r account GET /account",
+"d droplets.action POST /droplets/{id}/actions +type!,name,size,image",
+"d droplets.delete DELETE /droplets/{id}",
+"r droplets.get GET /droplets/{id}",
+"r droplets.list GET /droplets ?page,per_page,tag_name,name",
+"r images.list GET /images ?type,private",
+"r regions GET /regions",
+"r sizes GET /sizes",
+"r snapshots.list GET /snapshots",
+"x droplets.create POST /droplets +name!,region!,size!,image!,ssh_keys,user_data,tags,backups"
+],
+"Network and DNS":[
+"w domains.create POST /domains +name!,ip_address",
+"d domains.delete DELETE /domains/{domain}",
+"r domains.get GET /domains/{domain}",
+"r domains.list GET /domains",
+"r loadbalancers.list GET /load_balancers",
+"w records.create POST /domains/{domain}/records +type!,name!,data!,ttl,priority",
+"d records.delete DELETE /domains/{domain}/records/{id}",
+"r records.list GET /domains/{domain}/records ?name,type",
+"w records.update PATCH /domains/{domain}/records/{id} +data,ttl,name",
+"r volumes.list GET /volumes",
+"x firewalls.create POST /firewalls +*",
+"x firewalls.list GET /firewalls"
+]
+}
+}

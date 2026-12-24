@@ -1,0 +1,38 @@
+{
+"id":"moonraker",
+"title":"Klipper (Moonraker)",
+"cat":"Home",
+"address":"http://192.168.1.10:7125",
+"secret":"API key (optional)",
+"optional":[
+"secret"
+],
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"check":{
+"op":"printer",
+"show":"/result/hostname"
+},
+"ops":{
+"Printer":[
+"d emergency_stop POST /printer/emergency_stop",
+"d gcode POST /printer/gcode/script ?script!",
+"d print.cancel POST /printer/print/cancel",
+"d print.pause POST /printer/print/pause",
+"d print.resume POST /printer/print/resume",
+"d print.start POST /printer/print/start ?filename!",
+"d reboot POST /machine/reboot",
+"r files.list GET /server/files/list ?root",
+"r history GET /server/history/list ?limit",
+"r printer GET /printer/info",
+"r objects POST /printer/objects/query +objects!",
+"r server GET /server/info",
+"r system GET /machine/system_info",
+"r temperatures GET /server/temperature_store",
+"r updates GET /machine/update/status"
+]
+}
+}

@@ -1,0 +1,32 @@
+{
+"id":"toggl",
+"title":"Toggl Track",
+"cat":"Business and money",
+"base":"https://api.track.toggl.com/api/v9",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"basicof":"{secret}:api_token",
+"setup":"Profile settings, API token.",
+"notes":"A running entry has duration -1. created_with is NOIR.",
+"check":{
+"op":"me",
+"show":"/fullname"
+},
+"ops":{
+"Time tracking":[
+"w entries.create POST /workspaces/{workspace_id}/time_entries +description,start!,duration!,workspace_id!,project_id,tags,created_with!",
+"r entries.current GET /me/time_entries/current",
+"d entries.delete DELETE /workspaces/{workspace_id}/time_entries/{id}",
+"r entries.list GET /me/time_entries ?start_date,end_date",
+"w entries.update PUT /workspaces/{workspace_id}/time_entries/{id} +*",
+"r me GET /me",
+"w projects.create POST /workspaces/{workspace_id}/projects +name!,color,client_id",
+"r projects.list GET /workspaces/{workspace_id}/projects ?active",
+"w entries.stop PATCH /workspaces/{workspace_id}/time_entries/{id}/stop"
+]
+}
+}

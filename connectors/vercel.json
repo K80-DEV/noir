@@ -1,0 +1,43 @@
+{
+"id":"vercel",
+"title":"Vercel",
+"cat":"Development",
+"base":"https://api.vercel.com",
+"secret":"Token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://vercel.com/account/tokens",
+"check":{
+"op":"user",
+"show":"/user/username"
+},
+"ops":{
+"Domains":[
+"w dns.create POST /v2/domains/{domain}/records +name!,type!,value!,ttl",
+"d dns.delete DELETE /v2/domains/{domain}/records/{recordId}",
+"r dns.list GET /v4/domains/{domain}/records",
+"r domains.list GET /v5/domains",
+"r project.domains GET /v9/projects/{idOrName}/domains",
+"w project.domain_add POST /v10/projects/{idOrName}/domains +name!"
+],
+"Environment variables":[
+"x env.create POST /v10/projects/{idOrName}/env +key!,value!,type!,target!",
+"x env.delete DELETE /v9/projects/{idOrName}/env/{id}",
+"x env.list GET /v9/projects/{idOrName}/env"
+],
+"Projects and deployments":[
+"d deployments.cancel PATCH /v12/deployments/{id}/cancel",
+"r deployments.get GET /v13/deployments/{idOrUrl}",
+"r deployments.list GET /v6/deployments ?projectId,limit,state,target,teamId",
+"r deployments.log GET /v3/deployments/{idOrUrl}/events ?limit,builds",
+"d projects.delete DELETE /v9/projects/{idOrName}",
+"r projects.get GET /v9/projects/{idOrName} ?teamId",
+"r projects.list GET /v9/projects ?limit,search,teamId",
+"r user GET /v2/user",
+"w deployments.create POST /v13/deployments +name!,deploymentId,target,gitSource"
+]
+}
+}

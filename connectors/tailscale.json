@@ -1,0 +1,133 @@
+{
+"id":"tailscale",
+"title":"Tailscale",
+"cat":"Network and DNS",
+"base":"https://api.tailscale.com/api/v2",
+"secret":"API access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://login.tailscale.com/admin/settings/keys",
+"setup":"Settings, Keys, Generate access token. It ends after at most 90 days.",
+"notes":"tailnet can always be - for your own.",
+"check":{
+"op":"listTailnetDevices",
+"args":{
+"tailnet":"-"
+},
+"show":"/devices/0/name"
+},
+"main":{
+"listTailnetDevices":"List devices (tailnet -)",
+"getDevice":"One device",
+"listDeviceRoutes":"Routes of a device",
+"getPolicyFile":"Read the access rules",
+"getDnsConfiguration":"DNS settings"
+},
+"ops":{
+"DNS":[
+"r getDnsConfiguration GET /tailnet/{tailnet}/dns/configuration",
+"r getDnsPreferences GET /tailnet/{tailnet}/dns/preferences",
+"r getSplitDns GET /tailnet/{tailnet}/dns/split-dns",
+"r listDnsNameservers GET /tailnet/{tailnet}/dns/nameservers",
+"r listDnsSearchPaths GET /tailnet/{tailnet}/dns/searchpaths",
+"w setDnsConfiguration POST /tailnet/{tailnet}/dns/configuration +nameservers,splitDNS,searchPaths,preferences",
+"w setDnsNameservers POST /tailnet/{tailnet}/dns/nameservers +dns",
+"w setDnsPreferences POST /tailnet/{tailnet}/dns/preferences +magicDNS!",
+"w setDnsSearchPaths POST /tailnet/{tailnet}/dns/searchpaths +searchPaths!",
+"w setSplitDns PUT /tailnet/{tailnet}/dns/split-dns +*",
+"w updateSplitDns PATCH /tailnet/{tailnet}/dns/split-dns +*"
+],
+"Devices":[
+"x acceptDeviceInvite POST /device-invites/-/accept +invite!",
+"x authorizeDevice POST /device/{deviceId}/authorized +authorized!",
+"w batchUpdateCustomDevicePostureAttributes PATCH /tailnet/{tailnet}/device-attributes +nodes,comment",
+"x createDeviceInvites POST /device/{deviceId}/device-invites +*",
+"x createPostureIntegration POST /tailnet/{tailnet}/posture/integrations +provider,cloudId,clientId,tenantId,clientSecret",
+"d deleteCustomDevicePostureAttributes DELETE /device/{deviceId}/attributes/{attributeKey}",
+"d deleteDevice DELETE /device/{deviceId}",
+"d deleteDeviceInvite DELETE /device-invites/{deviceInviteId}",
+"x deletePostureIntegration DELETE /posture/integrations/{id}",
+"d expireDeviceKey POST /device/{deviceId}/expire",
+"r getDevice GET /device/{deviceId} ?fields",
+"r getDeviceInvite GET /device-invites/{deviceInviteId}",
+"r getDevicePostureAttributes GET /device/{deviceId}/attributes",
+"r getPostureIntegration GET /posture/integrations/{id}",
+"r getPostureIntegrations GET /tailnet/{tailnet}/posture/integrations",
+"r listDeviceInvites GET /device/{deviceId}/device-invites",
+"r listDeviceRoutes GET /device/{deviceId}/routes",
+"r listTailnetDevices GET /tailnet/{tailnet}/devices ?fields",
+"x resendDeviceInvite POST /device-invites/{deviceInviteId}/resend",
+"w setCustomDevicePostureAttributes POST /device/{deviceId}/attributes/{attributeKey} +value,expiry,comment",
+"w setDeviceIp POST /device/{deviceId}/ip +ipv4!",
+"w setDeviceName POST /device/{deviceId}/name +name!",
+"x setDeviceRoutes POST /device/{deviceId}/routes +routes",
+"w setDeviceTags POST /device/{deviceId}/tags +tags",
+"x updateDeviceKey POST /device/{deviceId}/key +keyExpiryDisabled!",
+"x updatePostureIntegration PATCH /posture/integrations/{id} +provider,cloudId,clientId,tenantId,clientSecret"
+],
+"Logs":[
+"x disableLogStreaming DELETE /tailnet/{tailnet}/logging/{logType}/stream",
+"x getAwsExternalId POST /tailnet/{tailnet}/aws-external-id +reusable",
+"r getLogStreamingConfiguration GET /tailnet/{tailnet}/logging/{logType}/stream",
+"r getLogStreamingStatus GET /tailnet/{tailnet}/logging/{logType}/stream/status",
+"r listConfigurationAuditLogs GET /tailnet/{tailnet}/logging/configuration ?start!,end!,actor,target,event",
+"r listNetworkFlowLogs GET /tailnet/{tailnet}/logging/network ?start!,end!",
+"x setLogStreamingConfiguration PUT /tailnet/{tailnet}/logging/{logType}/stream +logType,destinationType,url,user,uploadPeriodMinutes,compressionFormat,token,s3Bucket,s3Region,s3KeyPrefix,s3AuthenticationType,s3AccessKeyId,s3SecretAccessKey,s3RoleArn,gcsBucket,gcsKeyPrefix,gcsScopes,gcsCredentials",
+"x validateAwsExternalId POST /tailnet/{tailnet}/aws-external-id/{id}/validate-aws-trust-policy +roleArn"
+],
+"Policy and keys":[
+"x createKey POST /tailnet/{tailnet}/keys +keyType,description,capabilities,expirySeconds,scopes,tags,issuer,subject,audience,customClaimRules",
+"x createOAuthApp POST /tailnet/{tailnet}/oauth-apps +name!,redirectURIs!,scopes!,description,allowedNodeAttributes",
+"x deleteKey DELETE /tailnet/{tailnet}/keys/{keyId}",
+"x deleteOAuthApp DELETE /tailnet/{tailnet}/oauth-apps/{appId}",
+"r getKey GET /tailnet/{tailnet}/keys/{keyId}",
+"r getOAuthApp GET /tailnet/{tailnet}/oauth-apps/{appId}",
+"r getPolicyFile GET /tailnet/{tailnet}/acl ?details",
+"r listOAuthApps GET /tailnet/{tailnet}/oauth-apps",
+"r listTailnetKeys GET /tailnet/{tailnet}/keys ?all",
+"x previewRuleMatches POST /tailnet/{tailnet}/acl/preview ?type!,previewFor! +*",
+"x setKey PUT /tailnet/{tailnet}/keys/{keyId} +keyType,description,scopes,tags,issuer,subject,audience,customClaimRules",
+"x setPolicyFile POST /tailnet/{tailnet}/acl +*",
+"x updateOAuthApp PUT /tailnet/{tailnet}/oauth-apps/{appId} +name!,redirectURIs!,scopes!,description,allowedNodeAttributes",
+"x validateAndTestPolicyFile POST /tailnet/{tailnet}/acl/validate +*"
+],
+"Settings and services":[
+"x createWebhook POST /tailnet/{tailnet}/webhooks +endpointUrl!,subscriptions!,providerType",
+"d deleteService DELETE /tailnet/{tailnet}/services/{serviceName}",
+"x deleteWebhook DELETE /webhooks/{endpointId}",
+"r getService GET /tailnet/{tailnet}/services/{serviceName}",
+"r getServiceDeviceApproval GET /tailnet/{tailnet}/services/{serviceName}/device/{deviceId}/approved",
+"r getTailnetSettings GET /tailnet/{tailnet}/settings",
+"r getWebhook GET /webhooks/{endpointId}",
+"r listServiceHosts GET /tailnet/{tailnet}/services/{serviceName}/devices",
+"r listServices GET /tailnet/{tailnet}/services",
+"r listWebhooks GET /tailnet/{tailnet}/webhooks",
+"x rotateWebhookSecret POST /webhooks/{endpointId}/rotate",
+"x testWebhook POST /webhooks/{endpointId}/test",
+"w updateService PUT /tailnet/{tailnet}/services/{serviceName} +addrs,name,displayName,comment,ports,tags",
+"w updateServiceDeviceApproval POST /tailnet/{tailnet}/services/{serviceName}/device/{deviceId}/approved +approved",
+"x updateTailnetSettings PATCH /tailnet/{tailnet}/settings +aclsExternallyManagedOn,aclsExternalLink,adminConsoleSessionTimeoutMinutes,devicesApprovalOn,devicesAutoUpdatesOn,devicesKeyDurationDays,usersApprovalOn,usersRoleAllowedToJoinExternalTailnets,networkFlowLoggingOn,routeSelection,postureIdentityCollectionOn,httpsEnabled",
+"x updateWebhook PATCH /webhooks/{endpointId} +subscriptions"
+],
+"Users and invites":[
+"x approveUser POST /users/{userId}/approve",
+"x createUserInvites POST /tailnet/{tailnet}/user-invites +*",
+"x deleteUser POST /users/{userId}/delete",
+"d deleteUserInvite DELETE /user-invites/{userInviteId}",
+"r getContacts GET /tailnet/{tailnet}/contacts",
+"r getUser GET /users/{userId}",
+"r getUserInvite GET /user-invites/{userInviteId}",
+"r listUserInvites GET /tailnet/{tailnet}/user-invites",
+"r listUsers GET /tailnet/{tailnet}/users ?type,role",
+"x resendContactVerificationEmail POST /tailnet/{tailnet}/contacts/{contactType}/resend-verification-email",
+"x resendUserInvite POST /user-invites/{userInviteId}/resend",
+"x restoreUser POST /users/{userId}/restore",
+"x suspendUser POST /users/{userId}/suspend",
+"x updateContact PATCH /tailnet/{tailnet}/contacts/{contactType} +email!",
+"x updateUserRole POST /users/{userId}/role +role"
+]
+}
+}

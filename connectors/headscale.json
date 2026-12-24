@@ -1,0 +1,40 @@
+{
+"id":"headscale",
+"title":"Headscale",
+"cat":"Network and DNS",
+"address":"https://headscale.example.com",
+"base":"/api/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"Run headscale apikeys create.",
+"check":{
+"op":"users.list",
+"show":"/users/0/name"
+},
+"ops":{
+"Nodes":[
+"d nodes.delete DELETE /node/{nodeId}",
+"d nodes.expire POST /node/{nodeId}/expire",
+"r nodes.get GET /node/{nodeId}",
+"r nodes.list GET /node ?user",
+"w nodes.rename POST /node/{nodeId}/rename/{newName}",
+"x nodes.approve_routes POST /node/{nodeId}/approve_routes +routes!",
+"x nodes.register POST /node/register ?user!,key!",
+"x nodes.tags POST /node/{nodeId}/tags +tags!"
+],
+"Users, keys and policy":[
+"r policy.get GET /policy",
+"r users.list GET /user",
+"x apikeys.list GET /apikey",
+"x policy.set PUT /policy +policy!",
+"x preauth.create POST /preauthkey +user!,reusable,ephemeral,expiration",
+"x preauth.list GET /preauthkey",
+"x users.create POST /user +name!",
+"x users.delete DELETE /user/{id}"
+]
+}
+}

@@ -1,0 +1,28 @@
+{
+"id":"baserow",
+"title":"Baserow",
+"cat":"Tasks, notes and wikis",
+"address":"https://api.baserow.io",
+"base":"/api",
+"secret":"Database token",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}"
+}
+},
+"check":{
+"op":"tables.list",
+"show":"/0/name"
+},
+"ops":{
+"Tables and rows":[
+"r fields.list GET /database/fields/table/{table_id}/",
+"w rows.create POST /database/rows/table/{table_id}/ ?user_field_names +*",
+"d rows.delete DELETE /database/rows/table/{table_id}/{row_id}/",
+"r rows.get GET /database/rows/table/{table_id}/{row_id}/ ?user_field_names",
+"r rows.list GET /database/rows/table/{table_id}/ ?user_field_names,page,size,search,order_by,filters",
+"w rows.update PATCH /database/rows/table/{table_id}/{row_id}/ ?user_field_names +*",
+"r tables.list GET /database/tables/all-tables/"
+]
+}
+}

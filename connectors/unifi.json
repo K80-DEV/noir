@@ -1,0 +1,64 @@
+{
+"id":"unifi",
+"title":"UniFi Network",
+"cat":"Network and DNS",
+"address":"https://192.168.1.1",
+"base":"/proxy/network/integration/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-API-KEY":"{secret}"
+}
+},
+"setup":"UniFi Network, Settings, Control Plane, Integrations. Older versions offer only sites, devices and clients.",
+"check":{
+"op":"info",
+"show":"/applicationVersion"
+},
+"ops":{
+"Clients and guests":[
+"r clients.get GET /sites/{siteId}/clients/{clientId}",
+"r clients.list GET /sites/{siteId}/clients ?offset,limit,filter",
+"x clients.action POST /sites/{siteId}/clients/{clientId}/actions +action!",
+"x vouchers.create POST /sites/{siteId}/hotspot/vouchers +name!,timeLimitMinutes!,count",
+"x vouchers.delete DELETE /sites/{siteId}/hotspot/vouchers/{voucherId}",
+"x vouchers.list GET /sites/{siteId}/hotspot/vouchers"
+],
+"Networks and firewall":[
+"w dns.policies.create POST /sites/{siteId}/dns/policies +*",
+"d dns.policies.delete DELETE /sites/{siteId}/dns/policies/{dnsPolicyId}",
+"r dns.policies.get GET /sites/{siteId}/dns/policies/{dnsPolicyId}",
+"r dns.policies.list GET /sites/{siteId}/dns/policies ?offset,limit",
+"w dns.policies.update PUT /sites/{siteId}/dns/policies/{dnsPolicyId} +*",
+"w firewall.policies.create POST /sites/{siteId}/firewall/policies +*",
+"d firewall.policies.delete DELETE /sites/{siteId}/firewall/policies/{firewallPolicyId}",
+"r firewall.policies.get GET /sites/{siteId}/firewall/policies/{firewallPolicyId}",
+"r firewall.policies.list GET /sites/{siteId}/firewall/policies ?offset,limit",
+"w firewall.policies.update PUT /sites/{siteId}/firewall/policies/{firewallPolicyId} +*",
+"w firewall.zones.create POST /sites/{siteId}/firewall/zones +*",
+"d firewall.zones.delete DELETE /sites/{siteId}/firewall/zones/{firewallZoneId}",
+"r firewall.zones.get GET /sites/{siteId}/firewall/zones/{firewallZoneId}",
+"r firewall.zones.list GET /sites/{siteId}/firewall/zones ?offset,limit",
+"w firewall.zones.update PUT /sites/{siteId}/firewall/zones/{firewallZoneId} +*",
+"w networks.create POST /sites/{siteId}/networks +*",
+"d networks.delete DELETE /sites/{siteId}/networks/{networkId}",
+"r networks.get GET /sites/{siteId}/networks/{networkId}",
+"r networks.list GET /sites/{siteId}/networks ?offset,limit",
+"w networks.update PUT /sites/{siteId}/networks/{networkId} +*",
+"x wifi.create POST /sites/{siteId}/wifi/broadcasts +*",
+"x wifi.delete DELETE /sites/{siteId}/wifi/broadcasts/{wifiBroadcastId}",
+"x wifi.get GET /sites/{siteId}/wifi/broadcasts/{wifiBroadcastId}",
+"x wifi.list GET /sites/{siteId}/wifi/broadcasts ?offset,limit",
+"x wifi.update PUT /sites/{siteId}/wifi/broadcasts/{wifiBroadcastId} +*"
+],
+"Sites and devices":[
+"d devices.action POST /sites/{siteId}/devices/{deviceId}/actions +action!",
+"d ports.action POST /sites/{siteId}/devices/{deviceId}/interfaces/ports/{portIdx}/actions +action!",
+"r devices.get GET /sites/{siteId}/devices/{deviceId}",
+"r devices.list GET /sites/{siteId}/devices ?offset,limit",
+"r devices.stats GET /sites/{siteId}/devices/{deviceId}/statistics/latest",
+"r info GET /info",
+"r sites.list GET /sites"
+]
+}
+}

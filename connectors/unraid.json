@@ -1,0 +1,130 @@
+{
+"id":"unraid",
+"title":"Unraid",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10",
+"secret":"API key",
+"auth":{
+"headers":{
+"x-api-key":"{secret}"
+}
+},
+"error":{
+"list":"/errors"
+},
+"setup":"Unraid 7.2 or later: Settings, Management Access, API Keys.",
+"notes":"graphql reaches everything the Unraid API offers; __schema shows it.",
+"check":{
+"op":"info",
+"show":"/data/info/os/hostname"
+},
+"custom":[
+{
+"n":"info",
+"k":"r",
+"a":"Server",
+"d":"System information",
+"m":"POST",
+"p":"/graphql",
+"b":{
+"query":{
+"=":"{info{os{hostname distro release uptime} cpu{brand cores}}}"
+}
+}
+},
+{
+"n":"array",
+"k":"r",
+"a":"Server",
+"d":"Array and disks",
+"m":"POST",
+"p":"/graphql",
+"b":{
+"query":{
+"=":"{array{state capacity{kilobytes{free used total}} parities{name temp status} disks{name size temp status fsFree fsUsed}}}"
+}
+}
+},
+{
+"n":"containers",
+"k":"r",
+"a":"Containers",
+"d":"Docker containers",
+"m":"POST",
+"p":"/graphql",
+"b":{
+"query":{
+"=":"{docker{containers{id names state status image autoStart}}}"
+}
+}
+},
+{
+"n":"container_start",
+"k":"w",
+"a":"Containers",
+"d":"Start a container",
+"m":"POST",
+"p":"/graphql",
+"args":"id!",
+"b":{
+"query":{
+"=":"mutation($i:PrefixedID!){docker{start(id:$i){id state}}}"
+},
+"variables":{
+"i":"{id}"
+}
+}
+},
+{
+"n":"container_stop",
+"k":"d",
+"a":"Containers",
+"d":"Stop a container",
+"m":"POST",
+"p":"/graphql",
+"args":"id!",
+"b":{
+"query":{
+"=":"mutation($i:PrefixedID!){docker{stop(id:$i){id state}}}"
+},
+"variables":{
+"i":"{id}"
+}
+}
+},
+{
+"n":"graphql",
+"k":"x",
+"a":"Everything else",
+"d":"Any GraphQL query or change. Put the query in text",
+"m":"POST",
+"p":"/graphql",
+"args":"text!,variables",
+"b":{
+"query":"{text}",
+"variables":"{variables:json}"
+},
+"by":[
+"{text}"
+],
+"byrules":[
+[
+"x",
+"\\bmutation\\b.*(member|token|apikey|webhook|permission|invite|user(create|update|delete|add|remove)|(create|update|delete|add|remove)[a-z]*user)"
+],
+[
+"d",
+"\\bmutation\\b.*(delete|archive|remove|trash|unlink|stop|reboot|restart|shutdown|poweroff|reset)"
+],
+[
+"w",
+"\\bmutation\\b"
+],
+[
+"r",
+"."
+]
+]
+}
+]
+}

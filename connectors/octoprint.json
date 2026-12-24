@@ -1,0 +1,33 @@
+{
+"id":"octoprint",
+"title":"OctoPrint",
+"cat":"Home",
+"address":"http://192.168.1.10:5000",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"check":{
+"op":"version",
+"show":"/server"
+},
+"ops":{
+"Printer":[
+"r connection GET /connection",
+"d connection.set POST /connection +command!",
+"d files.delete DELETE /files/{location}/{path*}",
+"d files.print POST /files/{location}/{path*} +command!,print",
+"d job.control POST /job +command!,action",
+"d printer.bed POST /printer/bed +command!,target",
+"d printer.gcode POST /printer/command +commands!",
+"d printer.temperature POST /printer/tool +command!,targets",
+"r files.list GET /files ?recursive",
+"r job GET /job",
+"r printer GET /printer ?exclude",
+"r version GET /version"
+]
+}
+}

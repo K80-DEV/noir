@@ -1,0 +1,33 @@
+{
+"id":"nodered",
+"title":"Node-RED",
+"cat":"Home",
+"address":"http://192.168.1.10:1880",
+"secret":"Access token (optional)",
+"optional":[
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}",
+"Accept":"application/json"
+}
+},
+"check":{
+"op":"settings",
+"show":"/version"
+},
+"ops":{
+"Flows":[
+"d flow.delete DELETE /flow/{id}",
+"r flow.get GET /flow/{id}",
+"r nodes.list GET /nodes",
+"r settings GET /settings",
+"w inject POST /inject/{id}",
+"x flow.create POST /flow +*",
+"x flow.update PUT /flow/{id} +*",
+"x flows.get GET /flows",
+"x nodes.install POST /nodes +module!"
+]
+}
+}

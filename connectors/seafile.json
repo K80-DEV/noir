@@ -1,0 +1,31 @@
+{
+"id":"seafile",
+"title":"Seafile",
+"cat":"Files, photos and documents",
+"address":"https://cloud.seafile.com",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}"
+}
+},
+"check":{
+"op":"account",
+"show":"/email"
+},
+"ops":{
+"Files":[
+"r account GET /api2/account/info/",
+"d folders.delete DELETE /api2/repos/{repo}/dir/ ?p!",
+"d files.delete DELETE /api2/repos/{repo}/file/ ?p!",
+"r files.detail GET /api2/repos/{repo}/file/detail/ ?p!",
+"r files.list GET /api2/repos/{repo}/dir/ ?p,t,recursive",
+"w libraries.create POST /api2/repos/ +name!,desc",
+"d libraries.delete DELETE /api2/repos/{repo}/",
+"r libraries.list GET /api2/repos/ ?type",
+"r search GET /api2/search/ ?q!,search_repo,per_page",
+"x shares.create POST /api/v2.1/share-links/ +repo_id!,path!,password,expire_days",
+"x shares.list GET /api/v2.1/share-links/"
+]
+}
+}

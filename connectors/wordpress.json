@@ -1,0 +1,65 @@
+{
+"id":"wordpress",
+"title":"WordPress",
+"cat":"Business and money",
+"address":"https://blog.example.com",
+"base":"/wp-json/wp/v2",
+"user":"User",
+"secret":"Application password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"drop":"^(_links|guid|class_list|yoast_head.*|avatar_urls|ping_status|template)$",
+"setup":"Users, Profile, Application Passwords.",
+"notes":"A post is only visible to others with status publish; use draft otherwise.",
+"check":{
+"op":"me",
+"show":"/name"
+},
+"ops":{
+"Administration":[
+"r me GET /users/me ?context",
+"r search GET /search ?search!,type,per_page",
+"x plugins.list GET /plugins",
+"x plugins.update POST /plugins/{plugin*} +status",
+"x settings.get GET /settings",
+"x settings.set POST /settings +*",
+"x users.list GET /users"
+],
+"Comments":[
+"d comments.delete DELETE /comments/{id} ?force",
+"r comments.list GET /comments ?post,status,search,per_page",
+"d comments.update POST /comments/{id} +status,content",
+"s comments.create POST /comments +post!,content!,parent"
+],
+"Posts and pages":[
+"w categories.create POST /categories +name!,description,parent",
+"d categories.delete DELETE /categories/{id}",
+"r categories.get GET /categories/{id}",
+"r categories.list GET /categories ?search,per_page",
+"w categories.update POST /categories/{id} +name,description,parent",
+"w media.create POST /media +*",
+"d media.delete DELETE /media/{id}",
+"r media.get GET /media/{id}",
+"r media.list GET /media ?search,per_page",
+"w media.update POST /media/{id} +*",
+"d pages.delete DELETE /pages/{id}",
+"r pages.get GET /pages/{id}",
+"r pages.list GET /pages ?search,per_page,page,status,orderby,order,_fields",
+"d posts.delete DELETE /posts/{id}",
+"r posts.get GET /posts/{id}",
+"r posts.list GET /posts ?search,per_page,page,status,orderby,order,_fields",
+"s pages.create POST /pages +title,content,status,parent,slug",
+"s pages.update POST /pages/{id} +title,content,status,parent,slug",
+"s posts.create POST /posts +title,content,excerpt,status,categories,tags,slug,date",
+"s posts.update POST /posts/{id} +title,content,excerpt,status,categories,tags,slug,date",
+"w tags.create POST /tags +name!,description",
+"d tags.delete DELETE /tags/{id}",
+"r tags.get GET /tags/{id}",
+"r tags.list GET /tags ?search,per_page",
+"w tags.update POST /tags/{id} +name,description"
+]
+}
+}

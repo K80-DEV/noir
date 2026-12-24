@@ -1,0 +1,94 @@
+{
+"id":"docker",
+"title":"Docker",
+"cat":"Servers and containers",
+"address":"http://127.0.0.1:2375",
+"setup":"Only for a Docker interface that is reachable on this computer or behind a socket proxy, for example tecnativa/docker-socket-proxy, which can limit it. Whoever reaches it controls the whole computer, so never open it to a network without protection.",
+"check":{
+"op":"docker.version",
+"show":"/Version"
+},
+"custom":[
+{
+"n":"containers.logs",
+"k":"r",
+"a":"Containers",
+"d":"The last lines a container wrote",
+"m":"GET",
+"p":"/containers/{id}/logs",
+"args":"id!,lines",
+"q":{
+"stdout":"1",
+"stderr":"1",
+"tail":"{lines|200}"
+},
+"out":"docker"
+},
+{
+"n":"exec.run",
+"k":"x",
+"a":"Run commands",
+"d":"Start a command from exec.create and read what it writes",
+"m":"POST",
+"p":"/exec/{id}/start",
+"args":"id!",
+"b":{
+"Detach":false,
+"Tty":false
+},
+"out":"docker"
+}
+],
+"ops":{
+"Containers":[
+"d containers.delete DELETE /containers/{id} ?force,v",
+"r containers.get GET /containers/{id}/json",
+"r containers.list GET /containers/json ?all,limit,filters",
+"r containers.stats GET /containers/{id}/stats ?stream",
+"r containers.top GET /containers/{id}/top",
+"d containers.kill POST /containers/{id}/kill ?signal",
+"d containers.pause POST /containers/{id}/pause",
+"d containers.prune POST /containers/prune ?filters",
+"d containers.restart POST /containers/{id}/restart ?t",
+"d containers.stop POST /containers/{id}/stop ?t",
+"w containers.rename POST /containers/{id}/rename ?name!",
+"w containers.start POST /containers/{id}/start",
+"w containers.unpause POST /containers/{id}/unpause",
+"x containers.create POST /containers/create ?name +Image!,Cmd,Env,HostConfig,ExposedPorts,Labels",
+"x containers.update POST /containers/{id}/update +*"
+],
+"Docker":[
+"r docker.events GET /events ?since!,until!,filters",
+"r docker.info GET /info",
+"r docker.usage GET /system/df",
+"r docker.version GET /version",
+"r nodes.list GET /nodes",
+"r services.get GET /services/{id}",
+"r services.list GET /services",
+"r tasks.list GET /tasks ?filters",
+"x services.update POST /services/{id}/update ?version! +*"
+],
+"Images, volumes and networks":[
+"d images.prune POST /images/prune ?filters",
+"d networks.disconnect POST /networks/{id}/disconnect +Container!,Force",
+"d networks.prune POST /networks/prune",
+"d volumes.prune POST /volumes/prune ?filters",
+"d images.delete DELETE /images/{name*} ?force",
+"r images.get GET /images/{name*}/json",
+"r images.list GET /images/json ?all,filters",
+"w networks.create POST /networks/create +Name!,Driver,Internal,IPAM",
+"d networks.delete DELETE /networks/{id}",
+"r networks.get GET /networks/{id}",
+"r networks.list GET /networks",
+"w volumes.create POST /volumes/create +Name,Driver,DriverOpts,Labels",
+"d volumes.delete DELETE /volumes/{name} ?force",
+"r volumes.list GET /volumes",
+"w images.pull POST /images/create ?fromImage!,tag",
+"w networks.connect POST /networks/{id}/connect +Container!"
+],
+"Run commands":[
+"x exec.create POST /containers/{id}/exec +AttachStdout,AttachStderr,Cmd!,User,WorkingDir,Env",
+"x exec.result GET /exec/{id}/json"
+]
+}
+}

@@ -1,0 +1,30 @@
+{
+"id":"sonarqube",
+"title":"SonarQube",
+"cat":"Development",
+"address":"http://192.168.1.10:9000",
+"base":"/api",
+"secret":"User token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"system.status",
+"show":"/version"
+},
+"ops":{
+"Quality":[
+"r gate.status GET /qualitygates/project_status ?projectKey!",
+"r hotspots GET /hotspots/search ?projectKey!",
+"r issues.search GET /issues/search ?componentKeys,types,severities,resolved,ps,p",
+"r measures GET /measures/component ?component!,metricKeys!",
+"r projects.search GET /projects/search ?q,ps",
+"r rules.show GET /rules/show ?key!",
+"s issues.comment POST /issues/add_comment ?issue!,text!",
+"r system.status GET /system/status",
+"w issues.transition POST /issues/do_transition ?issue!,transition!"
+]
+}
+}

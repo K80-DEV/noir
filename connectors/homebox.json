@@ -1,0 +1,51 @@
+{
+"id":"homebox",
+"title":"Homebox",
+"cat":"Home",
+"address":"http://192.168.1.10:7745",
+"base":"/api/v1",
+"user":"E-mail address",
+"secret":"Password",
+"auth":{
+"headers":{
+"Authorization":"{session}"
+}
+},
+"login":{
+"m":"POST",
+"p":"/users/login",
+"b":{
+"username":"{user}",
+"password":"{secret}",
+"stayLoggedIn":false
+},
+"take":"/token"
+},
+"check":{
+"op":"user",
+"show":"/item/name"
+},
+"ops":{
+"Inventory":[
+"w items.create POST /items +name!,description,locationId,labelIds,quantity,purchasePrice,serialNumber",
+"d items.delete DELETE /items/{id}",
+"r items.get GET /items/{id}",
+"r items.list GET /items ?q,page,pageSize,locations,labels",
+"r items.maintenance GET /items/{id}/maintenance",
+"w items.update PUT /items/{id} +name,description,locationId,labelIds,quantity,purchasePrice,serialNumber",
+"w labels.create POST /labels +name!,description,color",
+"d labels.delete DELETE /labels/{id}",
+"r labels.get GET /labels/{id}",
+"r labels.list GET /labels",
+"w labels.update PUT /labels/{id} +name,description,color",
+"w locations.create POST /locations +name!,description,parentId",
+"d locations.delete DELETE /locations/{id}",
+"r locations.get GET /locations/{id}",
+"r locations.list GET /locations ?filterChildren",
+"w locations.update PUT /locations/{id} +name,description,parentId",
+"r statistics GET /groups/statistics",
+"r user GET /users/self",
+"w items.maintenance_add POST /items/{id}/maintenance +name!,completedDate,scheduledDate,cost"
+]
+}
+}

@@ -1,0 +1,31 @@
+{
+"id":"nocodb",
+"title":"NocoDB",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:8080",
+"secret":"API token",
+"auth":{
+"headers":{
+"xc-token":"{secret}"
+}
+},
+"check":{
+"op":"bases.list",
+"show":"/list/0/title"
+},
+"ops":{
+"Tables and records":[
+"r bases.list GET /api/v2/meta/bases",
+"r records.count GET /api/v2/tables/{tableId}/records/count ?where",
+"w records.create POST /api/v2/tables/{tableId}/records +*",
+"d records.delete DELETE /api/v2/tables/{tableId}/records +*",
+"r records.get GET /api/v2/tables/{tableId}/records/{recordId} ?fields",
+"r records.list GET /api/v2/tables/{tableId}/records ?fields,sort,where,offset,limit,viewId",
+"w records.update PATCH /api/v2/tables/{tableId}/records +*",
+"w tables.create POST /api/v2/meta/bases/{baseId}/tables +table_name!,title,columns!",
+"d tables.delete DELETE /api/v2/meta/tables/{tableId}",
+"r tables.get GET /api/v2/meta/tables/{tableId}",
+"r tables.list GET /api/v2/meta/bases/{baseId}/tables"
+]
+}
+}

@@ -1,0 +1,32 @@
+{
+"id":"linkding",
+"title":"Linkding",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:9090",
+"base":"/api",
+"secret":"REST API token",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}"
+}
+},
+"setup":"Settings, Integrations.",
+"check":{
+"op":"bookmarks.list",
+"show":"/count"
+},
+"ops":{
+"Bookmarks":[
+"r bookmarks.archived GET /bookmarks/archived/ ?q,limit",
+"w bookmarks.create POST /bookmarks/ +url!,title,description,notes,tag_names,unread,shared",
+"d bookmarks.delete DELETE /bookmarks/{id}/",
+"r bookmarks.get GET /bookmarks/{id}/",
+"r bookmarks.list GET /bookmarks/ ?q,limit,offset",
+"w bookmarks.update PUT /bookmarks/{id}/ +url,title,description,notes,tag_names,unread,shared",
+"w tags.create POST /tags/ +name!",
+"r tags.list GET /tags/ ?limit",
+"w bookmarks.archive POST /bookmarks/{id}/archive/",
+"x user.profile GET /user/profile/"
+]
+}
+}

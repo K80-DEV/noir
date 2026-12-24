@@ -1,0 +1,2219 @@
+{
+"format":1,
+"categories":[
+"Mail, calendar and office",
+"Chat and notifications",
+"Tasks, notes and wikis",
+"Files, photos and documents",
+"Home",
+"Network and DNS",
+"Servers and containers",
+"Monitoring",
+"Development",
+"Media",
+"Downloads",
+"Business and money",
+"Anything else"
+],
+"common":[
+[
+"x",
+"^get .*(secret|password|credential|private[_-]?key|\\bpsk|api[_-]?keys?\\b|(?<![a-z])tokens?(?![a-z])|recovery|totp|showconfig)"
+],
+[
+"x",
+"^(post|put|patch|delete) .*(secret|token|password|credential|api[_-]?key|access[_-]?key|private[_-]?key|ssh[_-]?key|gpg[_-]?key|deploy[_-]?key|signing[_-]?key|/keys\\b|permission|collaborator|/members?\\b|membership|invitation|invite|/roles?\\b|privilege|webhook|/hooks\\b|2fa|mfa|oauth|saml|scim|ldap|impersonat|sso|service_?accounts?|/users?\\b(?!/me/)|/groups?\\b|/teams?\\b|access[_-]?(request|control|polic)|visibility|sharing|/share)"
+],
+[
+"d",
+"^delete "
+],
+[
+"d",
+"^(post|put|patch) .*(delete|destroy|remove|purge|wipe|erase|reboot|shutdown|power_?off|halt|restart|factory|transfer|empty_?trash|prune|/merge\\b|/kill|/stop\\b|/reset\\b|revert|rollback|restore|force)"
+],
+[
+"r",
+"^(get|head) "
+],
+[
+"r",
+"^post \\S*/(search|query|list|/get|find|preview|estimate|validate|lookup|render|check|count|parse|batchget|freebusy|match|bulkfetch)\\b"
+],
+[
+"s",
+"^(post|put|patch) .*(comment|/notes\\b|message|/send|mail|reply|notif|review|discussion)"
+],
+[
+"w",
+"."
+]
+],
+"services":[
+{
+"id":"caldav",
+"title":"Calendar and contacts (CalDAV, CardDAV)",
+"cat":"Mail, calendar and office",
+"address":"https://dav.example.com/user/",
+"user":"User",
+"secret":"Password or app password",
+"setup":"The address of your calendar home, for example of Radicale, Baikal, SOGo, Fastmail, mailbox.org, Posteo or iCloud (with an app password).",
+"areas":[
+"Calendar",
+"Contacts",
+"Tasks"
+],
+"count":11
+},
+{
+"id":"ical",
+"title":"Calendar link (iCal)",
+"cat":"Mail, calendar and office",
+"secret":"Secret address (https://….ics)",
+"setup":"Any calendar that can be shared as a link, only for reading: Proton Calendar (Settings, Calendar, Share with anyone), Google, Outlook, iCloud, holidays, a sports club. Whoever knows the link can read the calendar.",
+"fixed":true,
+"areas":[
+"Calendar"
+],
+"count":1
+},
+{
+"id":"email",
+"title":"E-mail (IMAP and SMTP)",
+"cat":"Mail, calendar and office",
+"address":"imap.example.org, smtp.example.org",
+"user":"E-mail address",
+"secret":"Password or app password",
+"setup":"Works with nearly every provider. Write the server for reading (IMAP) and the one for sending (SMTP); your provider lists both. Ports are only needed if they are not 993 and 465, such as smtp.example.org:587. Providers with two-factor sign-in want an app password. Outlook.com and Microsoft 365 no longer accept passwords here; use the Microsoft connector.",
+"mail":true,
+"areas":[
+"Drafts and sending",
+"Folders",
+"Mail"
+],
+"count":14
+},
+{
+"id":"fastmail",
+"title":"Fastmail",
+"cat":"Mail, calendar and office",
+"secret":"API token",
+"link":"https://app.fastmail.com/settings/security/tokens",
+"setup":"Settings, Privacy & Security, Manage API tokens. Choose there what it may do.",
+"fixed":true,
+"areas":[
+"Any JMAP method",
+"Contacts",
+"Mail"
+],
+"count":11
+},
+{
+"id":"google",
+"title":"Google",
+"cat":"Mail, calendar and office",
+"user":"Client ID",
+"secret":"Client secret",
+"optional":[
+"secret"
+],
+"oauth":"google",
+"link":"https://console.cloud.google.com/apis/credentials",
+"setup":"Create a project, switch on the APIs you want (Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, People), fill in the consent screen and create an OAuth client ID.",
+"areas":[
+"Calendar",
+"Contacts",
+"Docs",
+"Drive",
+"Mail",
+"Sheets",
+"Slides",
+"Tasks"
+],
+"count":220
+},
+{
+"id":"listmonk",
+"title":"Listmonk",
+"cat":"Mail, calendar and office",
+"address":"http://192.168.1.10:9000",
+"user":"API user",
+"secret":"API token",
+"setup":"Admin, Users: create a user of the type API.",
+"areas":[
+"Campaigns",
+"Subscribers and lists",
+"Templates and bounces",
+"Transactional mail"
+],
+"count":26
+},
+{
+"id":"mailcow",
+"title":"Mailcow",
+"cat":"Mail, calendar and office",
+"address":"https://mail.example.com",
+"secret":"API key",
+"setup":"System, Configuration, Access, API.",
+"areas":[
+"Mailboxes and domains",
+"Queue and logs"
+],
+"count":17
+},
+{
+"id":"microsoft",
+"title":"Microsoft 365",
+"cat":"Mail, calendar and office",
+"user":"Application (client) ID",
+"oauth":"microsoft",
+"link":"https://entra.microsoft.com",
+"setup":"Register an application for all account types and allow public client flows. No secret is needed.",
+"areas":[
+"Calendar",
+"Contacts",
+"Files",
+"Groups",
+"Mail",
+"OneNote",
+"Planner",
+"Profile and search",
+"SharePoint",
+"Teams",
+"To Do"
+],
+"count":1458
+},
+{
+"id":"proton",
+"title":"Proton Mail (with Proton Bridge)",
+"cat":"Mail, calendar and office",
+"address":"127.0.0.1:1143, 127.0.0.1:1025",
+"user":"Address shown by Bridge",
+"secret":"Password shown by Bridge",
+"link":"https://proton.me/mail/bridge",
+"setup":"Proton encrypts mail so that only its own programs can read it. Proton Mail Bridge is such a program and needs a paid plan. Install it on the computer that runs NOIR, sign in there and copy address and password from Bridge; it is not your Proton password. Bridge uses its own certificate, so NOIR asks once if you trust it.",
+"mail":true,
+"areas":[
+"Drafts and sending",
+"Folders",
+"Mail"
+],
+"count":14
+},
+{
+"id":"stalwart",
+"title":"Stalwart Mail",
+"cat":"Mail, calendar and office",
+"address":"https://mail.example.com",
+"user":"E-mail address or login",
+"secret":"Password or app password",
+"setup":"Create an app password in the web interface of Stalwart (Account, App passwords). For server administration, use an administrator account. This works with version 1.0 and later; the older management API can be reached with the request action below /api.",
+"areas":[
+"Any JMAP method",
+"Calendars",
+"Contacts",
+"Mail",
+"Server administration"
+],
+"count":14
+},
+{
+"id":"bluesky",
+"title":"Bluesky",
+"cat":"Chat and notifications",
+"address":"https://bsky.social",
+"user":"Handle",
+"secret":"App password",
+"setup":"Settings, Privacy and security, App passwords.",
+"areas":[
+"Account",
+"Posts"
+],
+"count":11
+},
+{
+"id":"discord",
+"title":"Discord",
+"cat":"Chat and notifications",
+"secret":"Bot token",
+"link":"https://discord.com/developers/applications",
+"setup":"Create an application, add a bot, copy its token and invite the bot to your server with the permissions you want to give.",
+"fixed":true,
+"areas":[
+"Applications",
+"Channels and threads",
+"Members and roles",
+"Messages",
+"Moderation",
+"Servers",
+"Webhooks"
+],
+"count":276
+},
+{
+"id":"gotify",
+"title":"Gotify",
+"cat":"Chat and notifications",
+"address":"http://192.168.1.10:8080",
+"user":"Application token (for sending)",
+"secret":"Client token",
+"optional":[
+"user"
+],
+"setup":"The client token is for reading and managing; an application token is needed to send.",
+"areas":[
+"Applications and clients",
+"Messages",
+"Server"
+],
+"count":11
+},
+{
+"id":"mastodon",
+"title":"Mastodon",
+"cat":"Chat and notifications",
+"address":"https://mastodon.social",
+"secret":"Access token",
+"setup":"Preferences, Development, New application. Choose the scopes there.",
+"areas":[
+"Account",
+"Timelines and posts"
+],
+"count":19
+},
+{
+"id":"matrix",
+"title":"Matrix",
+"cat":"Chat and notifications",
+"address":"https://matrix.org",
+"secret":"Access token",
+"setup":"In Element: Settings, Help & About, Access token. It ends when that session is signed out.",
+"areas":[
+"Rooms and messages"
+],
+"count":14
+},
+{
+"id":"mattermost",
+"title":"Mattermost",
+"cat":"Chat and notifications",
+"address":"https://chat.example.com",
+"secret":"Personal access token",
+"setup":"Profile, Security, Personal access tokens. An administrator may have to allow them.",
+"areas":[
+"Channels and teams",
+"Messages",
+"People"
+],
+"count":25
+},
+{
+"id":"ntfy",
+"title":"ntfy",
+"cat":"Chat and notifications",
+"address":"https://ntfy.sh",
+"secret":"Access token (optional)",
+"optional":[
+"secret"
+],
+"setup":"Account, Access tokens. Without a token only open topics work.",
+"areas":[
+"Notifications"
+],
+"count":3
+},
+{
+"id":"pushover",
+"title":"Pushover",
+"cat":"Chat and notifications",
+"user":"User key",
+"secret":"Application token",
+"link":"https://pushover.net/apps/build",
+"fixed":true,
+"areas":[
+"Notifications"
+],
+"count":3
+},
+{
+"id":"rocketchat",
+"title":"Rocket.Chat",
+"cat":"Chat and notifications",
+"address":"https://chat.example.com",
+"user":"User ID",
+"secret":"Personal access token",
+"areas":[
+"Messages",
+"People",
+"Rooms"
+],
+"count":20
+},
+{
+"id":"slack",
+"title":"Slack",
+"cat":"Chat and notifications",
+"secret":"Token (xoxp or xoxb)",
+"link":"https://api.slack.com/apps",
+"setup":"Create an app, add the scopes you want under OAuth & Permissions, install it and copy the user or bot token.",
+"fixed":true,
+"areas":[
+"Administration",
+"Channels",
+"Files and canvases",
+"Messages",
+"Reminders and to-dos",
+"Search",
+"Users and team",
+"Other"
+],
+"count":306
+},
+{
+"id":"telegram",
+"title":"Telegram bot",
+"cat":"Chat and notifications",
+"secret":"Bot token",
+"link":"https://t.me/BotFather",
+"setup":"Ask BotFather for a new bot and copy its token. Then write to the bot once, so that it may answer you.",
+"fixed":true,
+"areas":[
+"Bot settings",
+"Groups and channels",
+"Messages",
+"Payments and gifts",
+"Stickers"
+],
+"count":194
+},
+{
+"id":"zulip",
+"title":"Zulip",
+"cat":"Chat and notifications",
+"address":"https://example.zulipchat.com",
+"user":"E-mail address",
+"secret":"API key",
+"areas":[
+"Channels and people",
+"Messages"
+],
+"count":12
+},
+{
+"id":"airtable",
+"title":"Airtable",
+"cat":"Tasks, notes and wikis",
+"secret":"Personal access token",
+"link":"https://airtable.com/create/tokens",
+"fixed":true,
+"areas":[
+"Account",
+"Bases and tables",
+"Records"
+],
+"count":12
+},
+{
+"id":"asana",
+"title":"Asana",
+"cat":"Tasks, notes and wikis",
+"secret":"Personal access token",
+"link":"https://app.asana.com/0/my-apps",
+"fixed":true,
+"areas":[
+"Projects",
+"Tasks",
+"Workspaces and people"
+],
+"count":22
+},
+{
+"id":"baserow",
+"title":"Baserow",
+"cat":"Tasks, notes and wikis",
+"address":"https://api.baserow.io",
+"secret":"Database token",
+"areas":[
+"Tables and rows"
+],
+"count":7
+},
+{
+"id":"bookstack",
+"title":"BookStack",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:6875",
+"user":"Token ID",
+"secret":"Token secret",
+"setup":"Your profile, Access & Security, API tokens.",
+"areas":[
+"Pages and books",
+"Users"
+],
+"count":32
+},
+{
+"id":"clickup",
+"title":"ClickUp",
+"cat":"Tasks, notes and wikis",
+"secret":"Personal API token",
+"setup":"Settings, Apps, API Token.",
+"fixed":true,
+"areas":[
+"Account",
+"Spaces, folders and lists",
+"Tasks",
+"Time"
+],
+"count":21
+},
+{
+"id":"confluence",
+"title":"Confluence",
+"cat":"Tasks, notes and wikis",
+"address":"https://example.atlassian.net",
+"user":"E-mail address",
+"secret":"API token",
+"link":"https://id.atlassian.com/manage-profile/security/api-tokens",
+"setup":"Create an API token in your Atlassian account and use it with your e-mail address.",
+"areas":[
+"Attachments",
+"Comments",
+"Labels and properties",
+"Other content",
+"Pages",
+"Permissions",
+"Spaces"
+],
+"count":256
+},
+{
+"id":"grist",
+"title":"Grist",
+"cat":"Tasks, notes and wikis",
+"address":"https://docs.getgrist.com",
+"secret":"API key",
+"areas":[
+"Documents and tables"
+],
+"count":9
+},
+{
+"id":"jira",
+"title":"Jira",
+"cat":"Tasks, notes and wikis",
+"address":"https://example.atlassian.net",
+"user":"E-mail address",
+"secret":"API token",
+"link":"https://id.atlassian.com/manage-profile/security/api-tokens",
+"setup":"Create an API token in your Atlassian account and use it with your e-mail address.",
+"areas":[
+"Administration",
+"Dashboards and filters",
+"Fields, screens and workflows",
+"Issues",
+"Permissions and security",
+"Plans",
+"Projects",
+"Users and groups",
+"Work logs"
+],
+"count":542
+},
+{
+"id":"joplin",
+"title":"Joplin",
+"cat":"Tasks, notes and wikis",
+"address":"http://127.0.0.1:41184",
+"secret":"Web Clipper token",
+"setup":"In the desktop app: Options, Web Clipper, start the service and copy the token. Joplin listens only on its own computer.",
+"areas":[
+"Notes"
+],
+"count":20
+},
+{
+"id":"kanboard",
+"title":"Kanboard",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:8080",
+"user":"User (jsonrpc for the application token)",
+"secret":"API token",
+"setup":"Settings, API shows the application token; its user is jsonrpc.",
+"areas":[
+"Boards"
+],
+"count":3
+},
+{
+"id":"karakeep",
+"title":"Karakeep (Hoarder)",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:3000",
+"secret":"API key",
+"areas":[
+"Account",
+"Bookmarks"
+],
+"count":18
+},
+{
+"id":"linear",
+"title":"Linear",
+"cat":"Tasks, notes and wikis",
+"secret":"API key",
+"link":"https://linear.app/settings/account/security",
+"setup":"Settings, Security & access, Personal API keys.",
+"fixed":true,
+"areas":[
+"Issues",
+"Everything else"
+],
+"count":8
+},
+{
+"id":"linkding",
+"title":"Linkding",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:9090",
+"secret":"REST API token",
+"setup":"Settings, Integrations.",
+"areas":[
+"Bookmarks"
+],
+"count":10
+},
+{
+"id":"linkwarden",
+"title":"Linkwarden",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:3000",
+"secret":"Access token",
+"areas":[
+"Links"
+],
+"count":11
+},
+{
+"id":"memos",
+"title":"Memos",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:5230",
+"secret":"Access token",
+"setup":"Settings, My account, Access tokens.",
+"areas":[
+"Notes"
+],
+"count":5
+},
+{
+"id":"monday",
+"title":"monday.com",
+"cat":"Tasks, notes and wikis",
+"secret":"API token",
+"setup":"Your avatar, Developers, My access tokens.",
+"fixed":true,
+"areas":[
+"Boards",
+"Everything else"
+],
+"count":4
+},
+{
+"id":"nocodb",
+"title":"NocoDB",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:8080",
+"secret":"API token",
+"areas":[
+"Tables and records"
+],
+"count":11
+},
+{
+"id":"notion",
+"title":"Notion",
+"cat":"Tasks, notes and wikis",
+"secret":"Integration secret",
+"link":"https://www.notion.so/profile/integrations",
+"setup":"Create an internal integration, then open each page it may use and add it under Connections.",
+"fixed":true,
+"areas":[
+"Agents",
+"Comments",
+"Databases",
+"Pages",
+"Users"
+],
+"count":78
+},
+{
+"id":"obsidian",
+"title":"Obsidian (Local REST API plugin)",
+"cat":"Tasks, notes and wikis",
+"address":"https://127.0.0.1:27124",
+"secret":"API key",
+"setup":"Install the community plugin Local REST API and copy its key. Obsidian must be open.",
+"areas":[
+"Notes"
+],
+"count":11
+},
+{
+"id":"outline",
+"title":"Outline",
+"cat":"Tasks, notes and wikis",
+"address":"https://app.getoutline.com",
+"secret":"API key",
+"areas":[
+"Collections",
+"Documents",
+"Users"
+],
+"count":18
+},
+{
+"id":"todoist",
+"title":"Todoist",
+"cat":"Tasks, notes and wikis",
+"secret":"API token",
+"link":"https://app.todoist.com/app/settings/integrations/developer",
+"setup":"Settings, Integrations, Developer.",
+"fixed":true,
+"areas":[
+"Activity and backups",
+"Comments",
+"Projects and sections",
+"Reminders",
+"Tasks",
+"Workspaces and billing"
+],
+"count":113
+},
+{
+"id":"trello",
+"title":"Trello",
+"cat":"Tasks, notes and wikis",
+"user":"API key",
+"secret":"Token",
+"link":"https://trello.com/power-ups/admin",
+"setup":"Create a Power-Up to get an API key. The page of the key has a link that creates the token.",
+"fixed":true,
+"areas":[
+"Boards and lists",
+"Cards",
+"Members and workspaces",
+"Search and notifications",
+"Webhooks"
+],
+"count":232
+},
+{
+"id":"vikunja",
+"title":"Vikunja",
+"cat":"Tasks, notes and wikis",
+"address":"https://try.vikunja.io",
+"secret":"API token",
+"setup":"Settings, API tokens. Choose there what the token may do.",
+"areas":[
+"Account",
+"Administration",
+"Projects",
+"Sharing and teams",
+"Tasks",
+"Webhooks"
+],
+"count":147
+},
+{
+"id":"wikijs",
+"title":"Wiki.js",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:3000",
+"secret":"API key",
+"setup":"Administration, API Access.",
+"areas":[
+"Pages",
+"Everything else"
+],
+"count":5
+},
+{
+"id":"immich",
+"title":"Immich",
+"cat":"Files, photos and documents",
+"address":"http://192.168.1.10:2283",
+"secret":"API key",
+"setup":"Account settings, API keys. Choose there what the key may do.",
+"areas":[
+"Administration",
+"Albums and sharing",
+"People",
+"Photos and search",
+"Users and keys"
+],
+"count":286
+},
+{
+"id":"nextcloud",
+"title":"Nextcloud",
+"cat":"Files, photos and documents",
+"address":"https://cloud.example.com",
+"user":"User",
+"secret":"App password",
+"setup":"Settings, Security, Devices & sessions, Create new app password.",
+"areas":[
+"Account and activity",
+"Administration",
+"Calendar",
+"Contacts",
+"Deck",
+"Files",
+"Notes",
+"Sharing",
+"Talk",
+"Tasks"
+],
+"count":54
+},
+{
+"id":"paperless",
+"title":"Paperless-ngx",
+"cat":"Files, photos and documents",
+"address":"http://192.168.1.10:8000",
+"secret":"API token",
+"setup":"Your user name, My Profile, API Auth Token.",
+"areas":[
+"Documents",
+"System and users",
+"Tags, people and types"
+],
+"count":50
+},
+{
+"id":"photoprism",
+"title":"PhotoPrism",
+"cat":"Files, photos and documents",
+"address":"http://192.168.1.10:2342",
+"secret":"App password",
+"areas":[
+"Photos"
+],
+"count":15
+},
+{
+"id":"seafile",
+"title":"Seafile",
+"cat":"Files, photos and documents",
+"address":"https://cloud.seafile.com",
+"secret":"API token",
+"areas":[
+"Files"
+],
+"count":11
+},
+{
+"id":"webdav",
+"title":"WebDAV",
+"cat":"Files, photos and documents",
+"address":"https://files.example.com/dav",
+"user":"User",
+"secret":"Password",
+"setup":"The address of the WebDAV folder, for example of ownCloud, Seafile, Koofr, pCloud, a Hetzner Storage Box or your NAS.",
+"areas":[
+"Files"
+],
+"count":7
+},
+{
+"id":"frigate",
+"title":"Frigate",
+"cat":"Home",
+"address":"http://192.168.1.10:5000",
+"setup":"Port 5000 has no login and belongs only on your own network.",
+"areas":[
+"Cameras and events"
+],
+"count":17
+},
+{
+"id":"grocy",
+"title":"Grocy",
+"cat":"Home",
+"address":"http://192.168.1.10:9283",
+"secret":"API key",
+"areas":[
+"All data",
+"Chores, tasks and recipes",
+"Stock and shopping"
+],
+"count":24
+},
+{
+"id":"homeassistant",
+"title":"Home Assistant",
+"cat":"Home",
+"address":"http://192.168.1.10:8123",
+"secret":"Long-lived access token",
+"setup":"Your profile (bottom left), Security, Long-lived access tokens. The token can do what your user can do.",
+"areas":[
+"Any WebSocket command",
+"Areas, devices and dashboards",
+"Automations, scripts and scenes",
+"Calendar",
+"Devices and states",
+"History",
+"Integrations and system"
+],
+"count":44
+},
+{
+"id":"homebox",
+"title":"Homebox",
+"cat":"Home",
+"address":"http://192.168.1.10:7745",
+"user":"E-mail address",
+"secret":"Password",
+"areas":[
+"Inventory"
+],
+"count":19
+},
+{
+"id":"moonraker",
+"title":"Klipper (Moonraker)",
+"cat":"Home",
+"address":"http://192.168.1.10:7125",
+"secret":"API key (optional)",
+"optional":[
+"secret"
+],
+"areas":[
+"Printer"
+],
+"count":15
+},
+{
+"id":"mealie",
+"title":"Mealie",
+"cat":"Home",
+"address":"http://192.168.1.10:9925",
+"secret":"API token",
+"setup":"Your profile, API tokens.",
+"areas":[
+"Administration",
+"Household and account",
+"Meal plans",
+"Organisers",
+"Recipes",
+"Shopping lists"
+],
+"count":243
+},
+{
+"id":"nodered",
+"title":"Node-RED",
+"cat":"Home",
+"address":"http://192.168.1.10:1880",
+"secret":"Access token (optional)",
+"optional":[
+"secret"
+],
+"areas":[
+"Flows"
+],
+"count":9
+},
+{
+"id":"octoprint",
+"title":"OctoPrint",
+"cat":"Home",
+"address":"http://192.168.1.10:5000",
+"secret":"API key",
+"areas":[
+"Printer"
+],
+"count":12
+},
+{
+"id":"hue",
+"title":"Philips Hue Bridge",
+"cat":"Home",
+"address":"https://192.168.1.20",
+"secret":"Application key",
+"link":"https://developers.meethue.com/develop/get-started-2/",
+"setup":"Press the button on the bridge and create a key as described on the linked page.",
+"areas":[
+"Lights and rooms"
+],
+"count":16
+},
+{
+"id":"shelly",
+"title":"Shelly device",
+"cat":"Home",
+"address":"http://192.168.1.30",
+"setup":"For devices of the second generation and later without a password.",
+"areas":[
+"Device"
+],
+"count":10
+},
+{
+"id":"tandoor",
+"title":"Tandoor Recipes",
+"cat":"Home",
+"address":"http://192.168.1.10:8080",
+"secret":"API token",
+"areas":[
+"Recipes"
+],
+"count":32
+},
+{
+"id":"wger",
+"title":"wger",
+"cat":"Home",
+"address":"https://wger.de",
+"secret":"API key",
+"areas":[
+"Training and weight"
+],
+"count":37
+},
+{
+"id":"adguard",
+"title":"AdGuard Home",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:3000",
+"user":"User",
+"secret":"Password",
+"areas":[
+"Clients, DHCP and settings",
+"Filtering",
+"Statistics and queries"
+],
+"count":31
+},
+{
+"id":"caddy",
+"title":"Caddy",
+"cat":"Network and DNS",
+"address":"http://127.0.0.1:2019",
+"setup":"The admin interface of Caddy listens on its own computer and has no login. Never open it to a network.",
+"areas":[
+"Configuration"
+],
+"count":9
+},
+{
+"id":"cloudflare",
+"title":"Cloudflare",
+"cat":"Network and DNS",
+"secret":"API token",
+"link":"https://dash.cloudflare.com/profile/api-tokens",
+"setup":"Create a token with a template such as Edit zone DNS and limit it to your domains.",
+"fixed":true,
+"areas":[
+"AI",
+"Account and billing",
+"Certificates",
+"DNS",
+"E-mail",
+"Firewall and security",
+"Images and video",
+"Load balancers and network",
+"Logs and analytics",
+"Tunnels and Zero Trust",
+"Workers and storage",
+"Zones and cache"
+],
+"count":2464
+},
+{
+"id":"crowdsec",
+"title":"CrowdSec (local API)",
+"cat":"Network and DNS",
+"address":"http://127.0.0.1:8080",
+"secret":"Bouncer key",
+"setup":"Run cscli bouncers add noir.",
+"areas":[
+"Decisions"
+],
+"count":2
+},
+{
+"id":"headscale",
+"title":"Headscale",
+"cat":"Network and DNS",
+"address":"https://headscale.example.com",
+"secret":"API key",
+"setup":"Run headscale apikeys create.",
+"areas":[
+"Nodes",
+"Users, keys and policy"
+],
+"count":16
+},
+{
+"id":"mikrotik",
+"title":"MikroTik RouterOS",
+"cat":"Network and DNS",
+"address":"https://192.168.88.1",
+"user":"User",
+"secret":"Password",
+"setup":"RouterOS 7: switch on the service www-ssl (IP, Services) and create a user with only the rights you want to give.",
+"areas":[
+"Settings",
+"System"
+],
+"count":51
+},
+{
+"id":"netbird",
+"title":"NetBird",
+"cat":"Network and DNS",
+"address":"https://api.netbird.io",
+"secret":"Access token",
+"areas":[
+"Access",
+"Peers and networks"
+],
+"count":31
+},
+{
+"id":"npm",
+"title":"Nginx Proxy Manager",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:81",
+"user":"E-mail address",
+"secret":"Password",
+"areas":[
+"Certificates and access",
+"Hosts",
+"System"
+],
+"count":43
+},
+{
+"id":"openwrt",
+"title":"OpenWrt",
+"cat":"Network and DNS",
+"address":"https://192.168.1.1",
+"user":"User",
+"secret":"Password",
+"setup":"The router needs uhttpd-mod-ubus and rpcd, which come with LuCI. The user decides what is allowed (/usr/share/rpcd/acl.d).",
+"areas":[
+"Network",
+"Settings",
+"System"
+],
+"count":9
+},
+{
+"id":"opnsense",
+"title":"OPNsense",
+"cat":"Network and DNS",
+"address":"https://192.168.1.1",
+"user":"API key",
+"secret":"API secret",
+"setup":"System, Access, Users: open a user and create an API key. The key can do what this user may do, so a separate user with only the needed privileges is the safest choice.",
+"areas":[
+"Backups and snapshots",
+"Captive portal",
+"Certificates",
+"DHCP and router advertisements",
+"DNS",
+"Diagnostics and reports",
+"Firewall and NAT",
+"High availability",
+"Interfaces",
+"Intrusion detection",
+"Mail",
+"Monitoring",
+"Other plugins",
+"Proxy and web server",
+"Routing",
+"System",
+"Traffic shaper",
+"Updates and plugins",
+"Users and access",
+"VPN"
+],
+"count":2464
+},
+{
+"id":"pfsense",
+"title":"pfSense (REST API package)",
+"cat":"Network and DNS",
+"address":"https://192.168.1.1",
+"secret":"API key",
+"setup":"pfSense has no API of its own. Install the free REST API package (pfrest) first, then create a key under System, REST API, Keys.",
+"areas":[
+"DNS and DHCP",
+"Firewall and NAT",
+"Interfaces and routing",
+"System and logs",
+"VPN"
+],
+"count":43
+},
+{
+"id":"pihole",
+"title":"Pi-hole",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:80",
+"secret":"App password",
+"setup":"Version 6 or later: Settings, Web interface / API, Expert, Configure app password.",
+"areas":[
+"Blocking and statistics",
+"DHCP and local DNS",
+"Lists and domains",
+"System"
+],
+"count":30
+},
+{
+"id":"tailscale",
+"title":"Tailscale",
+"cat":"Network and DNS",
+"secret":"API access token",
+"link":"https://login.tailscale.com/admin/settings/keys",
+"setup":"Settings, Keys, Generate access token. It ends after at most 90 days.",
+"fixed":true,
+"areas":[
+"DNS",
+"Devices",
+"Logs",
+"Policy and keys",
+"Settings and services",
+"Users and invites"
+],
+"count":90
+},
+{
+"id":"technitium",
+"title":"Technitium DNS",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:5380",
+"secret":"API token",
+"setup":"Your user menu, Create API token.",
+"areas":[
+"Blocking and cache",
+"DHCP and settings",
+"Zones and records"
+],
+"count":21
+},
+{
+"id":"traefik",
+"title":"Traefik",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:8080",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"areas":[
+"Overview"
+],
+"count":9
+},
+{
+"id":"unifi",
+"title":"UniFi Network",
+"cat":"Network and DNS",
+"address":"https://192.168.1.1",
+"secret":"API key",
+"setup":"UniFi Network, Settings, Control Plane, Integrations. Older versions offer only sites, devices and clients.",
+"areas":[
+"Clients and guests",
+"Networks and firewall",
+"Sites and devices"
+],
+"count":38
+},
+{
+"id":"coolify",
+"title":"Coolify",
+"cat":"Servers and containers",
+"address":"https://app.coolify.io",
+"secret":"API token",
+"setup":"Settings, switch the API on; then Keys & Tokens, API tokens.",
+"areas":[
+"Applications and services",
+"Servers and projects"
+],
+"count":29
+},
+{
+"id":"digitalocean",
+"title":"DigitalOcean",
+"cat":"Servers and containers",
+"secret":"Personal access token",
+"link":"https://cloud.digitalocean.com/account/api/tokens",
+"fixed":true,
+"areas":[
+"Apps, databases and Kubernetes",
+"Billing",
+"Droplets",
+"Network and DNS"
+],
+"count":28
+},
+{
+"id":"docker",
+"title":"Docker",
+"cat":"Servers and containers",
+"address":"http://127.0.0.1:2375",
+"setup":"Only for a Docker interface that is reachable on this computer or behind a socket proxy, for example tecnativa/docker-socket-proxy, which can limit it. Whoever reaches it controls the whole computer, so never open it to a network without protection.",
+"areas":[
+"Containers",
+"Docker",
+"Images, volumes and networks",
+"Run commands"
+],
+"count":44
+},
+{
+"id":"hetzner",
+"title":"Hetzner Cloud",
+"cat":"Servers and containers",
+"secret":"API token",
+"link":"https://console.hetzner.cloud",
+"setup":"In the project: Security, API tokens. Choose Read, or Read & Write.",
+"fixed":true,
+"areas":[
+"DNS",
+"Network",
+"Servers",
+"Storage and images"
+],
+"count":44
+},
+{
+"id":"kubernetes",
+"title":"Kubernetes",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10:6443",
+"secret":"Service account token",
+"setup":"Create a service account with only the rights you want to give and make a token with kubectl create token.",
+"areas":[
+"Cluster",
+"Services, storage and settings",
+"Workloads"
+],
+"count":47
+},
+{
+"id":"linode",
+"title":"Linode (Akamai)",
+"cat":"Servers and containers",
+"secret":"Personal access token",
+"fixed":true,
+"areas":[
+"Network, DNS and storage",
+"Servers"
+],
+"count":18
+},
+{
+"id":"portainer",
+"title":"Portainer",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10:9443",
+"secret":"Access token",
+"setup":"Your user, Access tokens.",
+"areas":[
+"Containers",
+"Docker",
+"Environments and stacks",
+"Images, volumes and networks",
+"Run commands",
+"Users"
+],
+"count":60
+},
+{
+"id":"pbs",
+"title":"Proxmox Backup Server",
+"cat":"Servers and containers",
+"address":"https://192.168.1.6:8007",
+"user":"Token ID (user@realm!name)",
+"secret":"Token secret",
+"setup":"Configuration, Access control, API token. Then give the token permissions.",
+"areas":[
+"Backups",
+"Jobs",
+"Server",
+"Users and access"
+],
+"count":22
+},
+{
+"id":"proxmox",
+"title":"Proxmox VE",
+"cat":"Servers and containers",
+"address":"https://192.168.1.5:8006",
+"user":"Token ID (user@realm!name)",
+"secret":"Token secret",
+"setup":"Datacenter, Permissions, API tokens. With Privilege separation the token starts without any rights; add them under Permissions.",
+"areas":[
+"Backups",
+"Cluster",
+"Containers",
+"High availability",
+"Network and firewall",
+"Nodes",
+"Storage and disks",
+"Users and access",
+"Virtual machines"
+],
+"count":716
+},
+{
+"id":"synology",
+"title":"Synology DSM",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10:5001",
+"user":"User",
+"secret":"Password",
+"setup":"Create a separate user without two-step sign-in and give it only the rights it needs.",
+"areas":[
+"Any DSM API",
+"Containers",
+"Downloads",
+"Files",
+"System"
+],
+"count":15
+},
+{
+"id":"truenas",
+"title":"TrueNAS",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10",
+"secret":"API key",
+"setup":"Your user, API Keys. This uses the REST interface, which TrueNAS 26 and later no longer have.",
+"areas":[
+"Services and apps",
+"Shares and access",
+"Storage",
+"System"
+],
+"count":57
+},
+{
+"id":"unraid",
+"title":"Unraid",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10",
+"secret":"API key",
+"setup":"Unraid 7.2 or later: Settings, Management Access, API Keys.",
+"areas":[
+"Containers",
+"Server",
+"Everything else"
+],
+"count":6
+},
+{
+"id":"vultr",
+"title":"Vultr",
+"cat":"Servers and containers",
+"secret":"API key",
+"fixed":true,
+"areas":[
+"Network and DNS",
+"Servers"
+],
+"count":18
+},
+{
+"id":"alertmanager",
+"title":"Alertmanager",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:9093",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"areas":[
+"Alerts"
+],
+"count":6
+},
+{
+"id":"elasticsearch",
+"title":"Elasticsearch and OpenSearch",
+"cat":"Monitoring",
+"address":"https://192.168.1.10:9200",
+"user":"User",
+"secret":"Password",
+"areas":[
+"Changes",
+"Search"
+],
+"count":17
+},
+{
+"id":"grafana",
+"title":"Grafana",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:3000",
+"secret":"Service account token",
+"setup":"Administration, Users and access, Service accounts, Add token.",
+"areas":[
+"Administration",
+"Alerts",
+"Dashboards and folders",
+"Data sources and queries",
+"Users and teams"
+],
+"count":243
+},
+{
+"id":"healthchecks",
+"title":"Healthchecks",
+"cat":"Monitoring",
+"address":"https://healthchecks.io",
+"secret":"API key",
+"areas":[
+"Checks"
+],
+"count":10
+},
+{
+"id":"influxdb",
+"title":"InfluxDB 2",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:8086",
+"secret":"API token",
+"areas":[
+"Data"
+],
+"count":9
+},
+{
+"id":"loki",
+"title":"Loki",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:3100",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"areas":[
+"Logs"
+],
+"count":5
+},
+{
+"id":"netdata",
+"title":"Netdata",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:19999",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"areas":[
+"Metrics"
+],
+"count":6
+},
+{
+"id":"pagerduty",
+"title":"PagerDuty",
+"cat":"Monitoring",
+"secret":"API key",
+"fixed":true,
+"areas":[
+"Incidents"
+],
+"count":11
+},
+{
+"id":"prometheus",
+"title":"Prometheus",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:9090",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"areas":[
+"Queries"
+],
+"count":11
+},
+{
+"id":"uptimerobot",
+"title":"UptimeRobot",
+"cat":"Monitoring",
+"secret":"API key",
+"fixed":true,
+"areas":[
+"Monitors"
+],
+"count":9
+},
+{
+"id":"zabbix",
+"title":"Zabbix",
+"cat":"Monitoring",
+"address":"https://zabbix.example.com",
+"secret":"API token",
+"setup":"Users, API tokens. The role of the user decides what it may do.",
+"areas":[
+"Monitoring"
+],
+"count":4
+},
+{
+"id":"gitea",
+"title":"Gitea and Forgejo",
+"cat":"Development",
+"address":"https://codeberg.org",
+"secret":"Access token",
+"setup":"Settings, Applications, Generate token. Choose the permissions it may have there. Works with Codeberg too.",
+"areas":[
+"Account",
+"Administration",
+"Issues",
+"Notifications",
+"Organisations and teams",
+"Packages",
+"Repositories and pull requests",
+"Other"
+],
+"count":579
+},
+{
+"id":"github",
+"title":"GitHub",
+"cat":"Development",
+"secret":"Personal access token",
+"link":"https://github.com/settings/tokens",
+"setup":"Create a token. A fine-grained token with only the repositories and permissions you want to give is the safest choice.",
+"fixed":true,
+"areas":[
+"Account",
+"Actions",
+"Billing",
+"Code and files",
+"Codespaces",
+"Copilot and agents",
+"Gists",
+"Issues",
+"Notifications and activity",
+"Organisations and teams",
+"Packages",
+"Projects",
+"Pull requests",
+"Search",
+"Security alerts",
+"Other"
+],
+"count":1112
+},
+{
+"id":"gitlab",
+"title":"GitLab",
+"cat":"Development",
+"address":"https://gitlab.com",
+"secret":"Access token",
+"setup":"User settings, Access tokens. Give it the scope read_api for reading or api for changes.",
+"areas":[
+"Administration",
+"Code and files",
+"Groups",
+"Import and export",
+"Integrations and hooks",
+"Issues",
+"Members and access",
+"Merge requests",
+"Pipelines and runners",
+"Projects",
+"Registry and packages",
+"Releases and deployments",
+"Security",
+"Variables",
+"Wiki, snippets and pages",
+"Other"
+],
+"count":1633
+},
+{
+"id":"huggingface",
+"title":"Hugging Face",
+"cat":"Development",
+"secret":"Access token",
+"link":"https://huggingface.co/settings/tokens",
+"fixed":true,
+"areas":[
+"Models, data and papers"
+],
+"count":12
+},
+{
+"id":"jenkins",
+"title":"Jenkins",
+"cat":"Development",
+"address":"http://192.168.1.10:8080",
+"user":"User",
+"secret":"API token",
+"setup":"Your user, Security, API Token.",
+"areas":[
+"Jobs and builds",
+"Server"
+],
+"count":17
+},
+{
+"id":"n8n",
+"title":"n8n",
+"cat":"Development",
+"address":"http://192.168.1.10:5678",
+"secret":"API key",
+"setup":"Settings, n8n API.",
+"areas":[
+"Users, credentials and variables",
+"Workflows"
+],
+"count":18
+},
+{
+"id":"netlify",
+"title":"Netlify",
+"cat":"Development",
+"secret":"Personal access token",
+"link":"https://app.netlify.com/user/applications",
+"fixed":true,
+"areas":[
+"Sites and deploys"
+],
+"count":13
+},
+{
+"id":"sentry",
+"title":"Sentry",
+"cat":"Development",
+"address":"https://sentry.io",
+"secret":"Auth token",
+"areas":[
+"Issues",
+"Projects"
+],
+"count":11
+},
+{
+"id":"sonarqube",
+"title":"SonarQube",
+"cat":"Development",
+"address":"http://192.168.1.10:9000",
+"secret":"User token",
+"areas":[
+"Quality"
+],
+"count":9
+},
+{
+"id":"vercel",
+"title":"Vercel",
+"cat":"Development",
+"secret":"Token",
+"link":"https://vercel.com/account/tokens",
+"fixed":true,
+"areas":[
+"Domains",
+"Environment variables",
+"Projects and deployments"
+],
+"count":18
+},
+{
+"id":"woodpecker",
+"title":"Woodpecker CI",
+"cat":"Development",
+"address":"http://192.168.1.10:8000",
+"secret":"Personal token",
+"areas":[
+"Pipelines"
+],
+"count":11
+},
+{
+"id":"audiobookshelf",
+"title":"Audiobookshelf",
+"cat":"Media",
+"address":"http://192.168.1.10:13378",
+"secret":"API key",
+"setup":"Settings, API Keys.",
+"areas":[
+"Library"
+],
+"count":16
+},
+{
+"id":"bazarr",
+"title":"Bazarr",
+"cat":"Media",
+"address":"http://192.168.1.10:6767",
+"secret":"API key",
+"areas":[
+"Subtitles"
+],
+"count":11
+},
+{
+"id":"emby",
+"title":"Emby",
+"cat":"Media",
+"address":"http://192.168.1.10:8096",
+"secret":"API key",
+"setup":"Settings, API Keys.",
+"areas":[
+"Library",
+"Playback",
+"Server"
+],
+"count":18
+},
+{
+"id":"jellyfin",
+"title":"Jellyfin",
+"cat":"Media",
+"address":"http://192.168.1.10:8096",
+"secret":"API key",
+"setup":"Dashboard, API keys. A key has all rights on the server.",
+"areas":[
+"Images",
+"Library",
+"Live TV",
+"Playback and sessions",
+"Server",
+"Users"
+],
+"count":274
+},
+{
+"id":"kavita",
+"title":"Kavita",
+"cat":"Media",
+"address":"http://192.168.1.10:5000",
+"secret":"API key",
+"setup":"User settings, API Key / OPDS.",
+"areas":[
+"Library"
+],
+"count":11
+},
+{
+"id":"komga",
+"title":"Komga",
+"cat":"Media",
+"address":"http://192.168.1.10:25600",
+"secret":"API key",
+"areas":[
+"Library"
+],
+"count":13
+},
+{
+"id":"lidarr",
+"title":"Lidarr",
+"cat":"Media",
+"address":"http://192.168.1.10:8686",
+"secret":"API key",
+"setup":"Settings, General, API Key.",
+"areas":[
+"Library",
+"Settings",
+"System"
+],
+"count":46
+},
+{
+"id":"miniflux",
+"title":"Miniflux",
+"cat":"Media",
+"address":"https://reader.miniflux.app",
+"secret":"API key",
+"setup":"Settings, API Keys.",
+"areas":[
+"Feeds",
+"Reading",
+"Users"
+],
+"count":20
+},
+{
+"id":"subsonic",
+"title":"Navidrome and Subsonic",
+"cat":"Media",
+"address":"http://192.168.1.10:4533",
+"user":"User",
+"secret":"Password",
+"areas":[
+"Music"
+],
+"count":17
+},
+{
+"id":"plex",
+"title":"Plex",
+"cat":"Media",
+"address":"http://192.168.1.10:32400",
+"secret":"X-Plex-Token",
+"link":"https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/",
+"setup":"Open the XML view of any item on the website; the token is at the end of its address.",
+"areas":[
+"Library",
+"Playback",
+"Server"
+],
+"count":24
+},
+{
+"id":"prowlarr",
+"title":"Prowlarr",
+"cat":"Media",
+"address":"http://192.168.1.10:9696",
+"secret":"API key",
+"setup":"Settings, General, API Key.",
+"areas":[
+"Search",
+"Settings",
+"System"
+],
+"count":14
+},
+{
+"id":"radarr",
+"title":"Radarr",
+"cat":"Media",
+"address":"http://192.168.1.10:7878",
+"secret":"API key",
+"setup":"Settings, General, API Key.",
+"areas":[
+"Library",
+"Settings",
+"System"
+],
+"count":41
+},
+{
+"id":"readarr",
+"title":"Readarr and forks",
+"cat":"Media",
+"address":"http://192.168.1.10:8787",
+"secret":"API key",
+"setup":"Settings, General, API Key.",
+"areas":[
+"Library",
+"Settings",
+"System"
+],
+"count":44
+},
+{
+"id":"seerr",
+"title":"Seerr (Overseerr, Jellyseerr)",
+"cat":"Media",
+"address":"http://192.168.1.10:5055",
+"secret":"API key",
+"setup":"Settings, General, API Key.",
+"areas":[
+"Discover",
+"Requests",
+"Users and settings"
+],
+"count":22
+},
+{
+"id":"sonarr",
+"title":"Sonarr",
+"cat":"Media",
+"address":"http://192.168.1.10:8989",
+"secret":"API key",
+"setup":"Settings, General, API Key.",
+"areas":[
+"Library",
+"Settings",
+"System"
+],
+"count":43
+},
+{
+"id":"tautulli",
+"title":"Tautulli",
+"cat":"Media",
+"address":"http://192.168.1.10:8181",
+"secret":"API key",
+"setup":"Settings, Web Interface, API key.",
+"areas":[
+"Statistics"
+],
+"count":11
+},
+{
+"id":"tubearchivist",
+"title":"Tube Archivist",
+"cat":"Media",
+"address":"http://192.168.1.10:8000",
+"secret":"API token",
+"areas":[
+"Videos"
+],
+"count":13
+},
+{
+"id":"deluge",
+"title":"Deluge",
+"cat":"Downloads",
+"address":"http://192.168.1.10:8112",
+"secret":"Web password",
+"areas":[
+"Torrents"
+],
+"count":7
+},
+{
+"id":"metube",
+"title":"MeTube",
+"cat":"Downloads",
+"address":"http://192.168.1.10:8081",
+"areas":[
+"Downloads"
+],
+"count":3
+},
+{
+"id":"nzbget",
+"title":"NZBGet",
+"cat":"Downloads",
+"address":"http://192.168.1.10:6789",
+"user":"User",
+"secret":"Password",
+"areas":[
+"Queue",
+"Any method"
+],
+"count":10
+},
+{
+"id":"qbittorrent",
+"title":"qBittorrent",
+"cat":"Downloads",
+"address":"http://192.168.1.10:8080",
+"user":"User",
+"secret":"Password",
+"areas":[
+"Server",
+"Torrents"
+],
+"count":23
+},
+{
+"id":"sabnzbd",
+"title":"SABnzbd",
+"cat":"Downloads",
+"address":"http://192.168.1.10:8080",
+"secret":"API key",
+"setup":"Config, General, API Key.",
+"areas":[
+"Queue"
+],
+"count":12
+},
+{
+"id":"transmission",
+"title":"Transmission",
+"cat":"Downloads",
+"address":"http://192.168.1.10:9091",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"areas":[
+"Torrents",
+"Any method"
+],
+"count":10
+},
+{
+"id":"calcom",
+"title":"Cal.com",
+"cat":"Business and money",
+"address":"https://api.cal.com",
+"secret":"API key",
+"areas":[
+"Bookings"
+],
+"count":9
+},
+{
+"id":"firefly",
+"title":"Firefly III",
+"cat":"Business and money",
+"address":"http://192.168.1.10:8080",
+"secret":"Personal access token",
+"setup":"Options, Profile, OAuth, Personal Access Tokens.",
+"areas":[
+"Budgets, bills and rules",
+"Transactions and accounts"
+],
+"count":49
+},
+{
+"id":"hubspot",
+"title":"HubSpot",
+"cat":"Business and money",
+"secret":"Private app token",
+"fixed":true,
+"areas":[
+"Customers and deals"
+],
+"count":10
+},
+{
+"id":"invoiceninja",
+"title":"Invoice Ninja",
+"cat":"Business and money",
+"address":"https://invoicing.co",
+"secret":"API token",
+"areas":[
+"Invoices and clients"
+],
+"count":53
+},
+{
+"id":"kimai",
+"title":"Kimai",
+"cat":"Business and money",
+"address":"http://192.168.1.10:8001",
+"secret":"API token",
+"areas":[
+"Time tracking"
+],
+"count":24
+},
+{
+"id":"shopify",
+"title":"Shopify",
+"cat":"Business and money",
+"address":"https://example.myshopify.com",
+"secret":"Admin API access token",
+"setup":"Settings, Apps and sales channels, Develop apps.",
+"areas":[
+"Shop",
+"Everything else"
+],
+"count":4
+},
+{
+"id":"stripe",
+"title":"Stripe",
+"cat":"Business and money",
+"secret":"Secret or restricted key",
+"link":"https://dashboard.stripe.com/apikeys",
+"setup":"A restricted key with only the rights you want to give is safer than the secret key.",
+"fixed":true,
+"areas":[
+"Customers, invoices and products",
+"Payments"
+],
+"count":24
+},
+{
+"id":"toggl",
+"title":"Toggl Track",
+"cat":"Business and money",
+"secret":"API token",
+"setup":"Profile settings, API token.",
+"fixed":true,
+"areas":[
+"Time tracking"
+],
+"count":9
+},
+{
+"id":"wordpress",
+"title":"WordPress",
+"cat":"Business and money",
+"address":"https://blog.example.com",
+"user":"User",
+"secret":"Application password",
+"setup":"Users, Profile, Application Passwords.",
+"areas":[
+"Administration",
+"Comments",
+"Posts and pages"
+],
+"count":36
+},
+{
+"id":"ynab",
+"title":"YNAB",
+"cat":"Business and money",
+"secret":"Personal access token",
+"fixed":true,
+"areas":[
+"Budget"
+],
+"count":11
+},
+{
+"id":"zammad",
+"title":"Zammad",
+"cat":"Business and money",
+"address":"https://support.example.com",
+"secret":"Access token",
+"areas":[
+"Tickets"
+],
+"count":12
+},
+{
+"id":"zendesk",
+"title":"Zendesk",
+"cat":"Business and money",
+"address":"https://example.zendesk.com",
+"user":"E-mail address followed by /token",
+"secret":"API token",
+"areas":[
+"Tickets"
+],
+"count":11
+},
+{
+"id":"custom",
+"title":"Any other service",
+"cat":"Anything else",
+"address":"https://api.example.com/v1",
+"user":"Header or login (see below)",
+"secret":"Key, token or password",
+"optional":[
+"user",
+"secret"
+],
+"setup":"For every service with a web API that is not in this list. What is in the first field decides how the key is sent: empty sends Authorization: Bearer KEY; a header name with a colon at the end, such as X-Api-Key:, sends that header; a name with a question mark at the front, such as ?api_key, puts it into the address; anything else is a user name.",
+"areas":[],
+"count":0
+}
+]
+}

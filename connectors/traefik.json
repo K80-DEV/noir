@@ -1,0 +1,36 @@
+{
+"id":"traefik",
+"title":"Traefik",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:8080",
+"base":"/api",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"notes":"Traefik offers only reading here; its settings are in files or labels.",
+"check":{
+"op":"version",
+"show":"/Version"
+},
+"ops":{
+"Overview":[
+"r entrypoints GET /entrypoints",
+"r middlewares GET /http/middlewares",
+"r overview GET /overview",
+"r routers GET /http/routers ?search,status,page,per_page",
+"r services GET /http/services ?search,status",
+"r tcp.routers GET /tcp/routers",
+"r tcp.services GET /tcp/services",
+"r udp.routers GET /udp/routers",
+"r version GET /version"
+]
+}
+}

@@ -1,0 +1,32 @@
+{
+"id":"pagerduty",
+"title":"PagerDuty",
+"cat":"Monitoring",
+"base":"https://api.pagerduty.com",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Token token={secret}",
+"Accept":"application/vnd.pagerduty+json;version=2"
+}
+},
+"check":{
+"op":"abilities",
+"show":"/abilities/0"
+},
+"ops":{
+"Incidents":[
+"r abilities GET /abilities",
+"r incidents.get GET /incidents/{id}",
+"r incidents.list GET /incidents ?statuses[],since,until,limit,urgencies[]",
+"r incidents.notes GET /incidents/{id}/notes",
+"r oncalls GET /oncalls ?since,until",
+"s incidents.create POST /incidents +incident!",
+"s incidents.note POST /incidents/{id}/notes +note!",
+"s incidents.update PUT /incidents/{id} +incident!",
+"r schedules.list GET /schedules",
+"r services.list GET /services",
+"r user.me GET /users/me"
+]
+}
+}

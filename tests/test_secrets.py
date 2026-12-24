@@ -98,32 +98,20 @@ class SecretsTest(unittest.TestCase):
             self.assertEqual(set(self.change(cookie, connect_github=value)[1]["refused"]), {"connect:github"})
         self.assertIn("connect:github", self.request(SECRETS, cookie=cookie)[1]["entries"])
 
-    def test_connector_requests_that_the_services_accept(self):
-        noir, asked = self.noir, []
-
-        def graph(_token, path, params=None, headers=None):
-            asked.append((path, dict(params or ())))
-            return {"value": [{"id": "A" * 150 + "=", "subject": "Hello", "from": {"emailAddress": {"address": "a@example.com"}}}]}, None
-
-        def firewall(_user, path):
-            asked.append((path, {}))
-            if path.endswith("status"):
-                return {"product": {"product_version": "26.7"}, "status_msg": "There are <b>2</b> updates", "all_packages": {"a": {}, "b": {}}}, None
-            return {"rows": [{"name": "unbound", "running": 1, "description": "DNS"}, {"name": "dhcpd", "running": 0}]}, None
-
-        with patch.object(noir, "ms_access_token", lambda u: "t"), patch.object(noir, "_ms_graph", graph), \
-                patch.object(noir, "_opn_call", firewall):
-            mails = noir.execute_ms_tool("outlook_search", {"query": "hi"}, "alice")
-            services = noir.execute_cst_tool("opnsense_services", {}, "alice")
-            status = noir.execute_cst_tool("opnsense_status", {}, "alice")
-        # Microsoft refuses a search with $orderby, and outlook_read needs the complete ID.
-        self.assertNotIn("$orderby", asked[0][1])
-        self.assertIn("[" + "A" * 150 + "=]", mails)
-        self.assertEqual(asked[1][0], "/api/core/service/search")
-        self.assertIn("2 total, 1 not running", services)
-        self.assertIn("unbound: running", services)
-        self.assertIn("26.7", status)
-        self.assertIn("2 package(s)", status)
+    def test_services_from_the_catalogue_sync_as_well(self):
+        cookie = self.login("bob")
+        self.allow(cookie)
+        def entry(**fields):
+            return json.dumps({"address": "", "user": "", "secret": "", **fields})
+        status, reply = self.change(cookie, connect_todoist=entry(secret="t-1"), connect_metube=entry(address="http://127.0.0.1:8081"),
+                                    connect_opnsense_2=entry(address="https://10.0.0.1", user="k", secret="s", label="Office"),
+                                    connect_google=entry(user="id", secret="s"), connect_unheard=entry(secret="s"),
+                                    connect_gitea=entry(address="https://git.example"))
+        self.assertEqual((status, set(reply["refused"])), (200, {"connect:google", "connect:unheard", "connect:gitea"}))
+        entries = self.request(SECRETS, cookie=cookie)[1]["entries"]
+        self.assertEqual(entries["connect:todoist"], '{"address":"","secret":"t-1","user":""}')
+        self.assertEqual(entries["connect:metube"], '{"address":"http://127.0.0.1:8081","secret":"","user":""}')
+        self.assertEqual(json.loads(entries["connect:opnsense_2"])["label"], "Office")
 
 
 if __name__ == "__main__":

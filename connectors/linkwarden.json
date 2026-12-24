@@ -1,0 +1,32 @@
+{
+"id":"linkwarden",
+"title":"Linkwarden",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:3000",
+"base":"/api/v1",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"collections.list",
+"show":"/response/0/name"
+},
+"ops":{
+"Links":[
+"w collections.create POST /collections +name!,description,color",
+"d collections.delete DELETE /collections/{id}",
+"r collections.get GET /collections/{id}",
+"r collections.list GET /collections",
+"w collections.update PUT /collections/{id} +name,description,color",
+"w links.create POST /links +url!,name,description,tags,collection",
+"d links.delete DELETE /links/{id}",
+"r links.get GET /links/{id}",
+"r links.list GET /links ?cursor,sort,searchQueryString,collectionId,tagId",
+"w links.update PUT /links/{id} +url,name,description,tags,collection",
+"r tags.list GET /tags"
+]
+}
+}

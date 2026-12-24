@@ -1,0 +1,68 @@
+{
+"id":"qbittorrent",
+"title":"qBittorrent",
+"cat":"Downloads",
+"address":"http://192.168.1.10:8080",
+"base":"/api/v2",
+"user":"User",
+"secret":"Password",
+"auth":{
+"headers":{
+"Cookie":"{session}"
+}
+},
+"login":{
+"m":"POST",
+"p":"/auth/login",
+"form":{
+"username":"{user}",
+"password":"{secret}"
+},
+"take":"cookie"
+},
+"form":true,
+"notes":"hashes can be several joined by | or the word all. stop and start were called pause and resume before version 5.",
+"check":{
+"op":"version",
+"show":""
+},
+"custom":[
+{
+"n":"version",
+"k":"r",
+"a":"Server",
+"d":"Version",
+"m":"GET",
+"p":"/app/version",
+"out":"text"
+}
+],
+"ops":{
+"Server":[
+"d shutdown POST /app/shutdown",
+"r log GET /log/main ?last_known_id",
+"r transfer.info GET /transfer/info",
+"w transfer.limit POST /transfer/setDownloadLimit +limit!",
+"w transfer.toggle_speed POST /transfer/toggleSpeedLimitsMode",
+"x preferences.get GET /app/preferences",
+"x preferences.set POST /app/setPreferences +json!"
+],
+"Torrents":[
+"r categories.list GET /torrents/categories",
+"d torrents.delete POST /torrents/delete +hashes!,deleteFiles!",
+"d torrents.stop POST /torrents/stop +hashes!",
+"r torrents.files GET /torrents/files ?hash!",
+"r torrents.list GET /torrents/info ?filter,category,tag,sort,reverse,limit,hashes",
+"r torrents.properties GET /torrents/properties ?hash!",
+"r torrents.trackers GET /torrents/trackers ?hash!",
+"w categories.create POST /torrents/createCategory +category!,savePath",
+"w torrents.add POST /torrents/add +urls!,savepath,category,tags,paused,stopped",
+"w torrents.category POST /torrents/setCategory +hashes!,category!",
+"w torrents.file_priority POST /torrents/filePrio +hash!,id!,priority!",
+"w torrents.limit POST /torrents/setDownloadLimit +hashes!,limit!",
+"w torrents.location POST /torrents/setLocation +hashes!,location!",
+"w torrents.recheck POST /torrents/recheck +hashes!",
+"w torrents.start POST /torrents/start +hashes!"
+]
+}
+}

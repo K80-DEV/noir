@@ -1,0 +1,322 @@
+{
+"id":"nextcloud",
+"title":"Nextcloud",
+"cat":"Files, photos and documents",
+"address":"https://cloud.example.com",
+"user":"User",
+"secret":"App password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}",
+"OCS-APIRequest":"true",
+"Accept":"application/json"
+}
+},
+"setup":"Settings, Security, Devices & sessions, Create new app password.",
+"notes":"Calendars, task lists and address books are addressed by the href from their list. shareType: 0 user, 1 group, 3 public link, 4 e-mail. Notes, Deck and Talk need their apps.",
+"check":{
+"op":"account",
+"show":"/ocs/data/display-name"
+},
+"custom":[
+{
+"n":"nextcloud_list",
+"k":"r",
+"a":"Files",
+"d":"List a folder",
+"m":"PROPFIND",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"nextcloud_read",
+"k":"r",
+"a":"Files",
+"d":"Read a text file",
+"m":"GET",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path!",
+"out":"text"
+},
+{
+"n":"files_write",
+"k":"w",
+"a":"Files",
+"d":"Create or replace a text file",
+"m":"PUT",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path!,text!",
+"raw":"{text}",
+"type":"text/plain; charset=utf-8"
+},
+{
+"n":"files_folder",
+"k":"w",
+"a":"Files",
+"d":"New folder",
+"m":"MKCOL",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path!"
+},
+{
+"n":"files_move",
+"k":"w",
+"a":"Files",
+"d":"Move or rename. to is the new path",
+"m":"MOVE",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path!,to!",
+"headers":{
+"Destination":"{@base}/remote.php/dav/files/{user}/{to*}",
+"Overwrite":"F"
+}
+},
+{
+"n":"files_copy",
+"k":"w",
+"a":"Files",
+"d":"Copy. to is the new path",
+"m":"COPY",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path!,to!",
+"headers":{
+"Destination":"{@base}/remote.php/dav/files/{user}/{to*}",
+"Overwrite":"F"
+}
+},
+{
+"n":"files_delete",
+"k":"d",
+"a":"Files",
+"d":"Delete a file or folder",
+"m":"DELETE",
+"p":"/remote.php/dav/files/{user}/{path*}",
+"args":"path!"
+},
+{
+"n":"trash",
+"k":"r",
+"a":"Files",
+"d":"Deleted files",
+"m":"PROPFIND",
+"p":"/remote.php/dav/trashbin/{user}/trash/",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"trash_restore",
+"k":"w",
+"a":"Files",
+"d":"Bring back a deleted file by its href",
+"m":"MOVE",
+"p":"origin:/{href*}",
+"args":"href!",
+"headers":{
+"Destination":"{@base}/remote.php/dav/trashbin/{user}/restore/file"
+}
+},
+{
+"n":"calendars",
+"k":"r",
+"a":"Calendar",
+"d":"List calendars",
+"m":"PROPFIND",
+"p":"/remote.php/dav/calendars/{user}/",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"events",
+"k":"r",
+"a":"Calendar",
+"d":"Events between two times. calendar is its href",
+"m":"REPORT",
+"p":"origin:/{calendar*}",
+"args":"calendar!,from!,to!",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"><c:time-range start=\"{from:icsutc}\" end=\"{to:icsutc}\"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"todos",
+"k":"r",
+"a":"Tasks",
+"d":"Tasks in a list. calendar is its href",
+"m":"REPORT",
+"p":"origin:/{calendar*}",
+"args":"calendar!",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VTODO\"></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"event_add",
+"k":"w",
+"a":"Calendar",
+"d":"New event",
+"m":"PUT",
+"p":"origin:/{calendar*}/{@uuid}.ics",
+"args":"calendar!,title!,start!,end!,place,text",
+"headers":{
+"If-None-Match":"*"
+},
+"type":"text/calendar; charset=utf-8",
+"raw":"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//NOIR//EN\r\nBEGIN:VEVENT\r\nUID:{@uuid}\r\nDTSTAMP:{@now:icsutc}\r\nDTSTART{start:ics}\r\nDTEND{end:ics}\r\nSUMMARY:{title:icstext}\r\nLOCATION:{place:icstext|}\r\nDESCRIPTION:{text:icstext|}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+},
+{
+"n":"todo_add",
+"k":"w",
+"a":"Tasks",
+"d":"New task",
+"m":"PUT",
+"p":"origin:/{calendar*}/{@uuid}.ics",
+"args":"calendar!,title!,text",
+"headers":{
+"If-None-Match":"*"
+},
+"type":"text/calendar; charset=utf-8",
+"raw":"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//NOIR//EN\r\nBEGIN:VTODO\r\nUID:{@uuid}\r\nDTSTAMP:{@now:icsutc}\r\nSUMMARY:{title:icstext}\r\nDESCRIPTION:{text:icstext|}\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+},
+{
+"n":"entry_read",
+"k":"r",
+"a":"Calendar",
+"d":"Read one event, task or contact as its file",
+"m":"GET",
+"p":"origin:/{href*}",
+"args":"href!",
+"out":"text"
+},
+{
+"n":"entry_write",
+"k":"w",
+"a":"Calendar",
+"d":"Replace an event, task or contact with a changed file",
+"m":"PUT",
+"p":"origin:/{href*}",
+"args":"href!,text!",
+"raw":"{text}",
+"type":"{kind|text/calendar}; charset=utf-8"
+},
+{
+"n":"entry_delete",
+"k":"d",
+"a":"Calendar",
+"d":"Delete an event, task or contact",
+"m":"DELETE",
+"p":"origin:/{href*}",
+"args":"href!"
+},
+{
+"n":"addressbooks",
+"k":"r",
+"a":"Contacts",
+"d":"List address books",
+"m":"PROPFIND",
+"p":"/remote.php/dav/addressbooks/users/{user}/",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"contacts",
+"k":"r",
+"a":"Contacts",
+"d":"Search contacts by name or e-mail. book is its href",
+"m":"REPORT",
+"p":"origin:/{book*}",
+"args":"book!,words!",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><c:addressbook-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><c:address-data/></d:prop><c:filter test=\"anyof\"><c:prop-filter name=\"FN\"><c:text-match collation=\"i;unicode-casemap\" match-type=\"contains\">{words:xml}</c:text-match></c:prop-filter><c:prop-filter name=\"EMAIL\"><c:text-match collation=\"i;unicode-casemap\" match-type=\"contains\">{words:xml}</c:text-match></c:prop-filter></c:filter></c:addressbook-query>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"contact_add",
+"k":"w",
+"a":"Contacts",
+"d":"New contact",
+"m":"PUT",
+"p":"origin:/{book*}/{@uuid}.vcf",
+"args":"book!,name!,email,phone,text",
+"headers":{
+"If-None-Match":"*"
+},
+"type":"text/vcard; charset=utf-8",
+"raw":"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{@uuid}\r\nFN:{name:icstext}\r\nN:{name:icstext};;;;\r\nEMAIL:{email:icstext|}\r\nTEL:{phone:icstext|}\r\nNOTE:{text:icstext|}\r\nEND:VCARD\r\n"
+}
+],
+"ops":{
+"Account and activity":[
+"r account GET /ocs/v2.php/cloud/user",
+"r activity GET /ocs/v2.php/apps/activity/api/v2/activity ?limit,since",
+"d notifications.delete DELETE /ocs/v2.php/apps/notifications/api/v2/notifications/{id}",
+"r notifications GET /ocs/v2.php/apps/notifications/api/v2/notifications",
+"r search GET /ocs/v2.php/search/providers/{provider}/search ?term!,limit",
+"r search.providers GET /ocs/v2.php/search/providers",
+"w status.set PUT /ocs/v2.php/apps/user_status/api/v1/user_status/message/custom +message!,statusIcon,clearAt"
+],
+"Administration":[
+"r apps.list GET /ocs/v2.php/cloud/apps ?filter",
+"r serverinfo GET /ocs/v2.php/apps/serverinfo/api/v1/info",
+"x apps.disable DELETE /ocs/v2.php/cloud/apps/{app}",
+"x apps.enable POST /ocs/v2.php/cloud/apps/{app}",
+"x groups.list GET /ocs/v2.php/cloud/groups",
+"x users.create POST /ocs/v2.php/cloud/users +userid!,password,displayName,email,groups",
+"x users.delete DELETE /ocs/v2.php/cloud/users/{userid}",
+"x users.get GET /ocs/v2.php/cloud/users/{userid}",
+"x users.list GET /ocs/v2.php/cloud/users ?search,limit",
+"x users.update PUT /ocs/v2.php/cloud/users/{userid} +key!,value!"
+],
+"Deck":[
+"r deck.boards GET /index.php/apps/deck/api/v1.0/boards",
+"d deck.card_delete DELETE /index.php/apps/deck/api/v1.0/boards/{boardId}/stacks/{stackId}/cards/{cardId}",
+"w deck.card_new POST /index.php/apps/deck/api/v1.0/boards/{boardId}/stacks/{stackId}/cards +title!,type!,order!,description,duedate",
+"w deck.card_update PUT /index.php/apps/deck/api/v1.0/boards/{boardId}/stacks/{stackId}/cards/{cardId} +title,type,owner,description,duedate",
+"r deck.stacks GET /index.php/apps/deck/api/v1.0/boards/{boardId}/stacks"
+],
+"Notes":[
+"s notes.create POST /index.php/apps/notes/api/v1/notes +title,content,category,favorite",
+"d notes.delete DELETE /index.php/apps/notes/api/v1/notes/{id}",
+"r notes.get GET /index.php/apps/notes/api/v1/notes/{id}",
+"r notes.list GET /index.php/apps/notes/api/v1/notes ?category,pruneBefore,exclude",
+"s notes.update PUT /index.php/apps/notes/api/v1/notes/{id} +title,content,category,favorite"
+],
+"Sharing":[
+"x shares.create POST /ocs/v2.php/apps/files_sharing/api/v1/shares +path!,shareType!,shareWith,permissions,password,expireDate,note",
+"x shares.delete DELETE /ocs/v2.php/apps/files_sharing/api/v1/shares/{id}",
+"x shares.list GET /ocs/v2.php/apps/files_sharing/api/v1/shares ?path,reshares,subfiles",
+"x shares.update PUT /ocs/v2.php/apps/files_sharing/api/v1/shares/{id} +permissions,password,expireDate,note"
+],
+"Talk":[
+"s talk.send POST /ocs/v2.php/apps/spreed/api/v1/chat/{token} +message!,replyTo",
+"r talk.messages GET /ocs/v2.php/apps/spreed/api/v1/chat/{token} ?lookIntoFuture!,limit,lastKnownMessageId",
+"r talk.rooms GET /ocs/v2.php/apps/spreed/api/v4/room"
+]
+}
+}

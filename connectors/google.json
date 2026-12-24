@@ -1,0 +1,507 @@
+{
+"id":"google",
+"title":"Google",
+"cat":"Mail, calendar and office",
+"base":"https://www.googleapis.com",
+"hosts":{
+"gmail":"https://gmail.googleapis.com",
+"calendar":"https://www.googleapis.com",
+"drive":"https://www.googleapis.com",
+"docs":"https://docs.googleapis.com",
+"sheets":"https://sheets.googleapis.com",
+"slides":"https://slides.googleapis.com",
+"tasks":"https://tasks.googleapis.com",
+"people":"https://people.googleapis.com"
+},
+"user":"Client ID",
+"secret":"Client secret",
+"optional":[
+"secret"
+],
+"oauth":"google",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"drop":"^(etag|kind|selfLink|iconLink|thumbnailLink|htmlLink|iCalUID|sizeEstimate|historyId)$",
+"link":"https://console.cloud.google.com/apis/credentials",
+"setup":"Create a project, switch on the APIs you want (Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, People), fill in the consent screen and create an OAuth client ID.",
+"notes":"userId is always me. The main calendar is called primary. Times are RFC 3339 with a zone, such as 2026-05-01T09:00:00+02:00; all-day events use start.date. Sheets: write with valueInputOption USER_ENTERED. Docs and Slides are changed with batchUpdate requests. People searches need readMask, such as names,emailAddresses,phoneNumbers.",
+"check":{
+"op":"gmail_profile",
+"show":"/emailAddress"
+},
+"main":{
+"gmail.users.messages.modify":"Mark mail read, archive it or change its labels",
+"gmail.users.messages.trash":"Move a mail to the trash",
+"gmail.users.labels.list":"List mail labels",
+"calendar.calendarList.list":"List calendars",
+"calendar.events.delete":"Delete an event",
+"calendar.events.patch":"Change an event",
+"calendar.freebusy.query":"When someone is free",
+"drive.files.list":"Search files (q uses the Drive query language)",
+"drive.files.update":"Rename or move a file",
+"docs.documents.get":"Read a document",
+"docs.documents.batchUpdate":"Edit a document",
+"sheets.spreadsheets.values.get":"Read cells",
+"sheets.spreadsheets.values.update":"Write cells",
+"sheets.spreadsheets.values.append":"Add rows",
+"sheets.spreadsheets.create":"New spreadsheet",
+"tasks.tasklists.list":"List task lists",
+"tasks.tasks.list":"List tasks",
+"tasks.tasks.insert":"New task",
+"tasks.tasks.patch":"Change or finish a task",
+"people.people.searchContacts":"Search contacts"
+},
+"custom":[
+{
+"n":"gmail_search",
+"k":"r",
+"a":"Mail",
+"d":"Search mail with the usual Gmail search words",
+"m":"GET",
+"p":"gmail:/gmail/v1/users/me/messages",
+"args":"query!,max",
+"q":{
+"q":"{query}",
+"maxResults":"{max|10}"
+},
+"pick":"/messages",
+"each":{
+"p":"gmail:/gmail/v1/users/me/messages/{id}",
+"q":{
+"format":"metadata",
+"metadataHeaders":[
+"From",
+"To",
+"Subject",
+"Date"
+]
+}
+},
+"out":"gmail"
+},
+{
+"n":"gmail_read",
+"k":"r",
+"a":"Mail",
+"d":"Read one mail as text",
+"m":"GET",
+"p":"gmail:/gmail/v1/users/me/messages/{id}",
+"args":"id!",
+"q":{
+"format":"full"
+},
+"out":"gmail"
+},
+{
+"n":"calendar_today",
+"k":"r",
+"a":"Calendar",
+"d":"Today's events",
+"m":"GET",
+"p":"calendar:/calendar/v3/calendars/primary/events",
+"q":{
+"timeMin":"{@today}",
+"timeMax":"{@tomorrow}",
+"singleEvents":"true",
+"orderBy":"startTime",
+"maxResults":"100"
+},
+"pick":"/items",
+"fields":"id,summary,start,end,location"
+},
+{
+"n":"drive_list",
+"k":"r",
+"a":"Drive",
+"d":"Files, newest first, by part of the name",
+"m":"GET",
+"p":"drive:/drive/v3/files",
+"args":"query",
+"q":{
+"q":"name contains '{query:squote}'",
+"pageSize":"100",
+"fields":"files(id,name,mimeType,size,modifiedTime)",
+"orderBy":"modifiedTime desc"
+},
+"pick":"/files"
+},
+{
+"n":"gmail_profile",
+"k":"r",
+"a":"Mail",
+"d":"The address of this mailbox",
+"m":"GET",
+"p":"gmail:/gmail/v1/users/me/profile"
+},
+{
+"n":"gmail_send",
+"k":"s",
+"a":"Mail",
+"d":"Send a mail. Put the message in text",
+"m":"POST",
+"p":"gmail:/gmail/v1/users/me/messages/send",
+"args":"to!,subject!,text!,cc,bcc,thread_id,in_reply_to",
+"b":{
+"raw":"{@mail:b64url}",
+"threadId":"{thread_id}"
+}
+},
+{
+"n":"gmail_draft",
+"k":"w",
+"a":"Mail",
+"d":"Save a mail as a draft without sending it",
+"m":"POST",
+"p":"gmail:/gmail/v1/users/me/drafts",
+"args":"to!,subject!,text!,cc,bcc,thread_id,in_reply_to",
+"b":{
+"message":{
+"raw":"{@mail:b64url}",
+"threadId":"{thread_id}"
+}
+}
+},
+{
+"n":"calendar_events",
+"k":"r",
+"a":"Calendar",
+"d":"Events between two times, or matching words",
+"m":"GET",
+"p":"calendar:/calendar/v3/calendars/{calendar|primary}/events",
+"args":"from,to,words,calendar,max",
+"q":{
+"timeMin":"{from}",
+"timeMax":"{to}",
+"q":"{words}",
+"singleEvents":"true",
+"orderBy":"startTime",
+"maxResults":"{max|50}"
+},
+"pick":"/items"
+},
+{
+"n":"calendar_add",
+"k":"w",
+"a":"Calendar",
+"d":"New event without guests. start and end are RFC 3339",
+"m":"POST",
+"p":"calendar:/calendar/v3/calendars/{calendar|primary}/events",
+"args":"title!,start!,end!,place,text,calendar",
+"b":{
+"summary":"{title}",
+"location":"{place}",
+"description":"{text}",
+"start":{
+"dateTime":"{start}"
+},
+"end":{
+"dateTime":"{end}"
+}
+}
+},
+{
+"n":"drive_read",
+"k":"r",
+"a":"Drive",
+"d":"Read a Google document, sheet (as text/csv) or presentation as text",
+"m":"GET",
+"p":"drive:/drive/v3/files/{id}/export",
+"args":"id!,type",
+"q":{
+"mimeType":"{type|text/plain}"
+},
+"out":"text"
+},
+{
+"n":"drive_text",
+"k":"r",
+"a":"Drive",
+"d":"Read a plain text file",
+"m":"GET",
+"p":"drive:/drive/v3/files/{id}",
+"args":"id!",
+"q":{
+"alt":"media",
+"supportsAllDrives":"true"
+},
+"out":"text"
+},
+{
+"n":"drive_folder",
+"k":"w",
+"a":"Drive",
+"d":"New folder",
+"m":"POST",
+"p":"drive:/drive/v3/files",
+"args":"name!,parent",
+"b":{
+"name":"{name}",
+"mimeType":"application/vnd.google-apps.folder",
+"parents":[
+"{parent}"
+]
+}
+},
+{
+"n":"drive_trash",
+"k":"d",
+"a":"Drive",
+"d":"Move a file to the trash",
+"m":"PATCH",
+"p":"drive:/drive/v3/files/{id}",
+"args":"id!",
+"q":{
+"supportsAllDrives":"true"
+},
+"b":{
+"trashed":true
+}
+},
+{
+"n":"docs_append",
+"k":"w",
+"a":"Docs",
+"d":"Add text at the end of a document",
+"m":"POST",
+"p":"docs:/v1/documents/{id}:batchUpdate",
+"args":"id!,text!",
+"b":{
+"requests":[
+{
+"insertText":{
+"text":"{text}",
+"endOfSegmentLocation":{}
+}
+}
+]
+}
+}
+],
+"ops":{
+"Calendar":[
+"x calendar.acl.delete DELETE calendar:/calendar/v3/calendars/{calendarId}/acl/{ruleId}",
+"r calendar.acl.get GET calendar:/calendar/v3/calendars/{calendarId}/acl/{ruleId}",
+"x calendar.acl.insert POST calendar:/calendar/v3/calendars/{calendarId}/acl ?sendNotifications +kind,etag,scope,id,role",
+"r calendar.acl.list GET calendar:/calendar/v3/calendars/{calendarId}/acl ?showDeleted,syncToken,maxResults,pageToken",
+"x calendar.acl.patch PATCH calendar:/calendar/v3/calendars/{calendarId}/acl/{ruleId} ?sendNotifications +kind,etag,scope,id,role",
+"x calendar.acl.update PUT calendar:/calendar/v3/calendars/{calendarId}/acl/{ruleId} ?sendNotifications +kind,etag,scope,id,role",
+"d calendar.calendarList.delete DELETE calendar:/calendar/v3/users/me/calendarList/{calendarId}",
+"r calendar.calendarList.get GET calendar:/calendar/v3/users/me/calendarList/{calendarId}",
+"w calendar.calendarList.insert POST calendar:/calendar/v3/users/me/calendarList ?colorRgbFormat +timeZone,foregroundColor,conferenceProperties,accessRole,dataOwner,defaultReminders,backgroundColor,description,etag,hidden,notificationSettings,location,summary,summaryOverride,primary,selected,colorId,deleted,autoAcceptInvitations,id,kind",
+"r calendar.calendarList.list GET calendar:/calendar/v3/users/me/calendarList ?syncToken,pageToken,showOwnOrganizationOnly,minAccessRole,showDeleted,showHidden,maxResults",
+"w calendar.calendarList.patch PATCH calendar:/calendar/v3/users/me/calendarList/{calendarId} ?colorRgbFormat +timeZone,foregroundColor,conferenceProperties,accessRole,dataOwner,defaultReminders,backgroundColor,description,etag,hidden,notificationSettings,location,summary,summaryOverride,primary,selected,colorId,deleted,autoAcceptInvitations,id,kind",
+"w calendar.calendarList.update PUT calendar:/calendar/v3/users/me/calendarList/{calendarId} ?colorRgbFormat +timeZone,foregroundColor,conferenceProperties,accessRole,dataOwner,defaultReminders,backgroundColor,description,etag,hidden,notificationSettings,location,summary,summaryOverride,primary,selected,colorId,deleted,autoAcceptInvitations,id,kind",
+"d calendar.calendars.clear POST calendar:/calendar/v3/calendars/{calendarId}/clear",
+"d calendar.calendars.delete DELETE calendar:/calendar/v3/calendars/{calendarId}",
+"r calendar.calendars.get GET calendar:/calendar/v3/calendars/{calendarId}",
+"w calendar.calendars.insert POST calendar:/calendar/v3/calendars +labelProperties,conferenceProperties,dataOwner,autoAcceptInvitations,timeZone,description,summary,workingHours,id,etag,location,kind",
+"w calendar.calendars.patch PATCH calendar:/calendar/v3/calendars/{calendarId} +labelProperties,conferenceProperties,dataOwner,autoAcceptInvitations,timeZone,description,summary,workingHours,id,etag,location,kind",
+"w calendar.calendars.transferOwnership POST calendar:/calendar/v3/calendars/{calendarId}/transferOwnership ?useAdminAccess!,newDataOwner!",
+"w calendar.calendars.update PUT calendar:/calendar/v3/calendars/{calendarId} +labelProperties,conferenceProperties,dataOwner,autoAcceptInvitations,timeZone,description,summary,workingHours,id,etag,location,kind",
+"r calendar.colors.get GET calendar:/calendar/v3/colors",
+"d calendar.events.delete DELETE calendar:/calendar/v3/calendars/{calendarId}/events/{eventId} ?sendUpdates,sendNotifications",
+"r calendar.events.get GET calendar:/calendar/v3/calendars/{calendarId}/events/{eventId} ?timeZone,alwaysIncludeEmail,maxAttendees",
+"s calendar.events.import POST calendar:/calendar/v3/calendars/{calendarId}/events/import ?conferenceDataVersion,eventLabelVersion,supportsAttachments +kind,end,gadget,attachments,summary,status,hangoutLink,attendees,htmlLink,locked,updated,conferenceData,privateCopy,birthdayProperties,creator,recurringEventId,source,transparency,visibility,workingLocationProperties,created,organizer,recurrence,focusTimeProperties,iCalUID,anyoneCanAddSelf,colorId,guestsCanSeeOtherGuests,sequence,location,id,outOfOfficeProperties,etag,extendedProperties,guestsCanModify,guestsCanInviteOthers,description,reminders,attendeesOmitted,originalStartTime",
+"s calendar.events.insert POST calendar:/calendar/v3/calendars/{calendarId}/events ?conferenceDataVersion,sendUpdates,supportsAttachments,maxAttendees,sendNotifications,eventLabelVersion +kind,end,gadget,attachments,summary,status,hangoutLink,attendees,htmlLink,locked,updated,conferenceData,privateCopy,birthdayProperties,creator,recurringEventId,source,transparency,visibility,workingLocationProperties,created,organizer,recurrence,focusTimeProperties,iCalUID,anyoneCanAddSelf,colorId,guestsCanSeeOtherGuests,sequence,location,id,outOfOfficeProperties,etag,extendedProperties,guestsCanModify,guestsCanInviteOthers,description,reminders,attendeesOmitted,originalStartTime",
+"r calendar.events.instances GET calendar:/calendar/v3/calendars/{calendarId}/events/{eventId}/instances ?pageToken,maxResults,showDeleted,alwaysIncludeEmail,maxAttendees,originalStart,timeMax,timeZone,timeMin",
+"r calendar.events.list GET calendar:/calendar/v3/calendars/{calendarId}/events ?pageToken,sharedExtendedProperty,privateExtendedProperty,eventTypes,showDeleted,q,singleEvents,timeMax,timeZone,maxAttendees,showHiddenInvitations,iCalUID,maxResults,updatedMin,orderBy,alwaysIncludeEmail,syncToken,timeMin",
+"s calendar.events.move POST calendar:/calendar/v3/calendars/{calendarId}/events/{eventId}/move ?sendUpdates,sendNotifications,destination!",
+"s calendar.events.patch PATCH calendar:/calendar/v3/calendars/{calendarId}/events/{eventId} ?supportsAttachments,sendNotifications,sendUpdates,maxAttendees,conferenceDataVersion,eventLabelVersion,alwaysIncludeEmail +kind,end,gadget,attachments,summary,status,hangoutLink,attendees,htmlLink,locked,updated,conferenceData,privateCopy,birthdayProperties,creator,recurringEventId,source,transparency,visibility,workingLocationProperties,created,organizer,recurrence,focusTimeProperties,iCalUID,anyoneCanAddSelf,colorId,guestsCanSeeOtherGuests,sequence,location,id,outOfOfficeProperties,etag,extendedProperties,guestsCanModify,guestsCanInviteOthers,description,reminders,attendeesOmitted,originalStartTime",
+"s calendar.events.quickAdd POST calendar:/calendar/v3/calendars/{calendarId}/events/quickAdd ?sendUpdates,sendNotifications,text!",
+"s calendar.events.update PUT calendar:/calendar/v3/calendars/{calendarId}/events/{eventId} ?sendNotifications,supportsAttachments,maxAttendees,alwaysIncludeEmail,sendUpdates,eventLabelVersion,conferenceDataVersion +kind,end,gadget,attachments,summary,status,hangoutLink,attendees,htmlLink,locked,updated,conferenceData,privateCopy,birthdayProperties,creator,recurringEventId,source,transparency,visibility,workingLocationProperties,created,organizer,recurrence,focusTimeProperties,iCalUID,anyoneCanAddSelf,colorId,guestsCanSeeOtherGuests,sequence,location,id,outOfOfficeProperties,etag,extendedProperties,guestsCanModify,guestsCanInviteOthers,description,reminders,attendeesOmitted,originalStartTime",
+"r calendar.freebusy.query POST calendar:/calendar/v3/freeBusy +items,groupExpansionMax,timeZone,timeMax,calendarExpansionMax,timeMin",
+"r calendar.settings.get GET calendar:/calendar/v3/users/me/settings/{setting}",
+"r calendar.settings.list GET calendar:/calendar/v3/users/me/settings ?pageToken,syncToken,maxResults"
+],
+"Contacts":[
+"r people.contactGroups.batchGet GET people:/v1/contactGroups:batchGet ?groupFields,resourceNames,maxMembers",
+"w people.contactGroups.create POST people:/v1/contactGroups +contactGroup,readGroupFields",
+"d people.contactGroups.delete DELETE people:/v1/{resourceName*} ?deleteContacts",
+"r people.contactGroups.get GET people:/v1/{resourceName*} ?maxMembers,groupFields",
+"r people.contactGroups.list GET people:/v1/contactGroups ?pageSize,syncToken,pageToken,groupFields",
+"w people.contactGroups.members.modify POST people:/v1/{resourceName*}/members:modify +resourceNamesToAdd,resourceNamesToRemove",
+"w people.contactGroups.update PUT people:/v1/{resourceName*} +contactGroup,updateGroupFields,readGroupFields",
+"w people.otherContacts.copyOtherContactToMyContactsGroup POST people:/v1/{resourceName*}:copyOtherContactToMyContactsGroup +readMask,sources,copyMask",
+"r people.otherContacts.list GET people:/v1/otherContacts ?sources,syncToken,pageSize,requestSyncToken,readMask,pageToken",
+"r people.otherContacts.search GET people:/v1/otherContacts:search ?readMask,pageSize,query",
+"w people.people.batchCreateContacts POST people:/v1/people:batchCreateContacts +contacts,readMask,sources",
+"d people.people.batchDeleteContacts POST people:/v1/people:batchDeleteContacts +resourceNames",
+"w people.people.batchUpdateContacts POST people:/v1/people:batchUpdateContacts +readMask,sources,contacts,updateMask",
+"r people.people.connections.list GET people:/v1/{resourceName*}/connections ?pageToken,requestSyncToken,sources,sortOrder,personFields,requestMask.includeField,pageSize,syncToken",
+"w people.people.createContact POST people:/v1/people:createContact ?sources,personFields +emailAddresses,events,urls,nicknames,braggingRights,clientData,phoneNumbers,sipAddresses,biographies,locations,birthdays,interests,userDefined,occupations,locales,relations,memberships,organizations,miscKeywords,addresses,imClients,calendarUrls,externalIds,residences,fileAses,genders,skills,resourceName,names,etag",
+"d people.people.deleteContact DELETE people:/v1/{resourceName*}:deleteContact",
+"d people.people.deleteContactPhoto DELETE people:/v1/{resourceName*}:deleteContactPhoto ?sources,personFields",
+"r people.people.get GET people:/v1/{resourceName*} ?requestMask.includeField,sources,personFields",
+"r people.people.getBatchGet GET people:/v1/people:batchGet ?personFields,resourceNames,sources,requestMask.includeField",
+"r people.people.listDirectoryPeople GET people:/v1/people:listDirectoryPeople ?syncToken,requestSyncToken,pageSize,mergeSources,sources,readMask,pageToken",
+"r people.people.searchContacts GET people:/v1/people:searchContacts ?readMask,query,sources,pageSize",
+"r people.people.searchDirectoryPeople GET people:/v1/people:searchDirectoryPeople ?pageToken,query,pageSize,readMask,sources,mergeSources",
+"w people.people.updateContact PATCH people:/v1/{resourceName*}:updateContact ?personFields,sources,updatePersonFields +emailAddresses,events,urls,nicknames,braggingRights,clientData,phoneNumbers,sipAddresses,biographies,locations,birthdays,interests,userDefined,occupations,locales,relations,memberships,organizations,miscKeywords,addresses,imClients,calendarUrls,externalIds,residences,fileAses,genders,skills,resourceName,names,etag",
+"w people.people.updateContactPhoto PATCH people:/v1/{resourceName*}:updateContactPhoto +photoBytes,sources,personFields"
+],
+"Docs":[
+"d docs.documents.batchUpdate POST docs:/v1/documents/{documentId}:batchUpdate +requests,writeControl",
+"w docs.documents.create POST docs:/v1/documents +inlineObjects,tabs,commentsViewMode,suggestions,suggestedNamedStylesChanges,comments,title,footers,headers,documentId,suggestionsViewMode,body,positionedObjects,revisionId,lists,namedRanges,documentStyle,namedStyles,suggestedDocumentStyleChanges,footnotes",
+"r docs.documents.get GET docs:/v1/documents/{documentId} ?includeTabsContent,suggestionsViewMode,commentsViewMode"
+],
+"Drive":[
+"r drive.about.get GET drive:/drive/v3/about",
+"r drive.apps.get GET drive:/drive/v3/apps/{appId}",
+"r drive.apps.list GET drive:/drive/v3/apps ?languageCode,appFilterMimeTypes,appFilterExtensions",
+"r drive.changes.getStartPageToken GET drive:/drive/v3/changes/startPageToken ?driveId,supportsAllDrives",
+"r drive.changes.list GET drive:/drive/v3/changes ?includeLabels,spaces,includeCorpusRemovals,pageToken!,supportsAllDrives,driveId,pageSize,restrictToMyDrive,includeRemoved,includeItemsFromAllDrives,includePermissionsForView",
+"s drive.comments.create POST drive:/drive/v3/files/{fileId}/comments +author,resolved,modifiedTime,deleted,htmlContent,kind,quotedFileContent,content,replies,anchor,id,createdTime",
+"d drive.comments.delete DELETE drive:/drive/v3/files/{fileId}/comments/{commentId}",
+"r drive.comments.get GET drive:/drive/v3/files/{fileId}/comments/{commentId} ?includeDeleted",
+"r drive.comments.list GET drive:/drive/v3/files/{fileId}/comments ?pageSize,pageToken,includeDeleted,startModifiedTime",
+"w drive.comments.update PATCH drive:/drive/v3/files/{fileId}/comments/{commentId} +author,resolved,modifiedTime,deleted,htmlContent,kind,quotedFileContent,content,replies,anchor,id,createdTime",
+"w drive.drives.create POST drive:/drive/v3/drives ?requestId! +name,colorRgb,createdTime,restrictions,themeId,kind,backgroundImageLink,capabilities,orgUnitId,backgroundImageFile,hidden,id",
+"d drive.drives.delete DELETE drive:/drive/v3/drives/{driveId} ?allowItemDeletion,useDomainAdminAccess",
+"r drive.drives.get GET drive:/drive/v3/drives/{driveId} ?useDomainAdminAccess",
+"w drive.drives.hide POST drive:/drive/v3/drives/{driveId}/hide",
+"r drive.drives.list GET drive:/drive/v3/drives ?pageToken,pageSize,useDomainAdminAccess,q",
+"w drive.drives.unhide POST drive:/drive/v3/drives/{driveId}/unhide",
+"w drive.drives.update PATCH drive:/drive/v3/drives/{driveId} ?useDomainAdminAccess +name,colorRgb,createdTime,restrictions,themeId,kind,backgroundImageLink,capabilities,orgUnitId,backgroundImageFile,hidden,id",
+"w drive.files.copy POST drive:/drive/v3/files/{fileId}/copy ?includeLabels,copyComments,includePermissionsForView,keepRevisionForever,ignoreDefaultVisibility,ocrLanguage,supportsAllDrives +properties,linkShareMetadata,explicitlyTrashed,sharedWithMeTime,name,originalFilename,folderColorRgb,modifiedByMe,mimeType,thumbnailLink,copyRequiresWriterPermission,fullFileExtension,spaces,kind,viewersCanCopyContent,resourceKey,trashed,contentRestrictions,sha256Checksum,driveId,permissions,hasAugmentedPermissions,teamDriveId,webViewLink,sha1Checksum,quotaBytesUsed,starred,labelInfo,viewedByMeTime,createdTime,capabilities,description,iconLink,sharingUser,version,permissionIds,thumbnailVersion,contentHints,modifiedByMeTime,downloadRestrictions",
+"w drive.files.create POST drive:/drive/v3/files ?supportsAllDrives,includePermissionsForView,useContentAsIndexableText,includeLabels,keepRevisionForever,ignoreDefaultVisibility,ocrLanguage +properties,linkShareMetadata,explicitlyTrashed,sharedWithMeTime,name,originalFilename,folderColorRgb,modifiedByMe,mimeType,thumbnailLink,copyRequiresWriterPermission,fullFileExtension,spaces,kind,viewersCanCopyContent,resourceKey,trashed,contentRestrictions,sha256Checksum,driveId,permissions,hasAugmentedPermissions,teamDriveId,webViewLink,sha1Checksum,quotaBytesUsed,starred,labelInfo,viewedByMeTime,createdTime,capabilities,description,iconLink,sharingUser,version,permissionIds,thumbnailVersion,contentHints,modifiedByMeTime,downloadRestrictions",
+"d drive.files.delete DELETE drive:/drive/v3/files/{fileId} ?supportsAllDrives",
+"r drive.files.download POST drive:/drive/v3/files/{fileId}/download ?mimeType,revisionId",
+"d drive.files.emptyTrash DELETE drive:/drive/v3/files/trash ?driveId",
+"r drive.files.export GET drive:/drive/v3/files/{fileId}/export ?mimeType!",
+"r drive.files.generateIds GET drive:/drive/v3/files/generateIds ?space,count,type",
+"r drive.files.get GET drive:/drive/v3/files/{fileId} ?acknowledgeAbuse,includeLabels,supportsAllDrives,includePermissionsForView",
+"r drive.files.list GET drive:/drive/v3/files ?driveId,corpora,includePermissionsForView,includeItemsFromAllDrives,q,orderBy,pageSize,spaces,pageToken,includeLabels,supportsAllDrives",
+"r drive.files.listLabels GET drive:/drive/v3/files/{fileId}/listLabels ?maxResults,pageToken",
+"w drive.files.modifyLabels POST drive:/drive/v3/files/{fileId}/modifyLabels +kind,labelModifications",
+"w drive.files.update PATCH drive:/drive/v3/files/{fileId} ?ocrLanguage,keepRevisionForever,useContentAsIndexableText,includePermissionsForView,supportsAllDrives,removeParents,addParents,includeLabels +properties,linkShareMetadata,explicitlyTrashed,sharedWithMeTime,name,originalFilename,folderColorRgb,modifiedByMe,mimeType,thumbnailLink,copyRequiresWriterPermission,fullFileExtension,spaces,kind,viewersCanCopyContent,resourceKey,trashed,contentRestrictions,sha256Checksum,driveId,permissions,hasAugmentedPermissions,teamDriveId,webViewLink,sha1Checksum,quotaBytesUsed,starred,labelInfo,viewedByMeTime,createdTime,capabilities,description,iconLink,sharingUser,version,permissionIds,thumbnailVersion,contentHints,modifiedByMeTime,downloadRestrictions",
+"r drive.operations.get GET drive:/drive/v3/operations/{name}",
+"x drive.permissions.create POST drive:/drive/v3/files/{fileId}/permissions ?sendNotificationEmail,emailMessage,supportsAllDrives,moveToNewOwnersRoot,useDomainAdminAccess,transferOwnership +expirationTime,deleted,role,id,view,type,kind,pendingOwner,displayName,inheritedPermissionsDisabled,photoLink,allowFileDiscovery",
+"x drive.permissions.delete DELETE drive:/drive/v3/files/{fileId}/permissions/{permissionId} ?supportsAllDrives,useDomainAdminAccess",
+"r drive.permissions.get GET drive:/drive/v3/files/{fileId}/permissions/{permissionId} ?useDomainAdminAccess,supportsAllDrives",
+"r drive.permissions.list GET drive:/drive/v3/files/{fileId}/permissions ?includePermissionsForView,useDomainAdminAccess,supportsAllDrives,pageToken,pageSize",
+"x drive.permissions.update PATCH drive:/drive/v3/files/{fileId}/permissions/{permissionId} ?useDomainAdminAccess,supportsAllDrives,removeExpiration,transferOwnership +expirationTime,deleted,role,id,view,type,kind,pendingOwner,displayName,inheritedPermissionsDisabled,photoLink,allowFileDiscovery",
+"s drive.replies.create POST drive:/drive/v3/files/{fileId}/comments/{commentId}/replies +htmlContent,deleted,createdTime,content,action,author,id,kind,modifiedTime",
+"d drive.replies.delete DELETE drive:/drive/v3/files/{fileId}/comments/{commentId}/replies/{replyId}",
+"r drive.replies.get GET drive:/drive/v3/files/{fileId}/comments/{commentId}/replies/{replyId} ?includeDeleted",
+"r drive.replies.list GET drive:/drive/v3/files/{fileId}/comments/{commentId}/replies ?pageToken,includeDeleted,pageSize",
+"w drive.replies.update PATCH drive:/drive/v3/files/{fileId}/comments/{commentId}/replies/{replyId} +htmlContent,deleted,createdTime,content,action,author,id,kind,modifiedTime",
+"d drive.revisions.delete DELETE drive:/drive/v3/files/{fileId}/revisions/{revisionId}",
+"r drive.revisions.get GET drive:/drive/v3/files/{fileId}/revisions/{revisionId} ?acknowledgeAbuse",
+"r drive.revisions.list GET drive:/drive/v3/files/{fileId}/revisions ?pageToken,pageSize",
+"w drive.revisions.update PATCH drive:/drive/v3/files/{fileId}/revisions/{revisionId} +mimeType,size,modifiedTime,publishedLink,publishedOutsideDomain,originalFilename,exportLinks,publishAuto,kind,published,md5Checksum,id,keepForever,lastModifyingUser",
+"w drive.teamdrives.create POST drive:/drive/v3/teamdrives ?requestId! +id,restrictions,themeId,colorRgb,name,orgUnitId,capabilities,backgroundImageFile,kind,backgroundImageLink,createdTime",
+"d drive.teamdrives.delete DELETE drive:/drive/v3/teamdrives/{teamDriveId}",
+"r drive.teamdrives.get GET drive:/drive/v3/teamdrives/{teamDriveId} ?useDomainAdminAccess",
+"r drive.teamdrives.list GET drive:/drive/v3/teamdrives ?pageToken,pageSize,q,useDomainAdminAccess",
+"w drive.teamdrives.update PATCH drive:/drive/v3/teamdrives/{teamDriveId} ?useDomainAdminAccess +id,restrictions,themeId,colorRgb,name,orgUnitId,capabilities,backgroundImageFile,kind,backgroundImageLink,createdTime"
+],
+"Mail":[
+"w gmail.users.drafts.create POST gmail:/gmail/v1/users/{userId}/drafts +id,message",
+"d gmail.users.drafts.delete DELETE gmail:/gmail/v1/users/{userId}/drafts/{id}",
+"r gmail.users.drafts.get GET gmail:/gmail/v1/users/{userId}/drafts/{id} ?format",
+"r gmail.users.drafts.list GET gmail:/gmail/v1/users/{userId}/drafts ?includeSpamTrash,q,maxResults,pageToken",
+"s gmail.users.drafts.send POST gmail:/gmail/v1/users/{userId}/drafts/send +id,message",
+"w gmail.users.drafts.update PUT gmail:/gmail/v1/users/{userId}/drafts/{id} +id,message",
+"r gmail.users.getProfile GET gmail:/gmail/v1/users/{userId}/profile",
+"r gmail.users.history.list GET gmail:/gmail/v1/users/{userId}/history ?labelId,pageToken,startHistoryId,historyTypes,maxResults",
+"w gmail.users.labels.create POST gmail:/gmail/v1/users/{userId}/labels +messagesTotal,type,messageListVisibility,labelListVisibility,color,threadsTotal,messagesUnread,threadsUnread,name,id",
+"d gmail.users.labels.delete DELETE gmail:/gmail/v1/users/{userId}/labels/{id}",
+"r gmail.users.labels.get GET gmail:/gmail/v1/users/{userId}/labels/{id}",
+"r gmail.users.labels.list GET gmail:/gmail/v1/users/{userId}/labels",
+"w gmail.users.labels.patch PATCH gmail:/gmail/v1/users/{userId}/labels/{id} +messagesTotal,type,messageListVisibility,labelListVisibility,color,threadsTotal,messagesUnread,threadsUnread,name,id",
+"w gmail.users.labels.update PUT gmail:/gmail/v1/users/{userId}/labels/{id} +messagesTotal,type,messageListVisibility,labelListVisibility,color,threadsTotal,messagesUnread,threadsUnread,name,id",
+"r gmail.users.messages.attachments.get GET gmail:/gmail/v1/users/{userId}/messages/{messageId}/attachments/{id}",
+"d gmail.users.messages.batchDelete POST gmail:/gmail/v1/users/{userId}/messages/batchDelete +ids",
+"w gmail.users.messages.batchModify POST gmail:/gmail/v1/users/{userId}/messages/batchModify +removeClassificationLabelIds,ids,addClassificationLabels,addLabelIds,removeLabelIds",
+"d gmail.users.messages.delete DELETE gmail:/gmail/v1/users/{userId}/messages/{id}",
+"r gmail.users.messages.get GET gmail:/gmail/v1/users/{userId}/messages/{id} ?metadataHeaders,format",
+"w gmail.users.messages.import POST gmail:/gmail/v1/users/{userId}/messages/import ?internalDateSource,processForCalendar,deleted,neverMarkSpam +labelIds,raw,threadId,classificationLabelValues,internalDate,sizeEstimate,payload,id,snippet,historyId",
+"w gmail.users.messages.insert POST gmail:/gmail/v1/users/{userId}/messages ?deleted,internalDateSource +labelIds,raw,threadId,classificationLabelValues,internalDate,sizeEstimate,payload,id,snippet,historyId",
+"r gmail.users.messages.list GET gmail:/gmail/v1/users/{userId}/messages ?q,pageToken,labelIds,includeSpamTrash,maxResults",
+"w gmail.users.messages.modify POST gmail:/gmail/v1/users/{userId}/messages/{id}/modify +removeLabelIds,addClassificationLabels,removeClassificationLabelIds,addLabelIds",
+"s gmail.users.messages.send POST gmail:/gmail/v1/users/{userId}/messages/send +labelIds,raw,threadId,classificationLabelValues,internalDate,sizeEstimate,payload,id,snippet,historyId",
+"d gmail.users.messages.trash POST gmail:/gmail/v1/users/{userId}/messages/{id}/trash",
+"d gmail.users.messages.untrash POST gmail:/gmail/v1/users/{userId}/messages/{id}/untrash",
+"x gmail.users.settings.delegates.create POST gmail:/gmail/v1/users/{userId}/settings/delegates +delegateEmail,verificationStatus",
+"x gmail.users.settings.delegates.delete DELETE gmail:/gmail/v1/users/{userId}/settings/delegates/{delegateEmail}",
+"x gmail.users.settings.delegates.get GET gmail:/gmail/v1/users/{userId}/settings/delegates/{delegateEmail}",
+"x gmail.users.settings.delegates.list GET gmail:/gmail/v1/users/{userId}/settings/delegates",
+"x gmail.users.settings.filters.create POST gmail:/gmail/v1/users/{userId}/settings/filters +id,action,criteria",
+"x gmail.users.settings.filters.delete DELETE gmail:/gmail/v1/users/{userId}/settings/filters/{id}",
+"r gmail.users.settings.filters.get GET gmail:/gmail/v1/users/{userId}/settings/filters/{id}",
+"r gmail.users.settings.filters.list GET gmail:/gmail/v1/users/{userId}/settings/filters",
+"x gmail.users.settings.forwardingAddresses.create POST gmail:/gmail/v1/users/{userId}/settings/forwardingAddresses +verificationStatus,forwardingEmail",
+"x gmail.users.settings.forwardingAddresses.delete DELETE gmail:/gmail/v1/users/{userId}/settings/forwardingAddresses/{forwardingEmail}",
+"x gmail.users.settings.forwardingAddresses.get GET gmail:/gmail/v1/users/{userId}/settings/forwardingAddresses/{forwardingEmail}",
+"x gmail.users.settings.forwardingAddresses.list GET gmail:/gmail/v1/users/{userId}/settings/forwardingAddresses",
+"x gmail.users.settings.getAutoForwarding GET gmail:/gmail/v1/users/{userId}/settings/autoForwarding",
+"r gmail.users.settings.getImap GET gmail:/gmail/v1/users/{userId}/settings/imap",
+"r gmail.users.settings.getLanguage GET gmail:/gmail/v1/users/{userId}/settings/language",
+"r gmail.users.settings.getPop GET gmail:/gmail/v1/users/{userId}/settings/pop",
+"r gmail.users.settings.getVacation GET gmail:/gmail/v1/users/{userId}/settings/vacation",
+"x gmail.users.settings.sendAs.create POST gmail:/gmail/v1/users/{userId}/settings/sendAs +smtpMsa,sendAsEmail,displayName,isPrimary,treatAsAlias,replyToAddress,verificationStatus,signature,isDefault",
+"x gmail.users.settings.sendAs.delete DELETE gmail:/gmail/v1/users/{userId}/settings/sendAs/{sendAsEmail}",
+"x gmail.users.settings.sendAs.get GET gmail:/gmail/v1/users/{userId}/settings/sendAs/{sendAsEmail}",
+"x gmail.users.settings.sendAs.list GET gmail:/gmail/v1/users/{userId}/settings/sendAs",
+"x gmail.users.settings.sendAs.patch PATCH gmail:/gmail/v1/users/{userId}/settings/sendAs/{sendAsEmail} +smtpMsa,sendAsEmail,displayName,isPrimary,treatAsAlias,replyToAddress,verificationStatus,signature,isDefault",
+"x gmail.users.settings.sendAs.update PUT gmail:/gmail/v1/users/{userId}/settings/sendAs/{sendAsEmail} +smtpMsa,sendAsEmail,displayName,isPrimary,treatAsAlias,replyToAddress,verificationStatus,signature,isDefault",
+"x gmail.users.settings.updateAutoForwarding PUT gmail:/gmail/v1/users/{userId}/settings/autoForwarding +enabled,emailAddress,disposition",
+"x gmail.users.settings.updateImap PUT gmail:/gmail/v1/users/{userId}/settings/imap +expungeBehavior,enabled,autoExpunge,maxFolderSize",
+"w gmail.users.settings.updateLanguage PUT gmail:/gmail/v1/users/{userId}/settings/language +displayLanguage",
+"x gmail.users.settings.updatePop PUT gmail:/gmail/v1/users/{userId}/settings/pop +accessWindow,disposition",
+"w gmail.users.settings.updateVacation PUT gmail:/gmail/v1/users/{userId}/settings/vacation +restrictToContacts,responseBodyHtml,responseBodyPlainText,restrictToDomain,enableAutoReply,startTime,responseSubject,endTime",
+"w gmail.users.stop POST gmail:/gmail/v1/users/{userId}/stop",
+"d gmail.users.threads.delete DELETE gmail:/gmail/v1/users/{userId}/threads/{id}",
+"r gmail.users.threads.get GET gmail:/gmail/v1/users/{userId}/threads/{id} ?format,metadataHeaders",
+"r gmail.users.threads.list GET gmail:/gmail/v1/users/{userId}/threads ?maxResults,labelIds,includeSpamTrash,pageToken,q",
+"w gmail.users.threads.modify POST gmail:/gmail/v1/users/{userId}/threads/{id}/modify +removeLabelIds,addLabelIds",
+"d gmail.users.threads.trash POST gmail:/gmail/v1/users/{userId}/threads/{id}/trash",
+"d gmail.users.threads.untrash POST gmail:/gmail/v1/users/{userId}/threads/{id}/untrash"
+],
+"Sheets":[
+"w sheets.spreadsheets.batchUpdate POST sheets:/v4/spreadsheets/{spreadsheetId}:batchUpdate +responseIncludeGridData,includeSpreadsheetInResponse,commentsViewMode,requests,responseRanges",
+"w sheets.spreadsheets.create POST sheets:/v4/spreadsheets +sheets,namedRanges,spreadsheetId,dataSources,spreadsheetUrl,commentsViewMode,developerMetadata,properties,comments",
+"r sheets.spreadsheets.developerMetadata.get GET sheets:/v4/spreadsheets/{spreadsheetId}/developerMetadata/{metadataId}",
+"w sheets.spreadsheets.developerMetadata.search POST sheets:/v4/spreadsheets/{spreadsheetId}/developerMetadata:search +dataFilters",
+"r sheets.spreadsheets.get GET sheets:/v4/spreadsheets/{spreadsheetId} ?includeGridData,commentsViewMode,excludeTablesInBandedRanges,ranges",
+"r sheets.spreadsheets.getByDataFilter POST sheets:/v4/spreadsheets/{spreadsheetId}:getByDataFilter +commentsViewMode,excludeTablesInBandedRanges,dataFilters,includeGridData",
+"w sheets.spreadsheets.sheets.copyTo POST sheets:/v4/spreadsheets/{spreadsheetId}/sheets/{sheetId}:copyTo +destinationSpreadsheetId",
+"w sheets.spreadsheets.values.append POST sheets:/v4/spreadsheets/{spreadsheetId}/values/{range}:append ?responseValueRenderOption,valueInputOption,insertDataOption,includeValuesInResponse,responseDateTimeRenderOption +range,values,majorDimension",
+"d sheets.spreadsheets.values.batchClear POST sheets:/v4/spreadsheets/{spreadsheetId}/values:batchClear +ranges",
+"d sheets.spreadsheets.values.batchClearByDataFilter POST sheets:/v4/spreadsheets/{spreadsheetId}/values:batchClearByDataFilter +dataFilters",
+"r sheets.spreadsheets.values.batchGet GET sheets:/v4/spreadsheets/{spreadsheetId}/values:batchGet ?valueRenderOption,dateTimeRenderOption,majorDimension,ranges",
+"r sheets.spreadsheets.values.batchGetByDataFilter POST sheets:/v4/spreadsheets/{spreadsheetId}/values:batchGetByDataFilter +dateTimeRenderOption,majorDimension,valueRenderOption,dataFilters",
+"w sheets.spreadsheets.values.batchUpdate POST sheets:/v4/spreadsheets/{spreadsheetId}/values:batchUpdate +responseDateTimeRenderOption,valueInputOption,responseValueRenderOption,data,includeValuesInResponse",
+"w sheets.spreadsheets.values.batchUpdateByDataFilter POST sheets:/v4/spreadsheets/{spreadsheetId}/values:batchUpdateByDataFilter +data,responseDateTimeRenderOption,includeValuesInResponse,valueInputOption,responseValueRenderOption",
+"d sheets.spreadsheets.values.clear POST sheets:/v4/spreadsheets/{spreadsheetId}/values/{range}:clear +*",
+"r sheets.spreadsheets.values.get GET sheets:/v4/spreadsheets/{spreadsheetId}/values/{range} ?dateTimeRenderOption,valueRenderOption,majorDimension",
+"w sheets.spreadsheets.values.update PUT sheets:/v4/spreadsheets/{spreadsheetId}/values/{range} ?includeValuesInResponse,responseDateTimeRenderOption,valueInputOption,responseValueRenderOption +range,values,majorDimension"
+],
+"Slides":[
+"d slides.presentations.batchUpdate POST slides:/v1/presentations/{presentationId}:batchUpdate +writeControl,requests",
+"w slides.presentations.create POST slides:/v1/presentations +masters,layouts,revisionId,locale,presentationId,slides,comments,title,pageSize,commentsViewMode,notesMaster",
+"r slides.presentations.get GET slides:/v1/presentations/{presentationId*} ?commentsViewMode",
+"r slides.presentations.pages.get GET slides:/v1/presentations/{presentationId}/pages/{pageObjectId} ?commentsViewMode",
+"r slides.presentations.pages.getThumbnail GET slides:/v1/presentations/{presentationId}/pages/{pageObjectId}/thumbnail ?thumbnailProperties.thumbnailSize,thumbnailProperties.mimeType"
+],
+"Tasks":[
+"d tasks.tasklists.delete DELETE tasks:/tasks/v1/users/@me/lists/{tasklist}",
+"r tasks.tasklists.get GET tasks:/tasks/v1/users/@me/lists/{tasklist}",
+"w tasks.tasklists.insert POST tasks:/tasks/v1/users/@me/lists +title,etag,id",
+"r tasks.tasklists.list GET tasks:/tasks/v1/users/@me/lists ?pageToken,maxResults",
+"w tasks.tasklists.patch PATCH tasks:/tasks/v1/users/@me/lists/{tasklist} +title,etag,id",
+"w tasks.tasklists.update PUT tasks:/tasks/v1/users/@me/lists/{tasklist} +title,etag,id",
+"d tasks.tasks.clear POST tasks:/tasks/v1/lists/{tasklist}/clear",
+"d tasks.tasks.delete DELETE tasks:/tasks/v1/lists/{tasklist}/tasks/{task}",
+"r tasks.tasks.get GET tasks:/tasks/v1/lists/{tasklist}/tasks/{task}",
+"w tasks.tasks.insert POST tasks:/tasks/v1/lists/{tasklist}/tasks ?previous,parent +completed,hidden,deleted,id,status,notes,due,deadline,etag,title",
+"r tasks.tasks.list GET tasks:/tasks/v1/lists/{tasklist}/tasks ?showDeleted,showAssigned,showHidden,updatedMin,maxResults,pageToken,dueMax,completedMax,dueMin,completedMin,showCompleted",
+"w tasks.tasks.move POST tasks:/tasks/v1/lists/{tasklist}/tasks/{task}/move ?parent,destinationTasklist,previous",
+"w tasks.tasks.patch PATCH tasks:/tasks/v1/lists/{tasklist}/tasks/{task} +completed,hidden,deleted,id,status,notes,due,deadline,etag,title",
+"w tasks.tasks.update PUT tasks:/tasks/v1/lists/{tasklist}/tasks/{task} +completed,hidden,deleted,id,status,notes,due,deadline,etag,title"
+]
+}
+}

@@ -1,0 +1,58 @@
+{
+"id":"adguard",
+"title":"AdGuard Home",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:3000",
+"base":"/control",
+"user":"User",
+"secret":"Password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"notes":"filtering.set_rules replaces all own rules: read filtering.status first and send the full list.",
+"check":{
+"op":"status",
+"show":"/version"
+},
+"ops":{
+"Clients, DHCP and settings":[
+"w clients.add POST /clients/add +name!,ids!",
+"r clients.list GET /clients",
+"d clients.delete POST /clients/delete +name!",
+"d dhcp.remove_static POST /dhcp/remove_static_lease +mac!,ip!,hostname",
+"r dhcp.status GET /dhcp/status",
+"r dns.info GET /dns_info",
+"w clients.update POST /clients/update +name!,data!",
+"w dhcp.add_static POST /dhcp/add_static_lease +mac!,ip!,hostname",
+"x access.list GET /access/list",
+"x access.set POST /access/set +*",
+"x dns.config POST /dns_config +*"
+],
+"Filtering":[
+"d filtering.remove_list POST /filtering/remove_url +url!,whitelist",
+"d parental.disable POST /parental/disable",
+"d protection POST /protection +enabled!,duration",
+"d rewrites.delete POST /rewrite/delete +domain!,answer!",
+"d safebrowsing.disable POST /safebrowsing/disable",
+"r filtering.check GET /filtering/check_host ?name!",
+"r filtering.status GET /filtering/status",
+"w rewrites.add POST /rewrite/add +domain!,answer!",
+"r rewrites.list GET /rewrite/list",
+"r services.blocked GET /blocked_services/get",
+"w services.set PUT /blocked_services/update +ids!,schedule",
+"w filtering.add_list POST /filtering/add_url +name!,url!,whitelist",
+"w filtering.refresh POST /filtering/refresh +whitelist",
+"w filtering.set_rules POST /filtering/set_rules +rules!",
+"w parental.enable POST /parental/enable",
+"w safebrowsing.enable POST /safebrowsing/enable"
+],
+"Statistics and queries":[
+"d querylog.clear POST /querylog_clear",
+"r querylog GET /querylog ?search,limit,older_than,response_status",
+"r stats GET /stats",
+"r status GET /status"
+]
+}
+}

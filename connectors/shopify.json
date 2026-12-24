@@ -1,0 +1,104 @@
+{
+"id":"shopify",
+"title":"Shopify",
+"cat":"Business and money",
+"address":"https://example.myshopify.com",
+"secret":"Admin API access token",
+"auth":{
+"headers":{
+"X-Shopify-Access-Token":"{secret}"
+}
+},
+"error":{
+"list":"/errors"
+},
+"setup":"Settings, Apps and sales channels, Develop apps.",
+"notes":"graphql reaches the whole Admin API.",
+"check":{
+"op":"shop",
+"show":"/data/shop/name"
+},
+"custom":[
+{
+"n":"shop",
+"k":"r",
+"a":"Shop",
+"d":"About the shop",
+"m":"POST",
+"p":"/admin/api/2026-01/graphql.json",
+"b":{
+"query":{
+"=":"{shop{name email currencyCode plan{displayName}}}"
+}
+}
+},
+{
+"n":"orders",
+"k":"r",
+"a":"Shop",
+"d":"Latest orders. words uses the Shopify search",
+"m":"POST",
+"p":"/admin/api/2026-01/graphql.json",
+"args":"words",
+"b":{
+"query":{
+"=":"query($q:String){orders(first:30,reverse:true,query:$q){nodes{id name createdAt displayFinancialStatus displayFulfillmentStatus totalPriceSet{shopMoney{amount currencyCode}} customer{displayName}}}}"
+},
+"variables":{
+"q":"{words}"
+}
+}
+},
+{
+"n":"products",
+"k":"r",
+"a":"Shop",
+"d":"Products",
+"m":"POST",
+"p":"/admin/api/2026-01/graphql.json",
+"args":"words",
+"b":{
+"query":{
+"=":"query($q:String){products(first:50,query:$q){nodes{id title status totalInventory variants(first:10){nodes{id title price inventoryQuantity}}}}}"
+},
+"variables":{
+"q":"{words}"
+}
+}
+},
+{
+"n":"graphql",
+"k":"x",
+"a":"Everything else",
+"d":"Any GraphQL query or change. Put the query in text",
+"m":"POST",
+"p":"/admin/api/2026-01/graphql.json",
+"args":"text!,variables",
+"b":{
+"query":"{text}",
+"variables":"{variables:json}"
+},
+"by":[
+"{text}"
+],
+"byrules":[
+[
+"x",
+"\\bmutation\\b.*(member|token|apikey|webhook|permission|invite|user(create|update|delete|add|remove)|(create|update|delete|add|remove)[a-z]*user)"
+],
+[
+"d",
+"\\bmutation\\b.*(delete|archive|remove|trash|unlink|stop|reboot|restart|shutdown|poweroff|reset)"
+],
+[
+"w",
+"\\bmutation\\b"
+],
+[
+"r",
+"."
+]
+]
+}
+]
+}

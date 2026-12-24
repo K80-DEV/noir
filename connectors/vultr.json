@@ -1,0 +1,40 @@
+{
+"id":"vultr",
+"title":"Vultr",
+"cat":"Servers and containers",
+"base":"https://api.vultr.com/v2",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"account",
+"show":"/account/name"
+},
+"ops":{
+"Network and DNS":[
+"r domains.list GET /domains",
+"w records.create POST /domains/{domain}/records +name!,type!,data!,ttl,priority",
+"d records.delete DELETE /domains/{domain}/records/{id}",
+"r records.list GET /domains/{domain}/records",
+"w records.update PATCH /domains/{domain}/records/{id} +name,data,ttl",
+"x firewalls.list GET /firewalls"
+],
+"Servers":[
+"r account GET /account",
+"d instances.halt POST /instances/{id}/halt",
+"d instances.reboot POST /instances/{id}/reboot",
+"d instances.delete DELETE /instances/{id}",
+"r instances.get GET /instances/{id}",
+"r instances.list GET /instances ?per_page,label,region",
+"r plans GET /plans",
+"r regions GET /regions",
+"w snapshots.create POST /snapshots +instance_id!,description",
+"r snapshots.list GET /snapshots",
+"w instances.start POST /instances/{id}/start",
+"x instances.create POST /instances +region!,plan!,os_id,label,hostname"
+]
+}
+}

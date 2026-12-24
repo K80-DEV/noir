@@ -1,0 +1,34 @@
+{
+"id":"netlify",
+"title":"Netlify",
+"cat":"Development",
+"base":"https://api.netlify.com/api/v1",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://app.netlify.com/user/applications",
+"check":{
+"op":"user",
+"show":"/email"
+},
+"ops":{
+"Sites and deploys":[
+"d deploys.cancel POST /deploys/{deploy_id}/cancel",
+"d deploys.restore POST /sites/{site_id}/deploys/{deploy_id}/restore",
+"r deploys.get GET /deploys/{deploy_id}",
+"r deploys.list GET /sites/{site_id}/deploys ?page,per_page",
+"r forms.entries GET /forms/{form_id}/submissions",
+"r forms.list GET /sites/{site_id}/forms",
+"d sites.delete DELETE /sites/{site_id}",
+"r sites.get GET /sites/{site_id}",
+"r sites.list GET /sites ?name,filter,page,per_page",
+"w sites.update PATCH /sites/{site_id} +*",
+"r user GET /user",
+"w builds.create POST /sites/{site_id}/builds +clear_cache",
+"x env.list GET /accounts/{account_id}/env ?site_id"
+]
+}
+}

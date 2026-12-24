@@ -1,0 +1,51 @@
+{
+"id":"pbs",
+"title":"Proxmox Backup Server",
+"cat":"Servers and containers",
+"address":"https://192.168.1.6:8007",
+"base":"/api2/json",
+"user":"Token ID (user@realm!name)",
+"secret":"Token secret",
+"auth":{
+"headers":{
+"Authorization":"PBSAPIToken={user}:{secret}"
+}
+},
+"setup":"Configuration, Access control, API token. Then give the token permissions.",
+"check":{
+"op":"version",
+"show":"/data/version"
+},
+"ops":{
+"Backups":[
+"d gc POST /admin/datastore/{store}/gc",
+"d prune POST /admin/datastore/{store}/prune +backup-type!,backup-id!,keep-last,keep-daily,keep-weekly,keep-monthly,dry-run",
+"r datastores.list GET /admin/datastore",
+"r datastores.status GET /admin/datastore/{store}/status",
+"r datastores.usage GET /status/datastore-usage",
+"r groups.list GET /admin/datastore/{store}/groups ?ns",
+"d snapshots.delete DELETE /admin/datastore/{store}/snapshots ?ns,backup-type!,backup-id!,backup-time!",
+"r snapshots.list GET /admin/datastore/{store}/snapshots ?ns,backup-type,backup-id",
+"w verify POST /admin/datastore/{store}/verify +ignore-verified,outdated-after"
+],
+"Jobs":[
+"r prune.list GET /admin/prune",
+"r sync.list GET /admin/sync",
+"r verify.list GET /admin/verify",
+"w sync.run POST /admin/sync/{id}/run",
+"w verify.run POST /admin/verify/{id}/run"
+],
+"Server":[
+"d tasks.stop DELETE /nodes/localhost/tasks/{upid}",
+"r status GET /nodes/localhost/status",
+"r tasks.list GET /nodes/localhost/tasks ?limit,running,errors,typefilter",
+"r tasks.log GET /nodes/localhost/tasks/{upid}/log ?limit,start",
+"r tasks.status GET /nodes/localhost/tasks/{upid}/status",
+"r version GET /version"
+],
+"Users and access":[
+"x remotes.list GET /config/remote",
+"x users.list GET /access/users"
+]
+}
+}

@@ -1,0 +1,92 @@
+{
+"id":"kanboard",
+"title":"Kanboard",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:8080",
+"user":"User (jsonrpc for the application token)",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"error":{
+"one":"/error",
+"message":"/error/message"
+},
+"setup":"Settings, API shows the application token; its user is jsonrpc.",
+"notes":"call runs any Kanboard method, such as getAllProjects, getAllTasks {\"project_id\":1,\"status_id\":1}, createTask {\"title\":\"…\",\"project_id\":1}, moveTaskPosition, closeTask, createComment.",
+"check":{
+"op":"version",
+"show":"/result"
+},
+"custom":[
+{
+"n":"version",
+"k":"r",
+"a":"Boards",
+"d":"Version",
+"m":"POST",
+"p":"/jsonrpc.php",
+"b":{
+"jsonrpc":"2.0",
+"id":1,
+"method":"getVersion"
+}
+},
+{
+"n":"projects",
+"k":"r",
+"a":"Boards",
+"d":"List projects",
+"m":"POST",
+"p":"/jsonrpc.php",
+"b":{
+"jsonrpc":"2.0",
+"id":1,
+"method":"getAllProjects"
+},
+"pick":"/result"
+},
+{
+"n":"call",
+"k":"x",
+"a":"Boards",
+"d":"Any Kanboard method",
+"m":"POST",
+"p":"/jsonrpc.php",
+"args":"method!,values",
+"b":{
+"jsonrpc":"2.0",
+"id":1,
+"method":"{method}",
+"params":"{values:json}"
+},
+"by":[
+"{method}"
+],
+"byrules":[
+[
+"x",
+"user|group|role|token|permission|member"
+],
+[
+"d",
+"^(remove|disable|close)"
+],
+[
+"r",
+"^(get|search|is|has)"
+],
+[
+"s",
+"comment"
+],
+[
+"w",
+"."
+]
+]
+}
+]
+}

@@ -1,0 +1,33 @@
+{
+"id":"frigate",
+"title":"Frigate",
+"cat":"Home",
+"address":"http://192.168.1.10:5000",
+"drop":"^(thumbnail|data)$",
+"setup":"Port 5000 has no login and belongs only on your own network.",
+"check":{
+"op":"config",
+"show":"/version"
+},
+"ops":{
+"Cameras and events":[
+"r config GET /config",
+"d restart POST /restart",
+"d events.delete DELETE /events/{id}",
+"r events.get GET /events/{id}",
+"r events.list GET /events ?cameras,labels,zones,after,before,limit,min_score,has_clip,in_progress",
+"r events.search GET /events/search ?query,cameras,limit,search_type",
+"r logs GET /logs/{service}",
+"r recordings GET /{camera}/recordings/summary",
+"r review.list GET /review ?cameras,severity,after,before,limit,reviewed",
+"r review.summary GET /review/summary",
+"r stats GET /stats",
+"r timeline GET /timeline ?source_id,limit",
+"r version GET /version",
+"w events.description POST /events/{id}/description +description!",
+"w events.label POST /events/{id}/sub_label +subLabel!",
+"w events.retain POST /events/{id}/retain",
+"x config.save POST /config/save ?save_option!"
+]
+}
+}

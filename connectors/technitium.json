@@ -1,0 +1,57 @@
+{
+"id":"technitium",
+"title":"Technitium DNS",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:5380",
+"base":"/api",
+"secret":"API token",
+"auth":{
+"query":{
+"token":"{secret}"
+}
+},
+"gets":true,
+"strict":true,
+"error":{
+"eq":[
+"/status",
+"ok"
+],
+"message":"/errorMessage"
+},
+"setup":"Your user menu, Create API token.",
+"notes":"Here even changes are GET requests.",
+"check":{
+"op":"dhcp.leases",
+"show":"/status"
+},
+"ops":{
+"Blocking and cache":[
+"r allowed.list GET /allowed/list ?domain",
+"r blocked.list GET /blocked/list ?domain",
+"d allowed.add GET /allowed/add ?domain!",
+"d blocked.delete GET /blocked/delete ?domain!",
+"d cache.flush GET /cache/flush",
+"r stats GET /dashboard/stats/get ?type",
+"w blocked.add GET /blocked/add ?domain!"
+],
+"DHCP and settings":[
+"r dhcp.leases GET /dhcp/leases/list",
+"r dhcp.scopes GET /dhcp/scopes/list",
+"r logs.list GET /logs/list",
+"r dns.resolve GET /dnsClient/resolve ?server!,domain!,type!,protocol",
+"x settings.get GET /settings/get",
+"x settings.set POST /settings/set ?*"
+],
+"Zones and records":[
+"d records.delete GET /zones/records/delete ?domain!,zone,type!,ipAddress,cname,text,exchange,ptr",
+"d zones.delete GET /zones/delete ?zone!",
+"d zones.disable GET /zones/disable ?zone!",
+"r records.get GET /zones/records/get ?domain!,zone,listZone",
+"w records.add GET /zones/records/add ?domain!,zone,type!,ttl,overwrite,ipAddress,cname,text,exchange,preference,ptr",
+"w zones.create GET /zones/create ?zone!,type!",
+"w zones.enable GET /zones/enable ?zone!",
+"r zones.list GET /zones/list"
+]
+}
+}

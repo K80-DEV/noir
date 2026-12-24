@@ -1,0 +1,34 @@
+{
+"id":"komga",
+"title":"Komga",
+"cat":"Media",
+"address":"http://192.168.1.10:25600",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-API-Key":"{secret}"
+}
+},
+"check":{
+"op":"me",
+"show":"/email"
+},
+"ops":{
+"Library":[
+"r books.get GET /v1/books/{id}",
+"r books.ondeck GET /v1/books/ondeck",
+"r collections.list GET /v1/collections",
+"d progress.delete DELETE /v1/books/{id}/read-progress",
+"r libraries.list GET /v1/libraries",
+"r me GET /v2/users/me",
+"r books.search POST /v1/books/list ?page,size,sort +fullTextSearch,condition",
+"r series.search POST /v1/series/list ?page,size,sort +fullTextSearch,condition",
+"r series.books GET /v1/series/{id}/books ?page,size",
+"r series.get GET /v1/series/{id}",
+"w books.metadata PATCH /v1/books/{id}/metadata +*",
+"w libraries.scan POST /v1/libraries/{id}/scan ?deep",
+"w progress.set PATCH /v1/books/{id}/read-progress +page,completed"
+]
+}
+}

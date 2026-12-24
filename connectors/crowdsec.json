@@ -1,0 +1,24 @@
+{
+"id":"crowdsec",
+"title":"CrowdSec (local API)",
+"cat":"Network and DNS",
+"address":"http://127.0.0.1:8080",
+"base":"/v1",
+"secret":"Bouncer key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"setup":"Run cscli bouncers add noir.",
+"check":{
+"op":"decisions.list",
+"show":""
+},
+"ops":{
+"Decisions":[
+"r decisions.list GET /decisions ?ip,range,type,scopes,origins",
+"r decisions.stream GET /decisions/stream ?startup"
+]
+}
+}

@@ -1,0 +1,29 @@
+{
+"id":"uptimerobot",
+"title":"UptimeRobot",
+"cat":"Monitoring",
+"base":"https://api.uptimerobot.com/v3",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"user.me",
+"show":"/email"
+},
+"ops":{
+"Monitors":[
+"d monitors.pause POST /monitors/{id}/pause",
+"r incidents.list GET /incidents",
+"w monitors.create POST /monitors +friendlyName!,url!,type!,interval",
+"d monitors.delete DELETE /monitors/{id}",
+"r monitors.get GET /monitors/{id}",
+"r monitors.list GET /monitors ?limit,cursor,status",
+"w monitors.update PATCH /monitors/{id} +*",
+"r user.me GET /user/me",
+"w monitors.start POST /monitors/{id}/start"
+]
+}
+}

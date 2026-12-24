@@ -1,0 +1,33 @@
+{
+"id":"zammad",
+"title":"Zammad",
+"cat":"Business and money",
+"address":"https://support.example.com",
+"base":"/api/v1",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Token token={secret}"
+}
+},
+"check":{
+"op":"me",
+"show":"/login"
+},
+"ops":{
+"Tickets":[
+"r articles.list GET /ticket_articles/by_ticket/{id}",
+"d tickets.delete DELETE /tickets/{id}",
+"r me GET /users/me",
+"r organizations.list GET /organizations",
+"s articles.create POST /ticket_articles +ticket_id!,body!,type!,internal,to,subject",
+"s tickets.create POST /tickets +title!,group!,customer!,article!",
+"r tags GET /tags ?object!,o_id!",
+"r tickets.get GET /tickets/{id} ?expand",
+"r tickets.list GET /tickets ?page,per_page,expand",
+"r tickets.search GET /tickets/search ?query!,limit,expand",
+"w tickets.update PUT /tickets/{id} +state,priority,owner,group,title",
+"x users.search GET /users/search ?query!,limit"
+]
+}
+}

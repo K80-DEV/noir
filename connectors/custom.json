@@ -1,0 +1,17 @@
+{
+"id":"custom",
+"title":"Any other service",
+"cat":"Anything else",
+"address":"https://api.example.com/v1",
+"user":"Header or login (see below)",
+"secret":"Key, token or password",
+"optional":[
+"user",
+"secret"
+],
+"auth":{
+"custom":true
+},
+"setup":"For every service with a web API that is not in this list. What is in the first field decides how the key is sent: empty sends Authorization: Bearer KEY; a header name with a colon at the end, such as X-Api-Key:, sends that header; a name with a question mark at the front, such as ?api_key, puts it into the address; anything else is a user name.",
+"notes":"Only request exists here. The user can describe the service in the chat, or give you its documentation to read."
+}

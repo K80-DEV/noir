@@ -1,0 +1,121 @@
+{
+"id":"notion",
+"title":"Notion",
+"cat":"Tasks, notes and wikis",
+"base":"https://api.notion.com/v1",
+"secret":"Integration secret",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}",
+"Notion-Version":"2025-09-03"
+}
+},
+"drop":"^(object|request_id|public_url|avatar_url|annotations|href)$",
+"link":"https://www.notion.so/profile/integrations",
+"setup":"Create an internal integration, then open each page it may use and add it under Connections.",
+"notes":"A database has data sources; query those. page_read and page_append work with Markdown and are easier than blocks.",
+"check":{
+"op":"getSelf",
+"show":"/name"
+},
+"main":{
+"search":"Search pages and databases",
+"createPage":"New page",
+"updatePage":"Change the properties of a page, or put it in the trash",
+"getPageMarkdown":"Read a page as Markdown",
+"updatePageMarkdown":"Edit a page as Markdown",
+"queryDataSource":"Entries of a database",
+"getDatabase":"Database with its data sources",
+"createComment":"Comment"
+},
+"ops":{
+"Agents":[
+"w agentBatch POST /agents/batch +operations",
+"w cancelSession POST /sessions/{session_id}/cancel +event_id",
+"w chatWithAgent POST /agents/{agent_id}/chat ?verbose +message,attachments,metadata,prompt_context,thread_id",
+"w continueThread POST /threads/{thread_id}/continue +action_id,option_id,input",
+"w createExternalAgentStubVault POST /external_agent_stub/{agent_id}/vaults +name,credential,target",
+"d deleteAgent DELETE /agents/{agent_id}",
+"d deleteExternalAgentStubVault DELETE /external_agent_stub/{agent_id}/vaults/{vault_id}",
+"r getAgent GET /agents/{agent_id} ?verbose",
+"r getAsyncTask GET /async_tasks/{task_id}",
+"r getInsights GET /agents/{agent_id}/insights ?start_time,end_time",
+"r getPluginDirectory GET /ai/plugins/{id}",
+"r getSkillDirectory GET /ai/skills/{id}",
+"r listAgents GET /agents ?name,agent_type,agent_ids,created_by,start_cursor,page_size,verbose",
+"r listExternalAgentStubSessionEvents GET /external_agent_stub/{agent_id}/sessions/{session_id}/events ?cursor",
+"r listSkillsPlugins GET /ai/plugins ?page_size,start_cursor",
+"r listThreadMessages GET /threads/{thread_id}/messages ?verbose,role,start_cursor,page_size",
+"r listThreads GET /agents/{agent_id}/threads ?id,title,status,activity,created_by,last_used_by,sort_by,sort_direction,start_cursor,page_size",
+"r queryAgents POST /agents/query +query,filter,sorts,start_cursor,page_size,verbose,include_deleted",
+"r querySessionEvents POST /sessions/{session_id}/events/query +filter,sorts,start_cursor,page_size",
+"r querySessions POST /sessions/query +query,filter,sorts,start_cursor,page_size",
+"r queryThreadMessages POST /threads/{thread_id}/messages/query +verbose,start_cursor,page_size",
+"r queryThreads POST /agents/{agent_id}/threads/query +query,filter,sorts,start_cursor,page_size",
+"r retrieveSession GET /sessions/{session_id}",
+"s sendExternalAgentStubSessionMessage POST /external_agent_stub/{agent_id}/sessions/{session_id}/messages +message,client_message_id",
+"s sendThreadMessage POST /threads/{thread_id}/messages +message,attachments,metadata,prompt_context",
+"w startExternalAgentStubSession POST /external_agent_stub/{agent_id}/sessions +spec_version,client_reference_id,configs,model,reasoning_effort,cwd,locale,system_prompt",
+"w updateAgent PATCH /agents/{agent_id} +status,name,description,is_favorited,model",
+"w updateAgentCreditLimit PATCH /agents/{agent_id}/credit_limit +credit_limit",
+"w updateAgentStatus PATCH /agents/{agent_id}/status +status",
+"w updateExternalAgentStubVault PATCH /external_agent_stub/{agent_id}/vaults/{vault_id} +expected_version,credential",
+"w updateSession POST /sessions +message,agent_id,session_id,attachments,metadata,prompt_context,actions,continue_from",
+"w updateSessionStream POST /sessions +message,agent_id,session_id,attachments,metadata,prompt_context,actions,continue_from"
+],
+"Comments":[
+"s createComment POST /comments +attachments,display_name,markdown_version,parent,rich_text,markdown,discussion_id",
+"d deleteComment DELETE /comments/{comment_id}",
+"r getComment GET /comments/{comment_id}",
+"r listComments GET /comments ?block_id,start_cursor,page_size",
+"s updateComment PATCH /comments/{comment_id} +markdown_version,rich_text,markdown"
+],
+"Databases":[
+"w createDataSource POST /data_sources +parent,properties,title,icon",
+"w createDatabase POST /databases +parent,title,description,is_inline,initial_data_source,database_type,icon,cover,show_data_source_title",
+"w createView POST /views +*",
+"r createViewQuery POST /views/{view_id}/queries +*",
+"d deleteView DELETE /views/{view_id}",
+"d deleteViewQuery DELETE /views/{view_id}/queries/{query_id}",
+"r getDataSource GET /data_sources/{data_source_id}",
+"r getDatabase GET /databases/{database_id}",
+"r getView GET /views/{view_id}",
+"r getViewQueryResults GET /views/{view_id}/queries/{query_id} ?start_cursor,page_size",
+"r listDataSourceTemplates GET /data_sources/{data_source_id}/templates ?name,start_cursor,page_size",
+"r listDatabaseViews GET /views ?database_id,data_source_id,start_cursor,page_size",
+"r queryDataSource POST /data_sources/{data_source_id}/query ?filter_properties +in_trash,archived,sorts,filter,start_cursor,page_size,archive_status,is_archived,result_type",
+"w updateDataSource PATCH /data_sources/{data_source_id} +archived,title,icon,properties,in_trash,parent",
+"w updateDatabase PATCH /databases/{database_id} +parent,title,description,is_inline,icon,cover,in_trash,is_locked,show_data_source_title",
+"w updateView PATCH /views/{view_id} +*"
+],
+"Pages":[
+"w appendBlockChildren PATCH /blocks/{block_id}/children +after,children,position,notifications",
+"w completeFileUpload POST /file_uploads/{file_upload_id}/complete +*",
+"w createFileUpload POST /file_uploads +mode,filename,content_type,number_of_parts,external_url",
+"w createMeetingNote POST /blocks/meeting_notes +title,language,options,source,parent",
+"w createMeetingNotePage POST /meeting_notes +parent,title,markdown,calendar_event,markdown_version",
+"w createPage POST /pages ?filter_properties +parent,properties,icon,cover,content,children,markdown,allow_async,markdown_version,template,position,notifications",
+"d deleteBlock DELETE /blocks/{block_id}",
+"r getBlock GET /blocks/{block_id}",
+"r getFileUpload GET /file_uploads/{file_upload_id}",
+"r getPage GET /pages/{page_id} ?filter_properties",
+"r getPageMarkdown GET /pages/{page_id}/markdown ?include_transcript,markdown_version",
+"r getPageProperty GET /pages/{page_id}/properties/{property_id} ?start_cursor,page_size",
+"r listBlockChildren GET /blocks/{block_id}/children ?start_cursor,page_size",
+"r listCustomEmojis GET /custom_emojis ?start_cursor,page_size,name",
+"r listFileUploads GET /file_uploads ?status,start_cursor,page_size",
+"w movePage POST /pages/{page_id}/move +parent,missing_properties",
+"r queryMeetingNotes POST /blocks/meeting_notes/query +filter,sort,limit",
+"r search POST /search ?filter_properties +sort,query,start_cursor,page_size,filter",
+"w updateBlock PATCH /blocks/{block_id} +archived,embed,type,in_trash,bookmark,image,video,pdf,file,audio,code,equation,divider,breadcrumb,tab,table_of_contents,link_to_page,table_row,heading_1,heading_2,heading_3,heading_4,paragraph,bulleted_list_item,numbered_list_item,quote,to_do,toggle,template,callout,synced_block,table,column",
+"w updateMeetingNotePage PATCH /meeting_notes/{meeting_note_id} +calendar_event,allow_other_meeting_notes",
+"w updatePage PATCH /pages/{page_id} ?filter_properties +archived,properties,icon,cover,is_locked,template,erase_content,notifications,in_trash,is_archived",
+"w updatePageMarkdown PATCH /pages/{page_id}/markdown +allow_async,markdown_version,type,insert_content,replace_content_range,update_content,replace_content"
+],
+"Users":[
+"r getSelf GET /users/me",
+"r getUser GET /users/{user_id}",
+"r listUsers GET /users ?start_cursor,page_size"
+]
+}
+}

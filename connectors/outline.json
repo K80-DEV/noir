@@ -1,0 +1,43 @@
+{
+"id":"outline",
+"title":"Outline",
+"cat":"Tasks, notes and wikis",
+"address":"https://app.getoutline.com",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"auth.info",
+"show":"/data/user/name"
+},
+"ops":{
+"Collections":[
+"d collections.delete POST /collections.delete +id!",
+"r collections.list POST /collections.list +limit,offset",
+"w collections.create POST /collections.create +name!,description",
+"w collections.update POST /collections.update +id!,name,description"
+],
+"Documents":[
+"d documents.archive POST /documents.archive +id!",
+"d documents.delete POST /documents.delete +id!",
+"d documents.restore POST /documents.restore +id!",
+"w documents.create POST /documents.create +title!,text,collectionId!,parentDocumentId,publish",
+"r documents.info POST /documents.info +id!",
+"r documents.list POST /documents.list +collectionId,limit,offset,sort,direction",
+"r documents.search POST /documents.search +query!,limit,collectionId",
+"s comments.create POST /comments.create +documentId!,data!",
+"w documents.move POST /documents.move +id!,collectionId,parentDocumentId",
+"w documents.update POST /documents.update +id!,title,text,append,publish",
+"x shares.create POST /shares.create +documentId!"
+],
+"Users":[
+"r auth.info POST /auth.info +*",
+"r users.list POST /users.list +query,limit",
+"x users.invite POST /users.invite +invites!"
+]
+}
+}

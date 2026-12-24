@@ -1,0 +1,31 @@
+{
+"id":"loki",
+"title":"Loki",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:3100",
+"base":"/loki/api/v1",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"check":{
+"op":"labels",
+"show":"/data/0"
+},
+"ops":{
+"Logs":[
+"r label.values GET /label/{name}/values",
+"r labels GET /labels ?start,end",
+"r query GET /query ?query!,limit,time,direction",
+"r query_range GET /query_range ?query!,start,end,since,limit,step,direction",
+"r series GET /series ?match[]!"
+]
+}
+}

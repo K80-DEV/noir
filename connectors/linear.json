@@ -1,0 +1,178 @@
+{
+"id":"linear",
+"title":"Linear",
+"cat":"Tasks, notes and wikis",
+"base":"https://api.linear.app",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"{secret}"
+}
+},
+"error":{
+"list":"/errors"
+},
+"link":"https://linear.app/settings/account/security",
+"setup":"Settings, Security & access, Personal API keys.",
+"notes":"Linear has only GraphQL. graphql can do everything; __type queries show the fields of a type.",
+"check":{
+"op":"me",
+"show":"/data/viewer/name"
+},
+"custom":[
+{
+"n":"me",
+"k":"r",
+"a":"Issues",
+"d":"Whose account this is, with teams and their states",
+"m":"POST",
+"p":"/graphql",
+"b":{
+"query":{
+"=":"{viewer{id name email} teams{nodes{id key name states{nodes{id name type}}}}}"
+}
+}
+},
+{
+"n":"issues",
+"k":"r",
+"a":"Issues",
+"d":"My open issues",
+"m":"POST",
+"p":"/graphql",
+"b":{
+"query":{
+"=":"{viewer{assignedIssues(first:50,filter:{state:{type:{nin:[\"completed\",\"canceled\"]}}}){nodes{id identifier title priority dueDate url state{name type} assignee{name} team{key} project{name} updatedAt}}}}"
+}
+}
+},
+{
+"n":"search",
+"k":"r",
+"a":"Issues",
+"d":"Search issues",
+"m":"POST",
+"p":"/graphql",
+"args":"words!",
+"b":{
+"query":{
+"=":"query($t:String!){searchIssues(term:$t,first:30){nodes{id identifier title priority dueDate url state{name type} assignee{name} team{key} project{name} updatedAt}}}"
+},
+"variables":{
+"t":"{words}"
+}
+}
+},
+{
+"n":"issue",
+"k":"r",
+"a":"Issues",
+"d":"One issue with description and comments",
+"m":"POST",
+"p":"/graphql",
+"args":"id!",
+"b":{
+"query":{
+"=":"query($i:String!){issue(id:$i){id identifier title priority dueDate url state{name type} assignee{name} team{key} project{name} updatedAt description labels{nodes{name}} comments{nodes{body createdAt user{name}}}}}"
+},
+"variables":{
+"i":"{id}"
+}
+}
+},
+{
+"n":"issue_new",
+"k":"w",
+"a":"Issues",
+"d":"New issue. team is the id of the team",
+"m":"POST",
+"p":"/graphql",
+"args":"team!,title!,text,priority",
+"b":{
+"query":{
+"=":"mutation($i:IssueCreateInput!){issueCreate(input:$i){success issue{identifier url}}}"
+},
+"variables":{
+"i":{
+"teamId":"{team}",
+"title":"{title}",
+"description":"{text}",
+"priority":"{priority:int}"
+}
+}
+}
+},
+{
+"n":"issue_change",
+"k":"w",
+"a":"Issues",
+"d":"Change an issue. values such as {\"stateId\":\"…\",\"assigneeId\":\"…\"}",
+"m":"POST",
+"p":"/graphql",
+"args":"id!,values!",
+"b":{
+"query":{
+"=":"mutation($n:String!,$i:IssueUpdateInput!){issueUpdate(id:$n,input:$i){success}}"
+},
+"variables":{
+"n":"{id}",
+"i":"{values:json}"
+}
+}
+},
+{
+"n":"comment",
+"k":"s",
+"a":"Issues",
+"d":"Comment on an issue",
+"m":"POST",
+"p":"/graphql",
+"args":"id!,text!",
+"b":{
+"query":{
+"=":"mutation($i:CommentCreateInput!){commentCreate(input:$i){success}}"
+},
+"variables":{
+"i":{
+"issueId":"{id}",
+"body":"{text}"
+}
+}
+}
+},
+{
+"n":"graphql",
+"k":"x",
+"a":"Everything else",
+"d":"Any GraphQL query or change. Put the query in text",
+"m":"POST",
+"p":"/graphql",
+"args":"text!,variables",
+"b":{
+"query":"{text}",
+"variables":"{variables:json}"
+},
+"by":[
+"{text}"
+],
+"byrules":[
+[
+"x",
+"\\bmutation\\b.*(member|token|apikey|webhook|permission|invite|user(create|update|delete|add|remove)|(create|update|delete|add|remove)[a-z]*user)"
+],
+[
+"d",
+"\\bmutation\\b.*(delete|archive|remove|trash|unlink|stop|reboot|restart|shutdown|poweroff|reset)"
+],
+[
+"w",
+"\\bmutation\\b"
+],
+[
+"r",
+"."
+]
+]
+}
+]
+}

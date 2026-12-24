@@ -1,0 +1,51 @@
+{
+"id":"mattermost",
+"title":"Mattermost",
+"cat":"Chat and notifications",
+"address":"https://chat.example.com",
+"base":"/api/v4",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"Profile, Security, Personal access tokens. An administrator may have to allow them.",
+"check":{
+"op":"users.me",
+"show":"/username"
+},
+"ops":{
+"Channels and teams":[
+"w channels.create POST /channels +team_id!,name!,display_name!,type!,purpose,header",
+"d channels.delete DELETE /channels/{channel_id}",
+"r channels.get GET /channels/{channel_id}",
+"r channels.members GET /channels/{channel_id}/members",
+"r channels.mine GET /users/me/teams/{team_id}/channels",
+"w channels.update PUT /channels/{channel_id}/patch +name,display_name,purpose,header",
+"r channels.search POST /teams/{team_id}/channels/search +term!",
+"s channels.direct POST /channels/direct +*",
+"r teams.mine GET /users/me/teams",
+"x channels.add_member POST /channels/{channel_id}/members +user_id!"
+],
+"Messages":[
+"d posts.delete DELETE /posts/{post_id}",
+"r posts.get GET /posts/{post_id}",
+"r posts.of_channel GET /channels/{channel_id}/posts ?page,per_page,since,before,after",
+"r posts.thread GET /posts/{post_id}/thread",
+"w posts.update PUT /posts/{post_id}/patch +message",
+"r posts.search POST /teams/{team_id}/posts/search +terms!,is_or_search!",
+"s posts.create POST /posts +channel_id!,message!,root_id,props",
+"w posts.pin POST /posts/{post_id}/pin",
+"w posts.unpin POST /posts/{post_id}/unpin",
+"w reactions.add POST /reactions +user_id!,post_id!,emoji_name!"
+],
+"People":[
+"r users.search POST /users/search +term!",
+"r users.by_name GET /users/username/{username}",
+"r users.get GET /users/{user_id}",
+"r users.me GET /users/me",
+"w status.set PUT /users/{user_id}/status +user_id!,status!"
+]
+}
+}

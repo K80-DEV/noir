@@ -1,0 +1,122 @@
+{
+"id":"portainer",
+"title":"Portainer",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10:9443",
+"base":"/api",
+"secret":"Access token",
+"auth":{
+"headers":{
+"X-API-Key":"{secret}"
+}
+},
+"setup":"Your user, Access tokens.",
+"notes":"env is the number of the environment from environments.list. Everything about containers goes through Portainer to Docker.",
+"check":{
+"op":"status",
+"show":"/Version"
+},
+"custom":[
+{
+"n":"containers.logs",
+"k":"r",
+"a":"Containers",
+"d":"The last lines a container wrote",
+"m":"GET",
+"p":"/endpoints/{env}/docker/containers/{id}/logs",
+"args":"env!,id!,lines",
+"q":{
+"stdout":"1",
+"stderr":"1",
+"tail":"{lines|200}"
+},
+"out":"docker"
+},
+{
+"n":"exec.run",
+"k":"x",
+"a":"Run commands",
+"d":"Start a command from exec.create and read what it writes",
+"m":"POST",
+"p":"/endpoints/{env}/docker/exec/{id}/start",
+"args":"env!,id!",
+"b":{
+"Detach":false,
+"Tty":false
+},
+"out":"docker"
+}
+],
+"ops":{
+"Containers":[
+"d containers.delete DELETE /endpoints/{env}/docker/containers/{id} ?force,v",
+"r containers.get GET /endpoints/{env}/docker/containers/{id}/json",
+"r containers.list GET /endpoints/{env}/docker/containers/json ?all,limit,filters",
+"r containers.stats GET /endpoints/{env}/docker/containers/{id}/stats ?stream",
+"r containers.top GET /endpoints/{env}/docker/containers/{id}/top",
+"d containers.kill POST /endpoints/{env}/docker/containers/{id}/kill ?signal",
+"d containers.pause POST /endpoints/{env}/docker/containers/{id}/pause",
+"d containers.prune POST /endpoints/{env}/docker/containers/prune ?filters",
+"d containers.restart POST /endpoints/{env}/docker/containers/{id}/restart ?t",
+"d containers.stop POST /endpoints/{env}/docker/containers/{id}/stop ?t",
+"w containers.rename POST /endpoints/{env}/docker/containers/{id}/rename ?name!",
+"w containers.start POST /endpoints/{env}/docker/containers/{id}/start",
+"w containers.unpause POST /endpoints/{env}/docker/containers/{id}/unpause",
+"x containers.create POST /endpoints/{env}/docker/containers/create ?name +Image!,Cmd,Env,HostConfig,ExposedPorts,Labels",
+"x containers.update POST /endpoints/{env}/docker/containers/{id}/update +*"
+],
+"Docker":[
+"r docker.events GET /endpoints/{env}/docker/events ?since!,until!,filters",
+"r docker.info GET /endpoints/{env}/docker/info",
+"r docker.usage GET /endpoints/{env}/docker/system/df",
+"r docker.version GET /endpoints/{env}/docker/version",
+"r nodes.list GET /endpoints/{env}/docker/nodes",
+"r services.get GET /endpoints/{env}/docker/services/{id}",
+"r services.list GET /endpoints/{env}/docker/services",
+"r tasks.list GET /endpoints/{env}/docker/tasks ?filters",
+"x services.update POST /endpoints/{env}/docker/services/{id}/update ?version! +*"
+],
+"Environments and stacks":[
+"d stacks.stop POST /stacks/{id}/stop ?endpointId!",
+"r environments.get GET /endpoints/{env}",
+"r environments.list GET /endpoints ?limit,search",
+"d stacks.delete DELETE /stacks/{id} ?endpointId!",
+"r stacks.get GET /stacks/{id}",
+"r stacks.list GET /stacks",
+"r status GET /system/status",
+"w stacks.redeploy PUT /stacks/{id}/git/redeploy ?endpointId! +*",
+"w stacks.start POST /stacks/{id}/start ?endpointId!",
+"x stacks.create POST /stacks/create/standalone/string ?endpointId! +name!,stackFileContent!,env",
+"x stacks.file GET /stacks/{id}/file",
+"x stacks.update PUT /stacks/{id} ?endpointId! +stackFileContent!,env,prune,pullImage"
+],
+"Images, volumes and networks":[
+"d images.prune POST /endpoints/{env}/docker/images/prune ?filters",
+"d networks.disconnect POST /endpoints/{env}/docker/networks/{id}/disconnect +Container!,Force",
+"d networks.prune POST /endpoints/{env}/docker/networks/prune",
+"d volumes.prune POST /endpoints/{env}/docker/volumes/prune ?filters",
+"d images.delete DELETE /endpoints/{env}/docker/images/{name*} ?force",
+"r images.get GET /endpoints/{env}/docker/images/{name*}/json",
+"r images.list GET /endpoints/{env}/docker/images/json ?all,filters",
+"w networks.create POST /endpoints/{env}/docker/networks/create +Name!,Driver,Internal,IPAM",
+"d networks.delete DELETE /endpoints/{env}/docker/networks/{id}",
+"r networks.get GET /endpoints/{env}/docker/networks/{id}",
+"r networks.list GET /endpoints/{env}/docker/networks",
+"w volumes.create POST /endpoints/{env}/docker/volumes/create +Name,Driver,DriverOpts,Labels",
+"d volumes.delete DELETE /endpoints/{env}/docker/volumes/{name} ?force",
+"r volumes.list GET /endpoints/{env}/docker/volumes",
+"w images.pull POST /endpoints/{env}/docker/images/create ?fromImage!,tag",
+"w networks.connect POST /endpoints/{env}/docker/networks/{id}/connect +Container!"
+],
+"Run commands":[
+"x exec.create POST /endpoints/{env}/docker/containers/{id}/exec +AttachStdout,AttachStderr,Cmd!,User,WorkingDir,Env",
+"x exec.result GET /endpoints/{env}/docker/exec/{id}/json"
+],
+"Users":[
+"x registries.list GET /registries",
+"x settings.get GET /settings",
+"x teams.list GET /teams",
+"x users.list GET /users"
+]
+}
+}

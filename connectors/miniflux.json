@@ -1,0 +1,46 @@
+{
+"id":"miniflux",
+"title":"Miniflux",
+"cat":"Media",
+"address":"https://reader.miniflux.app",
+"base":"/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Auth-Token":"{secret}"
+}
+},
+"setup":"Settings, API Keys.",
+"check":{
+"op":"me",
+"show":"/username"
+},
+"ops":{
+"Feeds":[
+"w categories.create POST /categories +title!",
+"d categories.delete DELETE /categories/{id}",
+"r categories.list GET /categories",
+"r feeds.counters GET /feeds/counters",
+"w feeds.create POST /feeds +feed_url!,category_id",
+"d feeds.delete DELETE /feeds/{id}",
+"r feeds.get GET /feeds/{id}",
+"r feeds.list GET /feeds",
+"w feeds.update PUT /feeds/{id} +title,category_id,disabled",
+"r discover POST /discover +url!",
+"w feeds.refresh PUT /feeds/refresh"
+],
+"Reading":[
+"r entries.get GET /entries/{id}",
+"r entries.list GET /entries ?status,search,category_id,limit,offset,order,direction,starred,after",
+"r entries.original GET /entries/{id}/fetch-content",
+"r me GET /me",
+"s entries.save POST /entries/{id}/save",
+"w entries.star PUT /entries/{id}/bookmark",
+"w entries.status PUT /entries +entry_ids!,status!"
+],
+"Users":[
+"r version GET /version",
+"x users.list GET /users"
+]
+}
+}
