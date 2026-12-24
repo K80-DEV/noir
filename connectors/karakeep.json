@@ -1,0 +1,41 @@
+{
+"id":"karakeep",
+"title":"Karakeep (Hoarder)",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:3000",
+"base":"/api/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"user.me",
+"show":"/name"
+},
+"ops":{
+"Account":[
+"r user.me GET /users/me",
+"r user.stats GET /users/me/stats"
+],
+"Bookmarks":[
+"w bookmarks.create POST /bookmarks +type!,url,text,title,note",
+"d bookmarks.delete DELETE /bookmarks/{id}",
+"r bookmarks.get GET /bookmarks/{id}",
+"r bookmarks.list GET /bookmarks ?limit,cursor,archived,favourited",
+"r bookmarks.search GET /bookmarks/search ?q!,limit",
+"d bookmarks.untag DELETE /bookmarks/{id}/tags +tags!",
+"w bookmarks.update PATCH /bookmarks/{id} +type,url,text,title,note",
+"r highlights.list GET /highlights",
+"w lists.create POST /lists +name!,icon!,description,parentId",
+"d lists.delete DELETE /lists/{id}",
+"r lists.get GET /lists/{id}",
+"r lists.list GET /lists",
+"w lists.update PATCH /lists/{id} +name,icon,description,parentId",
+"r tags.list GET /tags",
+"w bookmarks.tag POST /bookmarks/{id}/tags +tags!",
+"w lists.add PUT /lists/{id}/bookmarks/{bookmarkId}"
+]
+}
+}

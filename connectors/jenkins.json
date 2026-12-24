@@ -1,0 +1,57 @@
+{
+"id":"jenkins",
+"title":"Jenkins",
+"cat":"Development",
+"address":"http://192.168.1.10:8080",
+"user":"User",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"setup":"Your user, Security, API Token.",
+"notes":"A job in a folder is folder/job/name. tree limits the answer, such as jobs[name,color,lastBuild[number,result]].",
+"check":{
+"op":"jobs.list",
+"args":{
+"tree":"nodeDescription"
+},
+"show":"/nodeDescription"
+},
+"custom":[
+{
+"n":"build_log",
+"k":"r",
+"a":"Jobs and builds",
+"d":"The end of a build log (number or lastBuild)",
+"m":"GET",
+"p":"/job/{job*}/{number|lastBuild}/consoleText",
+"args":"job!,number",
+"out":"text",
+"tail":true
+}
+],
+"ops":{
+"Jobs and builds":[
+"r build.get GET /job/{job*}/{number}/api/json",
+"d build.stop POST /job/{job*}/{number}/stop",
+"d job.delete POST /job/{job*}/doDelete",
+"d job.disable POST /job/{job*}/disable",
+"d queue.cancel POST /queue/cancelItem ?id!",
+"r job.get GET /job/{job*}/api/json ?tree,depth",
+"r jobs.list GET /api/json ?tree,depth",
+"r queue.list GET /queue/api/json",
+"w job.build POST /job/{job*}/build",
+"w job.build_with POST /job/{job*}/buildWithParameters ?*",
+"w job.enable POST /job/{job*}/enable"
+],
+"Server":[
+"r computers.list GET /computer/api/json",
+"d server.quietDown POST /quietDown",
+"d server.safeRestart POST /safeRestart",
+"r plugins.list GET /pluginManager/api/json ?depth",
+"w server.cancelQuietDown POST /cancelQuietDown"
+]
+}
+}

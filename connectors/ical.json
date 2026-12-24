@@ -1,0 +1,24 @@
+{
+"id":"ical",
+"title":"Calendar link (iCal)",
+"cat":"Mail, calendar and office",
+"base":"{secret}",
+"secret":"Secret address (https://….ics)",
+"setup":"Any calendar that can be shared as a link, only for reading: Proton Calendar (Settings, Calendar, Share with anyone), Google, Outlook, iCloud, holidays, a sports club. Whoever knows the link can read the calendar.",
+"check":{
+"op":"events",
+"show":""
+},
+"custom":[
+{
+"n":"events",
+"k":"r",
+"a":"Calendar",
+"d":"Events from a day on (default today) for a number of days (default 30)",
+"m":"GET",
+"p":"",
+"args":"from,days,words",
+"out":"ics"
+}
+]
+}

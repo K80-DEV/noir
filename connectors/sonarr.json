@@ -1,0 +1,71 @@
+{
+"id":"sonarr",
+"title":"Sonarr",
+"cat":"Media",
+"address":"http://192.168.1.10:8989",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"drop":"^(images|remotePoster|cleanTitle|sortTitle|titleSlug|mediaInfo|alternateTitles|originalLanguage|ratings|statistics_|links|remoteUrl)$",
+"setup":"Settings, General, API Key.",
+"notes":"To add a series: series.lookup, then series.add with the found object plus qualityProfileId, rootFolderPath, monitored and addOptions {\"searchForMissingEpisodes\":true}. command.run names: SeriesSearch {seriesId}, EpisodeSearch {episodeIds}, RefreshSeries, RssSync.",
+"check":{
+"op":"status",
+"show":"/version"
+},
+"ops":{
+"Library":[
+"d blocklist.delete DELETE /v3/blocklist/{id}",
+"r blocklist.list GET /v3/blocklist ?page,pageSize",
+"r calendar.list GET /v3/calendar ?start,end,unmonitored",
+"r command.list GET /v3/command",
+"r episodes.list GET /v3/episode ?seriesId,seasonNumber,episodeIds",
+"w episodes.update PUT /v3/episode/{id} +monitored",
+"d files.delete DELETE /v3/episodefile/{id}",
+"r files.list GET /v3/episodefile ?seriesId",
+"r history.list GET /v3/history ?page,pageSize,sortKey,sortDirection,eventType",
+"d queue.delete DELETE /v3/queue/{id} ?removeFromClient,blocklist,skipRedownload",
+"r queue.list GET /v3/queue ?page,pageSize,includeUnknownSeriesItems,includeMovie,includeSeries",
+"r release.search GET /v3/release ?episodeId,seriesId,seasonNumber",
+"w series.add POST /v3/series +*",
+"d series.delete DELETE /v3/series/{id} ?deleteFiles,addImportListExclusion",
+"r series.get GET /v3/series/{id}",
+"r series.list GET /v3/series ?tvdbId",
+"r series.lookup GET /v3/series/lookup ?term!",
+"w series.update PUT /v3/series/{id} ?moveFiles +*",
+"w command.run POST /v3/command +name!,*",
+"w episodes.monitor PUT /v3/episode/monitor +episodeIds!,monitored!",
+"w release.grab POST /v3/release +guid!,indexerId!",
+"r wanted.cutoff GET /v3/wanted/cutoff ?page,pageSize",
+"r wanted.missing GET /v3/wanted/missing ?page,pageSize,sortKey"
+],
+"Settings":[
+"r folders.list GET /v3/rootfolder",
+"r formats.list GET /v3/customformat",
+"r naming.get GET /v3/config/naming",
+"r profiles.list GET /v3/qualityprofile",
+"w tags.create POST /v3/tag +label!",
+"r tags.list GET /v3/tag",
+"x clients.list GET /v3/downloadclient",
+"x host.get GET /v3/config/host",
+"x indexers.list GET /v3/indexer",
+"x indexers.update PUT /v3/indexer/{id} +*",
+"x notifications.list GET /v3/notification"
+],
+"System":[
+"r backups GET /v3/system/backup",
+"d restart POST /v3/system/restart",
+"d shutdown POST /v3/system/shutdown",
+"r disks GET /v3/diskspace",
+"r health GET /v3/health",
+"r logs GET /v3/log ?page,pageSize,level",
+"r status GET /v3/system/status",
+"r tasks GET /v3/system/task",
+"r updates GET /v3/update"
+]
+}
+}

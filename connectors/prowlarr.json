@@ -1,0 +1,40 @@
+{
+"id":"prowlarr",
+"title":"Prowlarr",
+"cat":"Media",
+"address":"http://192.168.1.10:9696",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"setup":"Settings, General, API Key.",
+"check":{
+"op":"status",
+"show":"/version"
+},
+"ops":{
+"Search":[
+"r history.list GET /v1/history ?page,pageSize",
+"r search GET /v1/search ?query!,type,indexerIds,categories,limit",
+"r stats GET /v1/indexerstats",
+"w grab POST /v1/search +guid!,indexerId!"
+],
+"Settings":[
+"r indexers.status GET /v1/indexerstatus",
+"r tags.list GET /v1/tag",
+"w command.run POST /v1/command +name!",
+"x apps.list GET /v1/applications",
+"x indexers.list GET /v1/indexer",
+"x indexers.update PUT /v1/indexer/{id} +*"
+],
+"System":[
+"d restart POST /v1/system/restart",
+"r health GET /v1/health",
+"r logs GET /v1/log ?page,pageSize",
+"r status GET /v1/system/status"
+]
+}
+}

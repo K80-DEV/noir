@@ -1,0 +1,41 @@
+{
+"id":"elasticsearch",
+"title":"Elasticsearch and OpenSearch",
+"cat":"Monitoring",
+"address":"https://192.168.1.10:9200",
+"user":"User",
+"secret":"Password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"notes":"Give the _cat actions format=json.",
+"check":{
+"op":"info",
+"show":"/version/number"
+},
+"ops":{
+"Changes":[
+"d delete_by_query POST /{index}/_delete_by_query +query!",
+"w doc.create POST /{index}/_doc +*",
+"d doc.delete DELETE /{index}/_doc/{id}",
+"w doc.put PUT /{index}/_doc/{id} +*",
+"w index.create PUT /{index} +settings,mappings",
+"d index.delete DELETE /{index}",
+"w update_by_query POST /{index}/_update_by_query +query,script",
+"x cluster.settings PUT /_cluster/settings +*"
+],
+"Search":[
+"r doc.get GET /{index}/_doc/{id}",
+"r health GET /_cluster/health",
+"r indices GET /_cat/indices ?format,s,h",
+"r info GET /",
+"r mapping GET /{index}/_mapping",
+"r nodes GET /_cat/nodes ?format",
+"r count POST /{index}/_count +query",
+"r search POST /{index}/_search +query,size,from,sort,aggs,_source",
+"r shards GET /_cat/shards ?format"
+]
+}
+}

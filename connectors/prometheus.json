@@ -1,0 +1,37 @@
+{
+"id":"prometheus",
+"title":"Prometheus",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:9090",
+"base":"/api/v1",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"check":{
+"op":"buildinfo",
+"show":"/data/version"
+},
+"ops":{
+"Queries":[
+"r alerts GET /alerts",
+"r buildinfo GET /status/buildinfo",
+"r label.values GET /label/{label}/values ?match[],limit",
+"r labels GET /labels ?match[]",
+"r metadata GET /metadata ?metric,limit",
+"r query GET /query ?query!,time,limit",
+"r query_range GET /query_range ?query!,start!,end!,step!",
+"r rules GET /rules ?type",
+"r series GET /series ?match[]!,start,end,limit",
+"r targets GET /targets ?state",
+"r tsdb GET /status/tsdb ?limit"
+]
+}
+}

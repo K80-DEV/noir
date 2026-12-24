@@ -1,0 +1,74 @@
+{
+"id":"pfsense",
+"title":"pfSense (REST API package)",
+"cat":"Network and DNS",
+"address":"https://192.168.1.1",
+"base":"/api/v2",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-API-Key":"{secret}"
+}
+},
+"setup":"pfSense has no API of its own. Install the free REST API package (pfrest) first, then create a key under System, REST API, Keys.",
+"notes":"Changes to the firewall need apply afterwards.",
+"check":{
+"op":"system.status",
+"show":"/data/platform"
+},
+"ops":{
+"DNS and DHCP":[
+"r dhcp.leases GET /status/dhcp_server/leases",
+"r dhcp.servers GET /services/dhcp_servers",
+"w dhcp.static_create POST /services/dhcp_server/static_mapping +parent_id!,mac!,ipaddr,hostname,descr",
+"w dns.host_create POST /services/dns_resolver/host_override +host!,domain!,ip!,descr",
+"d dns.host_delete DELETE /services/dns_resolver/host_override ?id!",
+"r dns.hosts GET /services/dns_resolver/host_overrides",
+"w dns.apply POST /services/dns_resolver/apply +*"
+],
+"Firewall and NAT":[
+"w aliases.create POST /firewall/alias +name!,type!,address,descr,detail",
+"d aliases.delete DELETE /firewall/alias ?id!",
+"r aliases.list GET /firewall/aliases",
+"w aliases.update PATCH /firewall/alias +id!,name,type,address,descr",
+"d apply POST /firewall/apply +*",
+"d states.delete DELETE /firewall/states",
+"w forwards.create POST /firewall/nat/port_forward +interface!,protocol!,source!,destination!,destination_port,target!,local_port!,descr",
+"d forwards.delete DELETE /firewall/nat/port_forward ?id!",
+"r forwards.list GET /firewall/nat/port_forwards",
+"w rules.create POST /firewall/rule +type!,interface!,ipprotocol!,protocol,source!,destination!,source_port,destination_port,descr,disabled,log",
+"d rules.delete DELETE /firewall/rule ?id!",
+"r rules.get GET /firewall/rule ?id!",
+"r rules.list GET /firewall/rules ?limit,offset,sort_by,interface__contains,descr__contains",
+"w rules.update PATCH /firewall/rule +id!",
+"r states.list GET /firewall/states ?limit,offset"
+],
+"Interfaces and routing":[
+"d interfaces.apply POST /interface/apply +*",
+"d interfaces.update PATCH /interface +id!",
+"r gateways.status GET /status/gateways",
+"r interfaces.list GET /interfaces",
+"r interfaces.status GET /status/interfaces",
+"r routes.list GET /routing/static_routes",
+"r vlans.list GET /interface/vlans"
+],
+"System and logs":[
+"d services.control POST /status/service +name!,action!",
+"d system.reboot POST /diagnostics/reboot +*",
+"r logs.firewall GET /status/logs/firewall ?limit",
+"r logs.system GET /status/logs/system ?limit",
+"r services.status GET /status/services",
+"r system.status GET /status/system",
+"x config.history GET /diagnostics/config_history/revisions",
+"x system.command POST /diagnostics/command_prompt +command!",
+"x users.list GET /users"
+],
+"VPN":[
+"r ipsec.status GET /status/ipsec/sas",
+"r openvpn.status GET /status/openvpn/servers",
+"x openvpn.servers GET /vpn/openvpn/servers",
+"x wireguard.peers GET /vpn/wireguard/peers",
+"x wireguard.tunnels GET /vpn/wireguard/tunnels"
+]
+}
+}

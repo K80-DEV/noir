@@ -1,0 +1,73 @@
+{
+"id":"hetzner",
+"title":"Hetzner Cloud",
+"cat":"Servers and containers",
+"base":"https://api.hetzner.cloud/v1",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://console.hetzner.cloud",
+"setup":"In the project: Security, API tokens. Choose Read, or Read & Write.",
+"notes":"New servers cost money.",
+"check":{
+"op":"servers.list",
+"show":"/meta/pagination/total_entries"
+},
+"ops":{
+"DNS":[
+"d zones.record_delete DELETE /zones/{id_or_name}/rrsets/{rr_name}/{rr_type}",
+"r zones.list GET /zones ?name",
+"w zones.record_add POST /zones/{id_or_name}/rrsets +name!,type!,ttl,records!",
+"r zones.records GET /zones/{id_or_name}/rrsets ?name,type"
+],
+"Network":[
+"d firewalls.delete DELETE /firewalls/{id}",
+"r firewalls.get GET /firewalls/{id}",
+"r firewalls.list GET /firewalls ?name",
+"r floating_ips.list GET /floating_ips",
+"w load_balancers.create POST /load_balancers +*",
+"d load_balancers.delete DELETE /load_balancers/{id}",
+"r load_balancers.get GET /load_balancers/{id}",
+"r load_balancers.list GET /load_balancers ?name",
+"w load_balancers.update PUT /load_balancers/{id} +*",
+"w networks.create POST /networks +name!,ip_range!,subnets",
+"d networks.delete DELETE /networks/{id}",
+"r networks.get GET /networks/{id}",
+"r networks.list GET /networks ?name",
+"w networks.update PUT /networks/{id} +name,ip_range,subnets",
+"r primary_ips.list GET /primary_ips",
+"x firewalls.create POST /firewalls +name!,rules,labels",
+"x firewalls.set_rules POST /firewalls/{id}/actions/set_rules +rules!",
+"x firewalls.update PUT /firewalls/{id} +name,rules,labels",
+"x ssh_keys.create POST /ssh_keys +name!,public_key!",
+"x ssh_keys.list GET /ssh_keys"
+],
+"Servers":[
+"d servers.poweroff POST /servers/{id}/actions/poweroff",
+"d servers.reboot POST /servers/{id}/actions/reboot",
+"d servers.shutdown POST /servers/{id}/actions/shutdown",
+"r locations GET /locations",
+"r pricing GET /pricing",
+"r server_types GET /server_types",
+"d servers.delete DELETE /servers/{id}",
+"r servers.get GET /servers/{id}",
+"r servers.list GET /servers ?name,status,page",
+"r servers.metrics GET /servers/{id}/metrics ?type!,start!,end!",
+"w servers.poweron POST /servers/{id}/actions/poweron",
+"w servers.update PUT /servers/{id} +name,labels",
+"x servers.action POST /servers/{id}/actions/{action} +*",
+"x servers.create POST /servers +name!,server_type!,image!,location,ssh_keys,user_data,networks,firewalls,labels"
+],
+"Storage and images":[
+"d images.delete DELETE /images/{id}",
+"r images.list GET /images ?type,sort,name",
+"w volumes.create POST /volumes +name!,size!,location,server,format",
+"d volumes.delete DELETE /volumes/{id}",
+"r volumes.list GET /volumes",
+"w servers.snapshot POST /servers/{id}/actions/create_image +type,description"
+]
+}
+}

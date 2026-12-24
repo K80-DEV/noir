@@ -1,0 +1,49 @@
+{
+"id":"stripe",
+"title":"Stripe",
+"cat":"Business and money",
+"base":"https://api.stripe.com/v1",
+"secret":"Secret or restricted key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"form":true,
+"link":"https://dashboard.stripe.com/apikeys",
+"setup":"A restricted key with only the rights you want to give is safer than the secret key.",
+"check":{
+"op":"balance",
+"show":"/available/0/currency"
+},
+"ops":{
+"Customers, invoices and products":[
+"w customers.create POST /customers +email,name,description,phone",
+"d customers.delete DELETE /customers/{id}",
+"r customers.get GET /customers/{id}",
+"r customers.list GET /customers ?limit,email",
+"r customers.search GET /customers/search ?query!",
+"w customers.update POST /customers/{id} +email,name,description,phone",
+"d subscriptions.cancel DELETE /subscriptions/{id}",
+"w invoices.create POST /invoices +customer!,auto_advance,description",
+"r invoices.get GET /invoices/{id}",
+"r invoices.list GET /invoices ?limit,customer,status",
+"w prices.create POST /prices +currency!,unit_amount!,product!,recurring[interval]",
+"r prices.list GET /prices ?limit,product",
+"w products.create POST /products +name!,description",
+"r products.list GET /products ?limit,active",
+"s invoices.send POST /invoices/{id}/send",
+"r subscriptions.list GET /subscriptions ?limit,customer,status"
+],
+"Payments":[
+"r balance GET /balance",
+"r balance.history GET /balance_transactions ?limit,type,starting_after",
+"r charges.list GET /charges ?limit,customer,starting_after",
+"r disputes.list GET /disputes ?limit",
+"r payments.get GET /payment_intents/{id}",
+"r payments.list GET /payment_intents ?limit,customer",
+"r payouts.list GET /payouts ?limit",
+"x refunds.create POST /refunds +charge,payment_intent,amount,reason"
+]
+}
+}

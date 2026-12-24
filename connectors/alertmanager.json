@@ -1,0 +1,32 @@
+{
+"id":"alertmanager",
+"title":"Alertmanager",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:9093",
+"base":"/api/v2",
+"user":"User (optional)",
+"secret":"Password (optional)",
+"optional":[
+"user",
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"check":{
+"op":"status",
+"show":"/versionInfo/version"
+},
+"ops":{
+"Alerts":[
+"r alerts.groups GET /alerts/groups",
+"r alerts.list GET /alerts ?active,silenced,inhibited,filter",
+"d silences.create POST /silences +matchers!,startsAt!,endsAt!,createdBy!,comment!",
+"d silences.delete DELETE /silence/{id}",
+"r silences.list GET /silences ?filter",
+"r status GET /status"
+]
+}
+}

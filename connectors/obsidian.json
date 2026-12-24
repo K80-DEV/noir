@@ -1,0 +1,70 @@
+{
+"id":"obsidian",
+"title":"Obsidian (Local REST API plugin)",
+"cat":"Tasks, notes and wikis",
+"address":"https://127.0.0.1:27124",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"Install the community plugin Local REST API and copy its key. Obsidian must be open.",
+"check":{
+"op":"status",
+"show":"/versions/self"
+},
+"custom":[
+{
+"n":"status",
+"k":"r",
+"a":"Notes",
+"d":"Whether the plugin answers",
+"m":"GET",
+"p":"/"
+},
+{
+"n":"note_read",
+"k":"r",
+"a":"Notes",
+"d":"Read a note",
+"m":"GET",
+"p":"/vault/{path*}",
+"args":"path!",
+"out":"text"
+},
+{
+"n":"note_write",
+"k":"w",
+"a":"Notes",
+"d":"Create or replace a note",
+"m":"PUT",
+"p":"/vault/{path*}",
+"args":"path!,text!",
+"raw":"{text}",
+"type":"text/markdown"
+},
+{
+"n":"note_append",
+"k":"w",
+"a":"Notes",
+"d":"Add text to a note",
+"m":"POST",
+"p":"/vault/{path*}",
+"args":"path!,text!",
+"raw":"{text}",
+"type":"text/markdown"
+}
+],
+"ops":{
+"Notes":[
+"r commands.list GET /commands/",
+"d commands.run POST /commands/{commandId}/",
+"d note.delete DELETE /vault/{file*}",
+"r periodic.get GET /periodic/{period}/",
+"r search.words POST /search/simple/ ?query!,contextLength",
+"r vault.folder GET /vault/{folder*}/",
+"r vault.list GET /vault/"
+]
+}
+}

@@ -1,0 +1,79 @@
+{
+"id":"npm",
+"title":"Nginx Proxy Manager",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:81",
+"base":"/api",
+"user":"E-mail address",
+"secret":"Password",
+"auth":{
+"headers":{
+"Authorization":"Bearer {session}"
+}
+},
+"login":{
+"m":"POST",
+"p":"/tokens",
+"b":{
+"identity":"{user}",
+"secret":"{secret}"
+},
+"take":"/token"
+},
+"notes":"A new proxy host needs domain_names, forward_scheme, forward_host, forward_port and usually ssl_forced, certificate_id, block_exploits, allow_websocket_upgrade.",
+"check":{
+"op":"report",
+"show":"/proxy"
+},
+"ops":{
+"Certificates and access":[
+"r certificates.get GET /nginx/certificates/{id}",
+"r certificates.list GET /nginx/certificates ?expand",
+"x access.create POST /nginx/access-lists +*",
+"x access.delete DELETE /nginx/access-lists/{id}",
+"x access.get GET /nginx/access-lists/{id}",
+"x access.list GET /nginx/access-lists ?expand",
+"x access.update PUT /nginx/access-lists/{id} +*",
+"x certificates.create POST /nginx/certificates +*",
+"x certificates.delete DELETE /nginx/certificates/{id}",
+"x certificates.renew POST /nginx/certificates/{id}/renew",
+"x certificates.update PUT /nginx/certificates/{id} +*"
+],
+"Hosts":[
+"d dead.disable POST /nginx/dead-hosts/{id}/disable",
+"d proxy.disable POST /nginx/proxy-hosts/{id}/disable",
+"d redirect.disable POST /nginx/redirection-hosts/{id}/disable",
+"d stream.disable POST /nginx/streams/{id}/disable",
+"w dead.create POST /nginx/dead-hosts +*",
+"d dead.delete DELETE /nginx/dead-hosts/{id}",
+"r dead.get GET /nginx/dead-hosts/{id}",
+"r dead.list GET /nginx/dead-hosts ?expand,query",
+"w dead.update PUT /nginx/dead-hosts/{id} +*",
+"w proxy.create POST /nginx/proxy-hosts +*",
+"d proxy.delete DELETE /nginx/proxy-hosts/{id}",
+"r proxy.get GET /nginx/proxy-hosts/{id}",
+"r proxy.list GET /nginx/proxy-hosts ?expand,query",
+"w proxy.update PUT /nginx/proxy-hosts/{id} +*",
+"w redirect.create POST /nginx/redirection-hosts +*",
+"d redirect.delete DELETE /nginx/redirection-hosts/{id}",
+"r redirect.get GET /nginx/redirection-hosts/{id}",
+"r redirect.list GET /nginx/redirection-hosts ?expand,query",
+"w redirect.update PUT /nginx/redirection-hosts/{id} +*",
+"w stream.create POST /nginx/streams +*",
+"d stream.delete DELETE /nginx/streams/{id}",
+"r stream.get GET /nginx/streams/{id}",
+"r stream.list GET /nginx/streams ?expand,query",
+"w stream.update PUT /nginx/streams/{id} +*",
+"w dead.enable POST /nginx/dead-hosts/{id}/enable",
+"w proxy.enable POST /nginx/proxy-hosts/{id}/enable",
+"w redirect.enable POST /nginx/redirection-hosts/{id}/enable",
+"w stream.enable POST /nginx/streams/{id}/enable"
+],
+"System":[
+"r audit GET /audit-log",
+"r report GET /reports/hosts",
+"x settings.list GET /settings",
+"x users.list GET /users"
+]
+}
+}

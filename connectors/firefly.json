@@ -1,0 +1,74 @@
+{
+"id":"firefly",
+"title":"Firefly III",
+"cat":"Business and money",
+"address":"http://192.168.1.10:8080",
+"base":"/api/v1",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}",
+"Accept":"application/json"
+}
+},
+"setup":"Options, Profile, OAuth, Personal Access Tokens.",
+"check":{
+"op":"about",
+"show":"/data/attributes/email"
+},
+"ops":{
+"Budgets, bills and rules":[
+"w bills.create POST /bills +name!,amount_min!,amount_max!,date!,repeat_freq!",
+"d bills.delete DELETE /bills/{id}",
+"r bills.get GET /bills/{id}",
+"r bills.list GET /bills ?start,end",
+"w bills.update PUT /bills/{id} +name,amount_min,amount_max,date,repeat_freq",
+"w budgets.create POST /budgets +name!,notes",
+"d budgets.delete DELETE /budgets/{id}",
+"r budgets.get GET /budgets/{id}",
+"r budgets.list GET /budgets ?start,end",
+"w budgets.update PUT /budgets/{id} +name,notes",
+"w categories.create POST /categories +name!",
+"d categories.delete DELETE /categories/{id}",
+"r categories.get GET /categories/{id}",
+"r categories.list GET /categories ?limit",
+"w categories.update PUT /categories/{id} +name",
+"w piggy.create POST /piggy-banks +name!,target_amount,accounts",
+"d piggy.delete DELETE /piggy-banks/{id}",
+"r piggy.get GET /piggy-banks/{id}",
+"r piggy.list GET /piggy-banks",
+"w piggy.update PUT /piggy-banks/{id} +name,target_amount,accounts",
+"w recurring.create POST /recurrences +*",
+"d recurring.delete DELETE /recurrences/{id}",
+"r recurring.get GET /recurrences/{id}",
+"r recurring.list GET /recurrences",
+"w recurring.update PUT /recurrences/{id} +*",
+"w rules.create POST /rules +*",
+"d rules.delete DELETE /rules/{id}",
+"r rules.get GET /rules/{id}",
+"r rules.list GET /rules",
+"w rules.update PUT /rules/{id} +*",
+"w tags.create POST /tags +tag!",
+"d tags.delete DELETE /tags/{id}",
+"r tags.get GET /tags/{id}",
+"r tags.list GET /tags ?limit",
+"w tags.update PUT /tags/{id} +tag"
+],
+"Transactions and accounts":[
+"r about GET /about/user",
+"w accounts.create POST /accounts +name!,type!,account_role,opening_balance,currency_code",
+"d accounts.delete DELETE /accounts/{id}",
+"r accounts.get GET /accounts/{id}",
+"r accounts.list GET /accounts ?type,date,limit",
+"r accounts.transactions GET /accounts/{id}/transactions ?start,end,limit",
+"w accounts.update PUT /accounts/{id} +name,type,account_role,opening_balance,currency_code",
+"r summary GET /summary/basic ?start!,end!",
+"w transactions.create POST /transactions +transactions!,apply_rules,error_if_duplicate_hash",
+"d transactions.delete DELETE /transactions/{id}",
+"r transactions.get GET /transactions/{id}",
+"r transactions.list GET /transactions ?start,end,type,limit,page",
+"r transactions.search GET /search/transactions ?query!,limit",
+"w transactions.update PUT /transactions/{id} +transactions,apply_rules,error_if_duplicate_hash"
+]
+}
+}

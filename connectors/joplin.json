@@ -1,0 +1,41 @@
+{
+"id":"joplin",
+"title":"Joplin",
+"cat":"Tasks, notes and wikis",
+"address":"http://127.0.0.1:41184",
+"secret":"Web Clipper token",
+"auth":{
+"query":{
+"token":"{secret}"
+}
+},
+"setup":"In the desktop app: Options, Web Clipper, start the service and copy the token. Joplin listens only on its own computer.",
+"check":{
+"op":"folders.list",
+"show":"/items/0/title"
+},
+"ops":{
+"Notes":[
+"w folders.create POST /folders +title!,parent_id",
+"d folders.delete DELETE /folders/{id}",
+"r folders.get GET /folders/{id}",
+"r folders.list GET /folders ?page",
+"r folders.notes GET /folders/{id}/notes ?fields,limit",
+"w folders.update PUT /folders/{id} +title,parent_id",
+"s notes.create POST /notes +title,body,parent_id,is_todo,todo_due,todo_completed",
+"d notes.delete DELETE /notes/{id}",
+"r notes.get GET /notes/{id}",
+"r notes.list GET /notes ?fields,page,limit,order_by,order_dir",
+"s notes.update PUT /notes/{id} +title,body,parent_id,is_todo,todo_due,todo_completed",
+"r ping GET /ping",
+"r search GET /search ?query!,type,fields,limit",
+"w tags.create POST /tags +title!",
+"d tags.delete DELETE /tags/{id}",
+"r tags.get GET /tags/{id}",
+"r tags.list GET /tags ?page",
+"r tags.notes GET /tags/{id}/notes",
+"w tags.update PUT /tags/{id} +title",
+"w tags.add POST /tags/{id}/notes +id!"
+]
+}
+}

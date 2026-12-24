@@ -1,0 +1,49 @@
+{
+"id":"seerr",
+"title":"Seerr (Overseerr, Jellyseerr)",
+"cat":"Media",
+"address":"http://192.168.1.10:5055",
+"base":"/api/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"drop":"^(posterPath|backdropPath|avatar|genreIds|originalLanguage|voteCount|profilePath|logoPath)$",
+"setup":"Settings, General, API Key.",
+"check":{
+"op":"me",
+"show":"/displayName"
+},
+"ops":{
+"Discover":[
+"r media.list GET /media ?take,skip,filter,sort",
+"r movie.get GET /movie/{id}",
+"r movies.popular GET /discover/movies ?page,genre",
+"r search GET /search ?query!,page,language",
+"r trending GET /discover/trending ?page",
+"r tv.get GET /tv/{id}",
+"r tv.popular GET /discover/tv ?page,genre"
+],
+"Requests":[
+"d requests.status POST /request/{id}/{status}",
+"r issues.list GET /issue ?take,skip,filter",
+"r requests.count GET /request/count",
+"d requests.delete DELETE /request/{id}",
+"r requests.get GET /request/{id}",
+"r requests.list GET /request ?take,skip,filter,sort,requestedBy",
+"s issues.comment POST /issue/{id}/comment +message!",
+"s issues.create POST /issue +issueType!,message!,mediaId!",
+"w requests.create POST /request +mediaType!,mediaId!,seasons,is4k,profileId"
+],
+"Users and settings":[
+"r me GET /auth/me",
+"r status GET /status",
+"w jobs.run POST /settings/jobs/{jobId}/run",
+"x settings.main GET /settings/main",
+"x users.list GET /user ?take,skip",
+"x users.update PUT /user/{id} +*"
+]
+}
+}

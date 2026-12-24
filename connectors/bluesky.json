@@ -1,0 +1,71 @@
+{
+"id":"bluesky",
+"title":"Bluesky",
+"cat":"Chat and notifications",
+"address":"https://bsky.social",
+"base":"/xrpc",
+"user":"Handle",
+"secret":"App password",
+"auth":{
+"headers":{
+"Authorization":"Bearer {session}"
+}
+},
+"login":{
+"m":"POST",
+"p":"/com.atproto.server.createSession",
+"b":{
+"identifier":"{user}",
+"password":"{secret}"
+},
+"take":"/accessJwt"
+},
+"setup":"Settings, Privacy and security, App passwords.",
+"check":{
+"op":"me",
+"show":"/handle"
+},
+"custom":[
+{
+"n":"me",
+"k":"r",
+"a":"Account",
+"d":"Whose account this is",
+"m":"GET",
+"p":"/com.atproto.server.getSession"
+},
+{
+"n":"post",
+"k":"s",
+"a":"Posts",
+"d":"New post",
+"m":"POST",
+"p":"/com.atproto.repo.createRecord",
+"args":"text!",
+"b":{
+"repo":"{user}",
+"collection":"app.bsky.feed.post",
+"record":{
+"$type":"app.bsky.feed.post",
+"text":"{text}",
+"createdAt":"{@now}"
+}
+}
+}
+],
+"ops":{
+"Account":[
+"r followers GET /app.bsky.graph.getFollowers ?actor!,limit",
+"r notifications GET /app.bsky.notification.listNotifications ?limit,cursor",
+"r profile GET /app.bsky.actor.getProfile ?actor!"
+],
+"Posts":[
+"d record.delete POST /com.atproto.repo.deleteRecord +repo!,collection!,rkey!",
+"r feed.author GET /app.bsky.feed.getAuthorFeed ?actor!,limit,cursor",
+"s record.create POST /com.atproto.repo.createRecord +repo!,collection!,record!",
+"r search GET /app.bsky.feed.searchPosts ?q!,limit,sort",
+"r thread GET /app.bsky.feed.getPostThread ?uri!,depth",
+"r timeline GET /app.bsky.feed.getTimeline ?limit,cursor"
+]
+}
+}

@@ -1,0 +1,54 @@
+{
+"id":"plex",
+"title":"Plex",
+"cat":"Media",
+"address":"http://192.168.1.10:32400",
+"secret":"X-Plex-Token",
+"auth":{
+"headers":{
+"X-Plex-Token":"{secret}",
+"Accept":"application/json"
+}
+},
+"gets":true,
+"strict":true,
+"drop":"^(thumb|art|grandparentThumb|grandparentArt|parentThumb|guid|Guid|Image|UltraBlurColors|key|librarySection.*|Role|Director|Writer)$",
+"link":"https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/",
+"setup":"Open the XML view of any item on the website; the token is at the end of its address.",
+"check":{
+"op":"server",
+"show":"/MediaContainer/friendlyName"
+},
+"ops":{
+"Library":[
+"d items.delete DELETE /library/metadata/{ratingKey}",
+"r identity GET /identity",
+"r items.children GET /library/metadata/{ratingKey}/children",
+"r items.get GET /library/metadata/{ratingKey}",
+"r ondeck GET /library/onDeck",
+"r recent GET /library/recentlyAdded",
+"r search GET /hubs/search ?query!,limit",
+"r sections.items GET /library/sections/{id}/all ?type,sort,title,unwatched,X-Plex-Container-Start,X-Plex-Container-Size",
+"r sections.list GET /library/sections",
+"r server GET /",
+"w items.refresh PUT /library/metadata/{ratingKey}/refresh",
+"w played GET /:/scrobble ?key!,identifier!",
+"w sections.scan GET /library/sections/{id}/refresh",
+"w unplayed GET /:/unscrobble ?key!,identifier!"
+],
+"Playback":[
+"r clients GET /clients",
+"d sessions.stop GET /status/sessions/terminate ?sessionId!,reason",
+"r history GET /status/sessions/history/all ?sort,X-Plex-Container-Size",
+"r playlists.items GET /playlists/{id}/items",
+"r playlists.list GET /playlists",
+"r sessions GET /status/sessions"
+],
+"Server":[
+"r activities GET /activities",
+"w butler.start POST /butler/{task}",
+"x prefs.get GET /:/prefs",
+"x prefs.set PUT /:/prefs ?*"
+]
+}
+}

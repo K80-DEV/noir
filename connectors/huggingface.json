@@ -1,0 +1,33 @@
+{
+"id":"huggingface",
+"title":"Hugging Face",
+"cat":"Development",
+"base":"https://huggingface.co/api",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://huggingface.co/settings/tokens",
+"check":{
+"op":"whoami",
+"show":"/name"
+},
+"ops":{
+"Models, data and papers":[
+"r collections.list GET /collections ?owner,limit",
+"d repo.delete DELETE /repos/delete +type!,name!,organization",
+"d space.pause POST /spaces/{repo*}/pause",
+"d space.restart POST /spaces/{repo*}/restart",
+"r datasets.get GET /datasets/{repo*}",
+"r datasets.search GET /datasets ?search,author,sort,limit",
+"r models.get GET /models/{repo*}",
+"r models.search GET /models ?search,author,filter,sort,direction,limit",
+"r papers.daily GET /daily_papers ?date,limit",
+"r spaces.search GET /spaces ?search,author,sort,limit",
+"w repo.create POST /repos/create +type!,name!,organization,private",
+"r whoami GET /whoami-v2"
+]
+}
+}

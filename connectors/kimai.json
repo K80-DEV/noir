@@ -1,0 +1,45 @@
+{
+"id":"kimai",
+"title":"Kimai",
+"cat":"Business and money",
+"address":"http://192.168.1.10:8001",
+"base":"/api",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"me",
+"show":"/username"
+},
+"ops":{
+"Time tracking":[
+"w activities.create POST /activities +name!,project,visible",
+"d activities.delete DELETE /activities/{id}",
+"r activities.get GET /activities/{id}",
+"r activities.list GET /activities ?project,term",
+"w activities.update PATCH /activities/{id} +name,project,visible",
+"w customers.create POST /customers +name!,country!,currency!,timezone!",
+"d customers.delete DELETE /customers/{id}",
+"r customers.get GET /customers/{id}",
+"r customers.list GET /customers ?term",
+"w customers.update PATCH /customers/{id} +name,country,currency,timezone",
+"r me GET /users/me",
+"w projects.create POST /projects +name!,customer!,visible",
+"d projects.delete DELETE /projects/{id}",
+"r projects.get GET /projects/{id}",
+"r projects.list GET /projects ?term,customer",
+"w projects.update PATCH /projects/{id} +name,customer,visible",
+"r timesheets.active GET /timesheets/active",
+"w timesheets.create POST /timesheets +project!,activity!,begin,end,description,tags",
+"d timesheets.delete DELETE /timesheets/{id}",
+"r timesheets.get GET /timesheets/{id}",
+"r timesheets.list GET /timesheets ?begin,end,project,active,size,page",
+"w timesheets.update PATCH /timesheets/{id} +project,activity,begin,end,description,tags",
+"w timesheets.restart PATCH /timesheets/{id}/restart",
+"w timesheets.stop PATCH /timesheets/{id}/stop"
+]
+}
+}

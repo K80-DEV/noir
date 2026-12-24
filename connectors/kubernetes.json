@@ -1,0 +1,123 @@
+{
+"id":"kubernetes",
+"title":"Kubernetes",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10:6443",
+"secret":"Service account token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"drop":"^(managedFields|selfLink)$",
+"setup":"Create a service account with only the rights you want to give and make a token with kubectl create token.",
+"check":{
+"op":"version",
+"show":"/gitVersion"
+},
+"custom":[
+{
+"n":"pods.log",
+"k":"r",
+"a":"Workloads",
+"d":"Log of a pod",
+"m":"GET",
+"p":"/api/v1/namespaces/{namespace}/pods/{name}/log",
+"args":"namespace!,name!,container,lines,previous",
+"q":{
+"tailLines":"{lines|200}",
+"container":"{container}",
+"previous":"{previous}"
+},
+"out":"text"
+},
+{
+"n":"scale",
+"k":"d",
+"a":"Workloads",
+"d":"Set how many copies of a deployment run",
+"m":"PATCH",
+"p":"/apis/apps/v1/namespaces/{namespace}/deployments/{name}/scale",
+"args":"namespace!,name!,replicas!",
+"b":{
+"spec":{
+"replicas":"{replicas:int}"
+}
+},
+"type":"application/merge-patch+json"
+},
+{
+"n":"restart",
+"k":"d",
+"a":"Workloads",
+"d":"Restart a deployment",
+"m":"PATCH",
+"p":"/apis/apps/v1/namespaces/{namespace}/deployments/{name}",
+"args":"namespace!,name!",
+"b":{
+"spec":{
+"template":{
+"metadata":{
+"annotations":{
+"kubectl.kubernetes.io/restartedAt":"{@now}"
+}
+}
+}
+}
+},
+"type":"application/strategic-merge-patch+json"
+}
+],
+"ops":{
+"Cluster":[
+"r apis GET /apis",
+"r events.all GET /api/v1/events ?limit,fieldSelector",
+"r events.list GET /api/v1/namespaces/{namespace}/events ?limit,fieldSelector",
+"r nodes.get GET /api/v1/nodes/{name}",
+"r nodes.list GET /api/v1/nodes",
+"r version GET /version"
+],
+"Services, storage and settings":[
+"r claims.list GET /api/v1/namespaces/{namespace}/persistentvolumeclaims",
+"r configmaps.get GET /api/v1/namespaces/{namespace}/configmaps/{name}",
+"r configmaps.list GET /api/v1/namespaces/{namespace}/configmaps",
+"r ingresses.list GET /apis/networking.k8s.io/v1/namespaces/{namespace}/ingresses",
+"r namespaces.list GET /api/v1/namespaces",
+"r services.list GET /api/v1/namespaces/{namespace}/services",
+"r volumes.list GET /api/v1/persistentvolumes",
+"x secrets.get GET /api/v1/namespaces/{namespace}/secrets/{name}",
+"x secrets.list GET /api/v1/namespaces/{namespace}/secrets"
+],
+"Workloads":[
+"d cronjobs.delete DELETE /apis/batch/v1/namespaces/{namespace}/cronjobs/{name}",
+"r cronjobs.get GET /apis/batch/v1/namespaces/{namespace}/cronjobs/{name}",
+"r cronjobs.list GET /apis/batch/v1/namespaces/{namespace}/cronjobs ?labelSelector,limit",
+"d daemonsets.delete DELETE /apis/apps/v1/namespaces/{namespace}/daemonsets/{name}",
+"r daemonsets.get GET /apis/apps/v1/namespaces/{namespace}/daemonsets/{name}",
+"r daemonsets.list GET /apis/apps/v1/namespaces/{namespace}/daemonsets ?labelSelector,limit",
+"d deployments.delete DELETE /apis/apps/v1/namespaces/{namespace}/deployments/{name}",
+"r deployments.get GET /apis/apps/v1/namespaces/{namespace}/deployments/{name}",
+"r deployments.list GET /apis/apps/v1/namespaces/{namespace}/deployments ?labelSelector,limit",
+"d jobs.delete DELETE /apis/batch/v1/namespaces/{namespace}/jobs/{name}",
+"r jobs.get GET /apis/batch/v1/namespaces/{namespace}/jobs/{name}",
+"r jobs.list GET /apis/batch/v1/namespaces/{namespace}/jobs ?labelSelector,limit",
+"r pods.all GET /api/v1/pods ?labelSelector,fieldSelector,limit",
+"d pods.delete DELETE /api/v1/namespaces/{namespace}/pods/{name}",
+"r pods.get GET /api/v1/namespaces/{namespace}/pods/{name}",
+"r pods.list GET /api/v1/namespaces/{namespace}/pods ?labelSelector,fieldSelector,limit",
+"d statefulsets.delete DELETE /apis/apps/v1/namespaces/{namespace}/statefulsets/{name}",
+"r statefulsets.get GET /apis/apps/v1/namespaces/{namespace}/statefulsets/{name}",
+"r statefulsets.list GET /apis/apps/v1/namespaces/{namespace}/statefulsets ?labelSelector,limit",
+"x cronjobs.create POST /apis/batch/v1/namespaces/{namespace}/cronjobs +*",
+"x cronjobs.replace PUT /apis/batch/v1/namespaces/{namespace}/cronjobs/{name} +*",
+"x daemonsets.create POST /apis/apps/v1/namespaces/{namespace}/daemonsets +*",
+"x daemonsets.replace PUT /apis/apps/v1/namespaces/{namespace}/daemonsets/{name} +*",
+"x deployments.create POST /apis/apps/v1/namespaces/{namespace}/deployments +*",
+"x deployments.replace PUT /apis/apps/v1/namespaces/{namespace}/deployments/{name} +*",
+"x jobs.create POST /apis/batch/v1/namespaces/{namespace}/jobs +*",
+"x jobs.replace PUT /apis/batch/v1/namespaces/{namespace}/jobs/{name} +*",
+"x statefulsets.create POST /apis/apps/v1/namespaces/{namespace}/statefulsets +*",
+"x statefulsets.replace PUT /apis/apps/v1/namespaces/{namespace}/statefulsets/{name} +*"
+]
+}
+}

@@ -1,0 +1,40 @@
+{
+"id":"linode",
+"title":"Linode (Akamai)",
+"cat":"Servers and containers",
+"base":"https://api.linode.com/v4",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"profile",
+"show":"/username"
+},
+"ops":{
+"Network, DNS and storage":[
+"r domains.list GET /domains",
+"w records.create POST /domains/{domainId}/records +type!,name,target,ttl_sec",
+"d records.delete DELETE /domains/{domainId}/records/{id}",
+"r records.list GET /domains/{domainId}/records",
+"w records.update PUT /domains/{domainId}/records/{id} +name,target,ttl_sec",
+"r volumes.list GET /volumes",
+"x firewalls.list GET /networking/firewalls"
+],
+"Servers":[
+"d instances.reboot POST /linode/instances/{id}/reboot +*",
+"d instances.shutdown POST /linode/instances/{id}/shutdown",
+"d instances.delete DELETE /linode/instances/{id}",
+"r instances.get GET /linode/instances/{id}",
+"r instances.list GET /linode/instances ?page",
+"r instances.stats GET /linode/instances/{id}/stats",
+"r profile GET /profile",
+"r regions GET /regions",
+"r types GET /linode/types",
+"w instances.boot POST /linode/instances/{id}/boot +*",
+"x instances.create POST /linode/instances +type!,region!,image,root_pass,label"
+]
+}
+}

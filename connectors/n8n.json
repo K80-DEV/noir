@@ -1,0 +1,42 @@
+{
+"id":"n8n",
+"title":"n8n",
+"cat":"Development",
+"address":"http://192.168.1.10:5678",
+"base":"/api/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-N8N-API-KEY":"{secret}"
+}
+},
+"setup":"Settings, n8n API.",
+"check":{
+"op":"workflows.list",
+"show":"/data/0/name"
+},
+"ops":{
+"Users, credentials and variables":[
+"x audit POST /audit +*",
+"x credentials.create POST /credentials +name!,type!,data!",
+"x credentials.delete DELETE /credentials/{id}",
+"x users.list GET /users",
+"x variables.create POST /variables +key!,value!",
+"x variables.list GET /variables"
+],
+"Workflows":[
+"d workflows.activate POST /workflows/{id}/activate",
+"d workflows.deactivate POST /workflows/{id}/deactivate",
+"d executions.delete DELETE /executions/{id}",
+"r executions.get GET /executions/{id} ?includeData",
+"r executions.list GET /executions ?status,workflowId,limit,includeData,cursor",
+"r tags.list GET /tags",
+"w executions.retry POST /executions/{id}/retry",
+"w workflows.create POST /workflows +name!,nodes!,connections!,settings!",
+"d workflows.delete DELETE /workflows/{id}",
+"r workflows.get GET /workflows/{id}",
+"r workflows.list GET /workflows ?active,tags,name,limit,cursor",
+"w workflows.update PUT /workflows/{id} +name,nodes,connections,settings"
+]
+}
+}

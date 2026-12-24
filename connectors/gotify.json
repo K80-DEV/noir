@@ -1,0 +1,58 @@
+{
+"id":"gotify",
+"title":"Gotify",
+"cat":"Chat and notifications",
+"address":"http://192.168.1.10:8080",
+"user":"Application token (for sending)",
+"secret":"Client token",
+"optional":[
+"user"
+],
+"auth":{
+"headers":{
+"X-Gotify-Key":"{secret}"
+}
+},
+"setup":"The client token is for reading and managing; an application token is needed to send.",
+"check":{
+"op":"messages.list",
+"show":""
+},
+"custom":[
+{
+"n":"send",
+"k":"s",
+"a":"Messages",
+"d":"Send a notification",
+"m":"POST",
+"p":"/message",
+"args":"text!,title,priority",
+"b":{
+"message":"{text}",
+"title":"{title}",
+"priority":"{priority:int|5}"
+},
+"headers":{
+"X-Gotify-Key":"{user}"
+}
+}
+],
+"ops":{
+"Applications and clients":[
+"x applications.create POST /application +name!,description,defaultPriority",
+"x applications.delete DELETE /application/{id}",
+"x applications.list GET /application",
+"x clients.delete DELETE /client/{id}",
+"x clients.list GET /client"
+],
+"Messages":[
+"d messages.delete DELETE /message/{id}",
+"d messages.delete_all DELETE /message",
+"r messages.list GET /message ?limit,since"
+],
+"Server":[
+"r health GET /health",
+"r version GET /version"
+]
+}
+}

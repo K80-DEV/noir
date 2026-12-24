@@ -1,0 +1,44 @@
+{
+"id":"pushover",
+"title":"Pushover",
+"cat":"Chat and notifications",
+"base":"https://api.pushover.net/1",
+"user":"User key",
+"secret":"Application token",
+"auth":{
+"query":{
+"token":"{secret}"
+}
+},
+"link":"https://pushover.net/apps/build",
+"check":{
+"op":"limits",
+"show":"/remaining"
+},
+"custom":[
+{
+"n":"send",
+"k":"s",
+"a":"Notifications",
+"d":"Send a notification to yourself",
+"m":"POST",
+"p":"/messages.json",
+"args":"text!,title,priority,sound,url",
+"b":{
+"token":"{secret}",
+"user":"{user}",
+"message":"{text}",
+"title":"{title}",
+"priority":"{priority:int}",
+"sound":"{sound}",
+"url":"{url}"
+}
+}
+],
+"ops":{
+"Notifications":[
+"r limits GET /apps/limits.json ?token",
+"r sounds GET /sounds.json ?token"
+]
+}
+}

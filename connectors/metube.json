@@ -1,0 +1,17 @@
+{
+"id":"metube",
+"title":"MeTube",
+"cat":"Downloads",
+"address":"http://192.168.1.10:8081",
+"check":{
+"op":"history",
+"show":""
+},
+"ops":{
+"Downloads":[
+"d delete POST /delete +ids!,where!",
+"r history GET /history",
+"w add POST /add +url!,quality,format,folder,auto_start"
+]
+}
+}

@@ -1,0 +1,31 @@
+{
+"id":"hubspot",
+"title":"HubSpot",
+"cat":"Business and money",
+"base":"https://api.hubapi.com",
+"secret":"Private app token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"notes":"type is contacts, companies, deals, tickets, notes, tasks, calls or meetings.",
+"check":{
+"op":"account",
+"show":"/portalId"
+},
+"ops":{
+"Customers and deals":[
+"r account GET /account-info/v3/details",
+"w objects.create POST /crm/v3/objects/{type} +properties!,associations",
+"d objects.delete DELETE /crm/v3/objects/{type}/{id}",
+"r objects.get GET /crm/v3/objects/{type}/{id} ?properties,associations",
+"r objects.list GET /crm/v3/objects/{type} ?limit,after,properties,associations",
+"w objects.update PATCH /crm/v3/objects/{type}/{id} +properties!",
+"r owners.list GET /crm/v3/owners",
+"r pipelines.list GET /crm/v3/pipelines/{type}",
+"r properties.list GET /crm/v3/properties/{type}",
+"r objects.search POST /crm/v3/objects/{type}/search +query,filterGroups,sorts,properties,limit,after"
+]
+}
+}

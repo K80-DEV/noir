@@ -1,0 +1,47 @@
+{
+"id":"rocketchat",
+"title":"Rocket.Chat",
+"cat":"Chat and notifications",
+"address":"https://chat.example.com",
+"base":"/api/v1",
+"user":"User ID",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"X-Auth-Token":"{secret}",
+"X-User-Id":"{user}"
+}
+},
+"check":{
+"op":"me",
+"show":"/username"
+},
+"ops":{
+"Messages":[
+"r chat.getMessage GET /chat.getMessage ?msgId!",
+"r chat.search GET /chat.search ?roomId!,searchText!,count",
+"d chat.delete POST /chat.delete +roomId!,msgId!",
+"s chat.postMessage POST /chat.postMessage +roomId,channel,text!,tmid",
+"w chat.pinMessage POST /chat.pinMessage +messageId!",
+"w chat.react POST /chat.react +messageId!,emoji!",
+"w chat.update POST /chat.update +roomId!,msgId!,text!"
+],
+"People":[
+"r me GET /me",
+"r users.info GET /users.info ?username,userId",
+"r users.list GET /users.list ?count,offset"
+],
+"Rooms":[
+"w channels.create POST /channels.create +name!,members",
+"r channels.history GET /channels.history ?roomId!,count,oldest,latest",
+"r channels.list GET /channels.list ?count,offset",
+"d channels.archive POST /channels.archive +roomId!",
+"r groups.history GET /groups.history ?roomId!,count",
+"r groups.list GET /groups.list",
+"r im.history GET /im.history ?roomId!,count",
+"r im.list GET /im.list",
+"s im.create POST /im.create +username!",
+"x channels.invite POST /channels.invite +roomId!,userId!"
+]
+}
+}

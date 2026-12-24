@@ -1,0 +1,32 @@
+{
+"id":"bazarr",
+"title":"Bazarr",
+"cat":"Media",
+"address":"http://192.168.1.10:6767",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-API-KEY":"{secret}"
+}
+},
+"check":{
+"op":"status",
+"show":"/data/bazarr_version"
+},
+"ops":{
+"Subtitles":[
+"r episodes.list GET /episodes ?seriesid[]",
+"r health GET /system/health",
+"r history.movies GET /movies/history",
+"r movies.list GET /movies ?start,length",
+"r providers.list GET /providers",
+"r series.list GET /series ?start,length",
+"r status GET /system/status",
+"r tasks.list GET /system/tasks",
+"w tasks.run POST /system/tasks ?taskid!",
+"r wanted.episodes GET /episodes/wanted ?start,length",
+"r wanted.movies GET /movies/wanted ?start,length"
+]
+}
+}

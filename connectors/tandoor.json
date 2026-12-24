@@ -1,0 +1,53 @@
+{
+"id":"tandoor",
+"title":"Tandoor Recipes",
+"cat":"Home",
+"address":"http://192.168.1.10:8080",
+"base":"/api",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"recipe.list",
+"show":"/count"
+},
+"ops":{
+"Recipes":[
+"w food.create POST /food/ +name!",
+"d food.delete DELETE /food/{id}/",
+"r food.get GET /food/{id}/",
+"r food.list GET /food/ ?query,page_size",
+"w food.update PATCH /food/{id}/ +name",
+"w keyword.create POST /keyword/ +name!",
+"d keyword.delete DELETE /keyword/{id}/",
+"r keyword.get GET /keyword/{id}/",
+"r keyword.list GET /keyword/ ?query,page_size",
+"w keyword.update PATCH /keyword/{id}/ +name",
+"w meal-plan.create POST /meal-plan/ +recipe,title,servings!,from_date!,to_date,meal_type!",
+"d meal-plan.delete DELETE /meal-plan/{id}/",
+"r meal-plan.get GET /meal-plan/{id}/",
+"r meal-plan.list GET /meal-plan/ ?from_date,to_date",
+"w meal-plan.update PATCH /meal-plan/{id}/ +recipe,title,servings,from_date,to_date,meal_type",
+"r meal-types GET /meal-type/",
+"r recipe.from_url POST /recipe-from-source/ +url,data",
+"w recipe.create POST /recipe/ +name!,description,steps,working_time,servings,keywords",
+"d recipe.delete DELETE /recipe/{id}/",
+"r recipe.get GET /recipe/{id}/",
+"r recipe.list GET /recipe/ ?query,keywords,foods,page,page_size,sort_order",
+"w recipe.update PATCH /recipe/{id}/ +name,description,steps,working_time,servings,keywords",
+"w shopping-list-entry.create POST /shopping-list-entry/ +food!,amount!,unit",
+"d shopping-list-entry.delete DELETE /shopping-list-entry/{id}/",
+"r shopping-list-entry.get GET /shopping-list-entry/{id}/",
+"r shopping-list-entry.list GET /shopping-list-entry/ ?checked,updated_after",
+"w shopping-list-entry.update PATCH /shopping-list-entry/{id}/ +food,amount,unit",
+"w unit.create POST /unit/ +name!",
+"d unit.delete DELETE /unit/{id}/",
+"r unit.get GET /unit/{id}/",
+"r unit.list GET /unit/ ?query",
+"w unit.update PATCH /unit/{id}/ +name"
+]
+}
+}

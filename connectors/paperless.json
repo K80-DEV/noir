@@ -1,0 +1,79 @@
+{
+"id":"paperless",
+"title":"Paperless-ngx",
+"cat":"Files, photos and documents",
+"address":"http://192.168.1.10:8000",
+"base":"/api",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}",
+"Accept":"application/json; version=9"
+}
+},
+"drop":"^(permissions|user_can_change|is_shared_by_requester|notes_)$",
+"setup":"Your user name, My Profile, API Auth Token.",
+"notes":"query searches the full text, such as invoice created:[2026 to now]. The text of a document is in content.",
+"check":{
+"op":"statistics",
+"show":"/documents_total"
+},
+"ops":{
+"Documents":[
+"d documents.bulk POST /documents/bulk_edit/ +documents!,method!,parameters!",
+"d trash.change POST /trash/ +action!,documents",
+"d documents.delete DELETE /documents/{id}/",
+"r documents.get GET /documents/{id}/",
+"r documents.list GET /documents/ ?query,title__icontains,content__icontains,correspondent__id,document_type__id,tags__id__all,created__date__gt,created__date__lt,ordering,page,page_size,fields",
+"r documents.metadata GET /documents/{id}/metadata/",
+"r documents.notes GET /documents/{id}/notes/",
+"r documents.suggestions GET /documents/{id}/suggestions/",
+"w documents.update PATCH /documents/{id}/ +title,correspondent,document_type,tags,created,archive_serial_number,custom_fields,storage_path",
+"r search GET /search/ ?query!",
+"r trash.list GET /trash/",
+"w documents.note_add POST /documents/{id}/notes/ +note!",
+"x documents.share GET /documents/{id}/share_links/"
+],
+"System and users":[
+"r statistics GET /statistics/",
+"r status GET /status/",
+"r tasks GET /tasks/",
+"x groups.list GET /groups/",
+"x mail_accounts.list GET /mail_accounts/",
+"x users.list GET /users/",
+"x workflows.list GET /workflows/"
+],
+"Tags, people and types":[
+"w correspondents.create POST /correspondents/ +name!,match,matching_algorithm",
+"d correspondents.delete DELETE /correspondents/{id}/",
+"r correspondents.get GET /correspondents/{id}/",
+"r correspondents.list GET /correspondents/ ?name__icontains,page_size,ordering",
+"w correspondents.update PUT /correspondents/{id}/ +name,match,matching_algorithm",
+"w custom_fields.create POST /custom_fields/ +name!,data_type!",
+"d custom_fields.delete DELETE /custom_fields/{id}/",
+"r custom_fields.get GET /custom_fields/{id}/",
+"r custom_fields.list GET /custom_fields/ ?name__icontains,page_size,ordering",
+"w custom_fields.update PUT /custom_fields/{id}/ +name,data_type",
+"w document_types.create POST /document_types/ +name!,match",
+"d document_types.delete DELETE /document_types/{id}/",
+"r document_types.get GET /document_types/{id}/",
+"r document_types.list GET /document_types/ ?name__icontains,page_size,ordering",
+"w document_types.update PUT /document_types/{id}/ +name,match",
+"w saved_views.create POST /saved_views/ +*",
+"d saved_views.delete DELETE /saved_views/{id}/",
+"r saved_views.get GET /saved_views/{id}/",
+"r saved_views.list GET /saved_views/ ?name__icontains,page_size,ordering",
+"w saved_views.update PUT /saved_views/{id}/ +*",
+"w storage_paths.create POST /storage_paths/ +name!,path!",
+"d storage_paths.delete DELETE /storage_paths/{id}/",
+"r storage_paths.get GET /storage_paths/{id}/",
+"r storage_paths.list GET /storage_paths/ ?name__icontains,page_size,ordering",
+"w storage_paths.update PUT /storage_paths/{id}/ +name,path",
+"w tags.create POST /tags/ +name!,color,match,matching_algorithm,is_inbox_tag",
+"d tags.delete DELETE /tags/{id}/",
+"r tags.get GET /tags/{id}/",
+"r tags.list GET /tags/ ?name__icontains,page_size,ordering",
+"w tags.update PUT /tags/{id}/ +name,color,match,matching_algorithm,is_inbox_tag"
+]
+}
+}

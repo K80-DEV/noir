@@ -1,0 +1,54 @@
+{
+"id":"netbird",
+"title":"NetBird",
+"cat":"Network and DNS",
+"address":"https://api.netbird.io",
+"base":"/api",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}"
+}
+},
+"check":{
+"op":"peers.list",
+"show":"/0/name"
+},
+"ops":{
+"Access":[
+"r groups.get GET /groups/{id}",
+"r groups.list GET /groups",
+"r policies.get GET /policies/{id}",
+"r policies.list GET /policies",
+"r users.list GET /users",
+"x groups.create POST /groups +name!,peers",
+"x groups.delete DELETE /groups/{id}",
+"x groups.update PUT /groups/{id} +name,peers",
+"x keys.create POST /setup-keys +*",
+"x keys.delete DELETE /setup-keys/{id}",
+"x keys.get GET /setup-keys/{id}",
+"x keys.list GET /setup-keys",
+"x keys.update PUT /setup-keys/{id} +*",
+"x policies.create POST /policies +*",
+"x policies.delete DELETE /policies/{id}",
+"x policies.update PUT /policies/{id} +*"
+],
+"Peers and networks":[
+"w dns.create POST /dns/nameservers +*",
+"d dns.delete DELETE /dns/nameservers/{id}",
+"r dns.get GET /dns/nameservers/{id}",
+"r dns.list GET /dns/nameservers",
+"w dns.update PUT /dns/nameservers/{id} +*",
+"r events GET /events/audit",
+"w networks.create POST /networks +name!,description",
+"d networks.delete DELETE /networks/{id}",
+"r networks.get GET /networks/{id}",
+"r networks.list GET /networks",
+"w networks.update PUT /networks/{id} +name,description",
+"d peers.delete DELETE /peers/{id}",
+"r peers.get GET /peers/{id}",
+"r peers.list GET /peers ?name,ip",
+"w peers.update PUT /peers/{id} +name,ssh_enabled,login_expiration_enabled"
+]
+}
+}

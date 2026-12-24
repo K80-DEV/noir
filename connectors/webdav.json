@@ -1,0 +1,100 @@
+{
+"id":"webdav",
+"title":"WebDAV",
+"cat":"Files, photos and documents",
+"address":"https://files.example.com/dav",
+"user":"User",
+"secret":"Password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"setup":"The address of the WebDAV folder, for example of ownCloud, Seafile, Koofr, pCloud, a Hetzner Storage Box or your NAS.",
+"check":{
+"op":"files_list",
+"show":""
+},
+"custom":[
+{
+"n":"files_list",
+"k":"r",
+"a":"Files",
+"d":"List a folder",
+"m":"PROPFIND",
+"p":"/{path*}",
+"args":"path",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"files_read",
+"k":"r",
+"a":"Files",
+"d":"Read a text file",
+"m":"GET",
+"p":"/{path*}",
+"args":"path!",
+"out":"text"
+},
+{
+"n":"files_write",
+"k":"w",
+"a":"Files",
+"d":"Create or replace a text file",
+"m":"PUT",
+"p":"/{path*}",
+"args":"path!,text!",
+"raw":"{text}",
+"type":"text/plain; charset=utf-8"
+},
+{
+"n":"files_folder",
+"k":"w",
+"a":"Files",
+"d":"New folder",
+"m":"MKCOL",
+"p":"/{path*}",
+"args":"path!"
+},
+{
+"n":"files_move",
+"k":"w",
+"a":"Files",
+"d":"Move or rename. to is the new path",
+"m":"MOVE",
+"p":"/{path*}",
+"args":"path!,to!",
+"headers":{
+"Destination":"{@base}/{to*}",
+"Overwrite":"F"
+}
+},
+{
+"n":"files_copy",
+"k":"w",
+"a":"Files",
+"d":"Copy. to is the new path",
+"m":"COPY",
+"p":"/{path*}",
+"args":"path!,to!",
+"headers":{
+"Destination":"{@base}/{to*}",
+"Overwrite":"F"
+}
+},
+{
+"n":"files_delete",
+"k":"d",
+"a":"Files",
+"d":"Delete a file or folder",
+"m":"DELETE",
+"p":"/{path*}",
+"args":"path!"
+}
+]
+}

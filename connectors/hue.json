@@ -1,0 +1,39 @@
+{
+"id":"hue",
+"title":"Philips Hue Bridge",
+"cat":"Home",
+"address":"https://192.168.1.20",
+"secret":"Application key",
+"auth":{
+"headers":{
+"hue-application-key":"{secret}"
+}
+},
+"link":"https://developers.meethue.com/develop/get-started-2/",
+"setup":"Press the button on the bridge and create a key as described on the linked page.",
+"notes":"A light is set with {\"on\":{\"on\":true},\"dimming\":{\"brightness\":50}}. Use grouped-light for a whole room. scene.recall takes {\"recall\":{\"action\":\"active\"}}.",
+"check":{
+"op":"device.list",
+"show":"/data/0/metadata/name"
+},
+"ops":{
+"Lights and rooms":[
+"r behavior-instance.list GET /clip/v2/resource/behavior_instance",
+"r device-power.list GET /clip/v2/resource/device_power",
+"r device.list GET /clip/v2/resource/device",
+"r grouped-light.list GET /clip/v2/resource/grouped_light",
+"w grouped-light.set PUT /clip/v2/resource/grouped_light/{id} +on,dimming,color,color_temperature",
+"r light.get GET /clip/v2/resource/light/{id}",
+"r light.list GET /clip/v2/resource/light",
+"w light.set PUT /clip/v2/resource/light/{id} +on,dimming,color,color_temperature,dynamics",
+"r motion.list GET /clip/v2/resource/motion",
+"r room.list GET /clip/v2/resource/room",
+"w scene.create POST /clip/v2/resource/scene +metadata!,group!,actions!",
+"d scene.delete DELETE /clip/v2/resource/scene/{id}",
+"r scene.list GET /clip/v2/resource/scene",
+"w scene.recall PUT /clip/v2/resource/scene/{id} +recall!",
+"r temperature.list GET /clip/v2/resource/temperature",
+"r zone.list GET /clip/v2/resource/zone"
+]
+}
+}

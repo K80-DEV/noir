@@ -1,0 +1,41 @@
+{
+"id":"mailcow",
+"title":"Mailcow",
+"cat":"Mail, calendar and office",
+"address":"https://mail.example.com",
+"base":"/api/v1",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-API-Key":"{secret}"
+}
+},
+"setup":"System, Configuration, Access, API.",
+"check":{
+"op":"status.version",
+"show":"/version"
+},
+"ops":{
+"Mailboxes and domains":[
+"x aliases.add POST /add/alias +address!,goto!,active",
+"x aliases.delete POST /delete/alias +*",
+"x aliases.edit POST /edit/alias +items!,attr!",
+"x aliases.list GET /get/alias/all",
+"x domains.add POST /add/domain +*",
+"x domains.list GET /get/domain/all",
+"x mailboxes.add POST /add/mailbox +*",
+"x mailboxes.delete POST /delete/mailbox +*",
+"x mailboxes.edit POST /edit/mailbox +items!,attr!",
+"x mailboxes.list GET /get/mailbox/all"
+],
+"Queue and logs":[
+"d queue.flush POST /edit/mailq +action!",
+"r logs.get GET /get/logs/{service}/{count}",
+"r quarantine.list GET /get/quarantine/all",
+"r queue.list GET /get/mailq/all",
+"r status.containers GET /get/status/containers",
+"r status.version GET /get/status/version",
+"r status.vmail GET /get/status/vmail"
+]
+}
+}

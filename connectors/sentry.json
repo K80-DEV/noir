@@ -1,0 +1,34 @@
+{
+"id":"sentry",
+"title":"Sentry",
+"cat":"Development",
+"address":"https://sentry.io",
+"base":"/api/0",
+"secret":"Auth token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"orgs.list",
+"show":"/0/name"
+},
+"ops":{
+"Issues":[
+"d issues.delete DELETE /organizations/{org}/issues/{issue_id}/",
+"r issues.events GET /organizations/{org}/issues/{issue_id}/events/ ?full",
+"r issues.get GET /organizations/{org}/issues/{issue_id}/",
+"r issues.latest GET /organizations/{org}/issues/{issue_id}/events/latest/",
+"r issues.list GET /organizations/{org}/issues/ ?query,statsPeriod,project,sort,limit,cursor",
+"w issues.update PUT /organizations/{org}/issues/{issue_id}/ +status,assignedTo,isBookmarked,priority"
+],
+"Projects":[
+"r orgs.list GET /organizations/",
+"r projects.list GET /organizations/{org}/projects/",
+"r releases.list GET /organizations/{org}/releases/ ?query",
+"r teams.list GET /organizations/{org}/teams/",
+"x projects.keys GET /projects/{org}/{project}/keys/"
+]
+}
+}

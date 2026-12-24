@@ -1,0 +1,30 @@
+{
+"id":"grist",
+"title":"Grist",
+"cat":"Tasks, notes and wikis",
+"address":"https://docs.getgrist.com",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"orgs.list",
+"show":"/0/name"
+},
+"ops":{
+"Documents and tables":[
+"r columns.list GET /docs/{docId}/tables/{tableId}/columns",
+"d records.delete POST /docs/{docId}/tables/{tableId}/data/delete +*",
+"r orgs.list GET /orgs",
+"w records.create POST /docs/{docId}/tables/{tableId}/records +records!",
+"r records.list GET /docs/{docId}/tables/{tableId}/records ?filter,sort,limit",
+"w records.update PATCH /docs/{docId}/tables/{tableId}/records +records!",
+"r sql GET /docs/{docId}/sql ?q!",
+"r tables.list GET /docs/{docId}/tables",
+"r workspaces.list GET /orgs/{orgId}/workspaces"
+]
+}
+}

@@ -1,0 +1,28 @@
+{
+"id":"memos",
+"title":"Memos",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:5230",
+"base":"/api/v1",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"Settings, My account, Access tokens.",
+"notes":"filter is a CEL expression such as content.contains(\"milk\"). memo is the part after memos/ in name.",
+"check":{
+"op":"memos.list",
+"show":"/memos/0/name"
+},
+"ops":{
+"Notes":[
+"w memos.create POST /memos +content!,visibility,pinned",
+"d memos.delete DELETE /memos/{memo}",
+"r memos.get GET /memos/{memo}",
+"r memos.list GET /memos ?pageSize,pageToken,filter,orderBy",
+"w memos.update PATCH /memos/{memo} ?updateMask +content,visibility,pinned,state"
+]
+}
+}

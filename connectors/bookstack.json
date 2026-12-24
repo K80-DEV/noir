@@ -1,0 +1,57 @@
+{
+"id":"bookstack",
+"title":"BookStack",
+"cat":"Tasks, notes and wikis",
+"address":"http://192.168.1.10:6875",
+"base":"/api",
+"user":"Token ID",
+"secret":"Token secret",
+"auth":{
+"headers":{
+"Authorization":"Token {user}:{secret}"
+}
+},
+"setup":"Your profile, Access & Security, API tokens.",
+"check":{
+"op":"books.list",
+"show":"/total"
+},
+"ops":{
+"Pages and books":[
+"r attachments.list GET /attachments",
+"w books.create POST /books +name!,description,tags",
+"d books.delete DELETE /books/{id}",
+"r books.get GET /books/{id}",
+"r books.list GET /books ?count,offset,sort",
+"w books.update PUT /books/{id} +name,description,tags",
+"w chapters.create POST /chapters +book_id!,name!,description,tags",
+"d chapters.delete DELETE /chapters/{id}",
+"r chapters.get GET /chapters/{id}",
+"r chapters.list GET /chapters ?count,offset",
+"w chapters.update PUT /chapters/{id} +book_id,name,description,tags",
+"d recyclebin.empty DELETE /recycle-bin/{deletionId}",
+"d recyclebin.restore PUT /recycle-bin/{deletionId}",
+"w pages.create POST /pages +book_id,chapter_id,name!,html,markdown,tags",
+"d pages.delete DELETE /pages/{id}",
+"r pages.get GET /pages/{id}",
+"r pages.list GET /pages ?count,offset,sort,filter[name:like]",
+"r pages.markdown GET /pages/{id}/export/markdown",
+"w pages.update PUT /pages/{id} +book_id,chapter_id,name,html,markdown,tags",
+"r recyclebin.list GET /recycle-bin",
+"r search GET /search ?query!,page,count",
+"w shelves.create POST /shelves +name!,description,books",
+"d shelves.delete DELETE /shelves/{id}",
+"r shelves.get GET /shelves/{id}",
+"r shelves.list GET /shelves ?count,offset",
+"w shelves.update PUT /shelves/{id} +name,description,books"
+],
+"Users":[
+"r audit GET /audit-log",
+"x users.create POST /users +*",
+"x users.delete DELETE /users/{id}",
+"x users.get GET /users/{id}",
+"x users.list GET /users",
+"x users.update PUT /users/{id} +*"
+]
+}
+}

@@ -1,0 +1,32 @@
+{
+"id":"ynab",
+"title":"YNAB",
+"cat":"Business and money",
+"base":"https://api.ynab.com/v1",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"notes":"Amounts are in thousandths. budget can be last-used and month current.",
+"check":{
+"op":"user",
+"show":"/data/user/id"
+},
+"ops":{
+"Budget":[
+"r accounts GET /budgets/{budget}/accounts",
+"r budgets.list GET /budgets",
+"r categories GET /budgets/{budget}/categories",
+"r month GET /budgets/{budget}/months/{month}",
+"r payees GET /budgets/{budget}/payees",
+"w transactions.create POST /budgets/{budget}/transactions +transaction,transactions",
+"d transactions.delete DELETE /budgets/{budget}/transactions/{id}",
+"r transactions.list GET /budgets/{budget}/transactions ?since_date,type",
+"w transactions.update PUT /budgets/{budget}/transactions/{id} +transaction!",
+"r user GET /user",
+"w category.assign PATCH /budgets/{budget}/months/{month}/categories/{category} +category!"
+]
+}
+}

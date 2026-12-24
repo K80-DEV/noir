@@ -1,0 +1,71 @@
+{
+"id":"pihole",
+"title":"Pi-hole",
+"cat":"Network and DNS",
+"address":"http://192.168.1.10:80",
+"base":"/api",
+"secret":"App password",
+"auth":{
+"headers":{
+"X-FTL-SID":"{session}"
+}
+},
+"login":{
+"m":"POST",
+"p":"/auth",
+"b":{
+"password":"{secret}"
+},
+"take":"/session/sid",
+"logout":{
+"m":"DELETE",
+"p":"/auth"
+}
+},
+"setup":"Version 6 or later: Settings, Web interface / API, Expert, Configure app password.",
+"notes":"type is allow or deny, kind exact or regex. Pause blocking: blocking.set with blocking=false and timer in seconds. A local DNS name: config.add with element dns/hosts and value \"192.168.1.5 name.lan\".",
+"check":{
+"op":"info.version",
+"show":"/version/core/local/version"
+},
+"ops":{
+"Blocking and statistics":[
+"r blocking.get GET /dns/blocking",
+"d blocking.set POST /dns/blocking +blocking!,timer",
+"r history GET /history",
+"r queries GET /queries ?length,from,until,domain,client_ip,upstream,status",
+"r search GET /search/{domain} ?partial,N",
+"r summary GET /stats/summary",
+"r top.clients GET /stats/top_clients ?blocked,count",
+"r top.domains GET /stats/top_domains ?blocked,count"
+],
+"DHCP and local DNS":[
+"d dhcp.lease_delete DELETE /dhcp/leases/{ip}",
+"r dhcp.leases GET /dhcp/leases",
+"w config.add PUT /config/{element*}/{value}",
+"w config.remove DELETE /config/{element*}/{value}",
+"x config.get GET /config/{element*}",
+"x config.set PATCH /config +config!"
+],
+"Lists and domains":[
+"r clients.list GET /clients",
+"w domains.add POST /domains/{type}/{kind} +domain!,comment,groups,enabled",
+"d domains.delete DELETE /domains/{type}/{kind}/{domain}",
+"r domains.list GET /domains",
+"r groups.list GET /groups",
+"w lists.add POST /lists ?type +address!,comment,groups,enabled",
+"d lists.delete DELETE /lists/{list} ?type",
+"r lists.list GET /lists",
+"w gravity.update POST /action/gravity",
+"w groups.add POST /groups +name!,comment"
+],
+"System":[
+"d restart_dns POST /action/restartdns",
+"r info.messages GET /info/messages",
+"r info.system GET /info/system",
+"r info.version GET /info/version",
+"r logs GET /logs/dnsmasq",
+"r network.devices GET /network/devices"
+]
+}
+}

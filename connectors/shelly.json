@@ -1,0 +1,27 @@
+{
+"id":"shelly",
+"title":"Shelly device",
+"cat":"Home",
+"address":"http://192.168.1.30",
+"gets":true,
+"strict":true,
+"setup":"For devices of the second generation and later without a password.",
+"check":{
+"op":"info",
+"show":"/model"
+},
+"ops":{
+"Device":[
+"d reboot GET /rpc/Shelly.Reboot",
+"d updates.install GET /rpc/Shelly.Update ?stage",
+"r info GET /shelly",
+"r updates.check GET /rpc/Shelly.CheckForUpdate",
+"r status GET /rpc/Shelly.GetStatus",
+"w cover.position GET /rpc/Cover.GoToPosition ?id!,pos!",
+"w light.set GET /rpc/Light.Set ?id!,on,brightness",
+"w switch.set GET /rpc/Switch.Set ?id!,on!,toggle_after",
+"w switch.toggle GET /rpc/Switch.Toggle ?id!",
+"x config GET /rpc/Shelly.GetConfig"
+]
+}
+}

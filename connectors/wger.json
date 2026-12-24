@@ -1,0 +1,58 @@
+{
+"id":"wger",
+"title":"wger",
+"cat":"Home",
+"address":"https://wger.de",
+"base":"/api/v2",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}"
+}
+},
+"check":{
+"op":"profile",
+"show":"/username"
+},
+"ops":{
+"Training and weight":[
+"r exercises.search GET /exerciseinfo/ ?limit,offset,language,category",
+"w measurement-category.create POST /measurement-category/ +*",
+"d measurement-category.delete DELETE /measurement-category/{id}/",
+"r measurement-category.get GET /measurement-category/{id}/",
+"r measurement-category.list GET /measurement-category/ ?ordering,limit,offset",
+"w measurement-category.update PATCH /measurement-category/{id}/ +*",
+"w measurement.create POST /measurement/ +*",
+"d measurement.delete DELETE /measurement/{id}/",
+"r measurement.get GET /measurement/{id}/",
+"r measurement.list GET /measurement/ ?ordering,limit,offset",
+"w measurement.update PATCH /measurement/{id}/ +*",
+"w nutritionplan.create POST /nutritionplan/ +*",
+"d nutritionplan.delete DELETE /nutritionplan/{id}/",
+"r nutritionplan.get GET /nutritionplan/{id}/",
+"r nutritionplan.list GET /nutritionplan/ ?ordering,limit,offset",
+"w nutritionplan.update PATCH /nutritionplan/{id}/ +*",
+"r profile GET /userprofile/",
+"w routine.create POST /routine/ +*",
+"d routine.delete DELETE /routine/{id}/",
+"r routine.get GET /routine/{id}/",
+"r routine.list GET /routine/ ?ordering,limit,offset",
+"w routine.update PATCH /routine/{id}/ +*",
+"w weightentry.create POST /weightentry/ +*",
+"d weightentry.delete DELETE /weightentry/{id}/",
+"r weightentry.get GET /weightentry/{id}/",
+"r weightentry.list GET /weightentry/ ?ordering,limit,offset",
+"w weightentry.update PATCH /weightentry/{id}/ +*",
+"w workoutlog.create POST /workoutlog/ +*",
+"d workoutlog.delete DELETE /workoutlog/{id}/",
+"r workoutlog.get GET /workoutlog/{id}/",
+"r workoutlog.list GET /workoutlog/ ?ordering,limit,offset",
+"w workoutlog.update PATCH /workoutlog/{id}/ +*",
+"w workoutsession.create POST /workoutsession/ +*",
+"d workoutsession.delete DELETE /workoutsession/{id}/",
+"r workoutsession.get GET /workoutsession/{id}/",
+"r workoutsession.list GET /workoutsession/ ?ordering,limit,offset",
+"w workoutsession.update PATCH /workoutsession/{id}/ +*"
+]
+}
+}

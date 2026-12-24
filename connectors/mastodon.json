@@ -1,0 +1,44 @@
+{
+"id":"mastodon",
+"title":"Mastodon",
+"cat":"Chat and notifications",
+"address":"https://mastodon.social",
+"base":"/api",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"drop":"^(avatar.*|header.*|emojis|url|uri)$",
+"setup":"Preferences, Development, New application. Choose the scopes there.",
+"check":{
+"op":"account.me",
+"show":"/acct"
+},
+"ops":{
+"Account":[
+"x account.me GET /v1/accounts/verify_credentials",
+"r account.posts GET /v1/accounts/{id}/statuses ?limit",
+"r notifications GET /v1/notifications ?limit,types[]",
+"r search GET /v2/search ?q!,type,limit,resolve",
+"x account.block POST /v1/accounts/{id}/block",
+"x account.follow POST /v1/accounts/{id}/follow",
+"x account.unfollow POST /v1/accounts/{id}/unfollow"
+],
+"Timelines and posts":[
+"r bookmarks GET /v1/bookmarks ?limit",
+"r posts.context GET /v1/statuses/{id}/context",
+"d posts.delete DELETE /v1/statuses/{id}",
+"r posts.get GET /v1/statuses/{id}",
+"s posts.boost POST /v1/statuses/{id}/reblog",
+"s posts.create POST /v1/statuses +status!,visibility,in_reply_to_id,spoiler_text,language,scheduled_at",
+"s posts.edit PUT /v1/statuses/{id} +status!",
+"r timeline.home GET /v1/timelines/home ?limit,max_id,since_id",
+"r timeline.public GET /v1/timelines/public ?limit,local",
+"r timeline.tag GET /v1/timelines/tag/{tag} ?limit",
+"w posts.bookmark POST /v1/statuses/{id}/bookmark",
+"w posts.favourite POST /v1/statuses/{id}/favourite"
+]
+}
+}

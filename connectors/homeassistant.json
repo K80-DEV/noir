@@ -1,0 +1,298 @@
+{
+"id":"homeassistant",
+"title":"Home Assistant",
+"cat":"Home",
+"address":"http://192.168.1.10:8123",
+"secret":"Long-lived access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"drop":"^(context|entity_picture|supported_features|last_reported)$",
+"setup":"Your profile (bottom left), Security, Long-lived access tokens. The token can do what your user can do.",
+"notes":"service switches things: domain light, service turn_on, values {\"entity_id\":\"light.kitchen\",\"brightness_pct\":40}. The id of an automation is in its attributes; to change one, get it, edit it and save it whole. For a new one use a new number as id. command sends any message the web interface uses over its WebSocket, for example config/area_registry/create, lovelace/config, input_boolean/create, config/entity_registry/update.",
+"check":{
+"op":"config",
+"show":"/location_name"
+},
+"custom":[
+{
+"n":"ha_states",
+"k":"r",
+"a":"Devices and states",
+"d":"Devices and sensors with their state, by part of the id or name",
+"m":"GET",
+"p":"/api/states",
+"args":"filter",
+"where":[
+"{filter}"
+],
+"fields":"entity_id,state,attributes.friendly_name,attributes.unit_of_measurement"
+},
+{
+"n":"ha_state",
+"k":"r",
+"a":"Devices and states",
+"d":"One device with all details",
+"m":"GET",
+"p":"/api/states/{entity_id}",
+"args":"entity_id!"
+},
+{
+"n":"service",
+"k":"x",
+"a":"Devices and states",
+"d":"Switch or control something",
+"m":"POST",
+"p":"/api/services/{domain}/{service}",
+"args":"domain!,service!,values",
+"b":"{values:json|{}}",
+"by":[
+"{domain}.{service} {values}"
+],
+"byrules":[
+[
+"x",
+"^(shell_command|hassio|python_script|command_line|rest_command|backup|cloud|system_log|lock\\.(unlock|open)|alarm_control_panel|notify\\.(?=x)|camera\\.(record|snapshot)|recorder\\.disable|homeassistant\\.\\w+ .*\\b(lock|alarm_control_panel)\\.)"
+],
+[
+"d",
+"^(homeassistant\\.(toggle|turn_on) .*\\b(cover|valve|siren|garage\\w*)\\b|homeassistant\\.(stop|restart|turn_off)|recorder\\.purge|cover\\.(open|toggle|set)|garage|valve|siren|\\w+\\.(delete|remove|purge|reload|factory_reset)\\w*|zha\\.remove|mqtt\\.publish|update\\.install)"
+],
+[
+"s",
+"^(notify|tts|conversation|telegram_bot|persistent_notification|assist_satellite|script|google_assistant_sdk)\\b"
+],
+[
+"w",
+"."
+]
+]
+},
+{
+"n":"template",
+"k":"r",
+"a":"Devices and states",
+"d":"Work out a Jinja template",
+"m":"POST",
+"p":"/api/template",
+"args":"text!",
+"b":{
+"template":"{text}"
+},
+"out":"text"
+},
+{
+"n":"error_log",
+"k":"r",
+"a":"Integrations and system",
+"d":"The end of the error log",
+"m":"GET",
+"p":"/api/error_log",
+"out":"text",
+"tail":true
+},
+{
+"n":"areas",
+"k":"r",
+"a":"Areas, devices and dashboards",
+"d":"Areas",
+"m":"WS",
+"p":"/api/websocket",
+"b":{
+"type":"config/area_registry/list"
+}
+},
+{
+"n":"area_new",
+"k":"w",
+"a":"Areas, devices and dashboards",
+"d":"New area",
+"m":"WS",
+"p":"/api/websocket",
+"args":"name!",
+"b":{
+"type":"config/area_registry/create",
+"name":"{name}"
+}
+},
+{
+"n":"devices",
+"k":"r",
+"a":"Areas, devices and dashboards",
+"d":"Device list with areas and models",
+"m":"WS",
+"p":"/api/websocket",
+"b":{
+"type":"config/device_registry/list"
+},
+"fields":"id,name,name_by_user,area_id,manufacturer,model"
+},
+{
+"n":"entities",
+"k":"r",
+"a":"Areas, devices and dashboards",
+"d":"Entity list",
+"m":"WS",
+"p":"/api/websocket",
+"b":{
+"type":"config/entity_registry/list"
+},
+"fields":"entity_id,name,area_id,device_id,disabled_by,platform"
+},
+{
+"n":"dashboards",
+"k":"r",
+"a":"Areas, devices and dashboards",
+"d":"Dashboards",
+"m":"WS",
+"p":"/api/websocket",
+"b":{
+"type":"lovelace/dashboards/list"
+}
+},
+{
+"n":"dashboard",
+"k":"r",
+"a":"Areas, devices and dashboards",
+"d":"Read a dashboard. Leave path out for the main one",
+"m":"WS",
+"p":"/api/websocket",
+"args":"path",
+"b":{
+"type":"lovelace/config",
+"url_path":"{path}"
+}
+},
+{
+"n":"dashboard_save",
+"k":"w",
+"a":"Areas, devices and dashboards",
+"d":"Save a whole dashboard. values is its configuration",
+"m":"WS",
+"p":"/api/websocket",
+"args":"path,values!",
+"b":{
+"type":"lovelace/config/save",
+"url_path":"{path}",
+"config":"{values:json}"
+}
+},
+{
+"n":"traces",
+"k":"r",
+"a":"Automations, scripts and scenes",
+"d":"Latest runs of an automation",
+"m":"WS",
+"p":"/api/websocket",
+"args":"id!",
+"b":{
+"type":"trace/list",
+"domain":"automation",
+"item_id":"{id}"
+}
+},
+{
+"n":"statistics",
+"k":"r",
+"a":"History",
+"d":"Long-term statistics",
+"m":"WS",
+"p":"/api/websocket",
+"args":"ids!,from!,to,period",
+"b":{
+"type":"recorder/statistics_during_period",
+"start_time":"{from}",
+"end_time":"{to}",
+"statistic_ids":"{ids:list}",
+"period":"{period|hour}"
+}
+},
+{
+"n":"updates_backups",
+"k":"x",
+"a":"Integrations and system",
+"d":"Backups",
+"m":"WS",
+"p":"/api/websocket",
+"b":{
+"type":"backup/info"
+}
+},
+{
+"n":"command",
+"k":"x",
+"a":"Any WebSocket command",
+"d":"Any command of the web interface. values holds its other fields",
+"m":"WS",
+"p":"/api/websocket",
+"args":"type!,values",
+"b":{
+"type":"{type}",
+"*":"{values:json}"
+},
+"by":[
+"{type}"
+],
+"byrules":[
+[
+"x",
+"^(auth|config/auth|backup|hassio|supervisor|cloud|person|system_log/write|logger|api|application_credentials|webhook|config_entries|repairs|shell_command|python_script|persistent_notification/x|hacs)|password|token"
+],
+[
+"d",
+"delete|remove|clear|purge|unload|^recorder|(^|[/.])(stop|restart|shutdown|reload_all|turn_off_all)\\b"
+],
+[
+"r",
+"(list|get|info|search|validate|statistics_during_period|history_during_period|subscribe|status|version|for_display|related|get_\\w+|query_list|entity/source|current_user)(/\\w+)?$|^(get_|system_health|energy/(validate|solar|fossil)|logbook/|history/|weather/)"
+],
+[
+"w",
+"."
+]
+]
+}
+],
+"ops":{
+"Automations, scripts and scenes":[
+"d automation.delete DELETE /api/config/automation/config/{id}",
+"r automation.get GET /api/config/automation/config/{id}",
+"w automation.save POST /api/config/automation/config/{id} +*",
+"d scene.delete DELETE /api/config/scene/config/{id}",
+"r scene.get GET /api/config/scene/config/{id}",
+"w scene.save POST /api/config/scene/config/{id} +*",
+"d script.delete DELETE /api/config/script/config/{id}",
+"r script.get GET /api/config/script/config/{id}",
+"w script.save POST /api/config/script/config/{id} +*"
+],
+"Calendar":[
+"r calendars.events GET /api/calendars/{entity_id} ?start!,end!",
+"r calendars.list GET /api/calendars"
+],
+"Devices and states":[
+"d states.delete DELETE /api/states/{entity_id}",
+"r events.list GET /api/events",
+"r services.list GET /api/services",
+"r states.get GET /api/states/{entity_id}",
+"r states.list GET /api/states",
+"w states.set POST /api/states/{entity_id} +state!,attributes",
+"w events.fire POST /api/events/{event_type} +*"
+],
+"History":[
+"r history GET /api/history/period/{timestamp?} ?filter_entity_id!,end_time,minimal_response,significant_changes_only,no_attributes",
+"r logbook GET /api/logbook/{timestamp?} ?entity,end_time"
+],
+"Integrations and system":[
+"r components GET /api/components",
+"r config GET /api/config",
+"x integrations.list GET /api/config/config_entries/entry",
+"r config.check POST /api/config/core/check_config",
+"x integrations.delete DELETE /api/config/config_entries/entry/{id}",
+"x integrations.reload POST /api/config/config_entries/entry/{id}/reload",
+"x integrations.setup POST /api/config/config_entries/flow +handler!,show_advanced_options",
+"x integrations.step POST /api/config/config_entries/flow/{flow_id} +*"
+]
+}
+}

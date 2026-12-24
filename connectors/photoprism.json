@@ -1,0 +1,36 @@
+{
+"id":"photoprism",
+"title":"PhotoPrism",
+"cat":"Files, photos and documents",
+"address":"http://192.168.1.10:2342",
+"base":"/api/v1",
+"secret":"App password",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"status",
+"show":"/status"
+},
+"ops":{
+"Photos":[
+"w albums.create POST /albums +Title!",
+"d albums.delete DELETE /albums/{uid}",
+"r albums.list GET /albums ?q,count!,type",
+"d albums.remove DELETE /albums/{uid}/photos +photos!",
+"d photos.archive POST /batch/photos/archive +photos!",
+"r labels.list GET /labels ?count!,q",
+"r photos.get GET /photos/{uid}",
+"r photos.search GET /photos ?q,count!,offset,order,album",
+"w photos.update PUT /photos/{uid} +Title,Description,TakenAt,Favorite",
+"r status GET /status",
+"r subjects.list GET /subjects ?count!",
+"w albums.add POST /albums/{uid}/photos +photos!",
+"w index.start POST /index +path,rescan",
+"w photos.like POST /photos/{uid}/like",
+"w photos.restore POST /batch/photos/restore +photos!"
+]
+}
+}

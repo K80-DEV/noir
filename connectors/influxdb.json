@@ -1,0 +1,60 @@
+{
+"id":"influxdb",
+"title":"InfluxDB 2",
+"cat":"Monitoring",
+"address":"http://192.168.1.10:8086",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Token {secret}"
+}
+},
+"check":{
+"op":"health",
+"show":"/version"
+},
+"custom":[
+{
+"n":"query",
+"k":"r",
+"a":"Data",
+"d":"Run a Flux query",
+"m":"POST",
+"p":"/api/v2/query",
+"args":"org!,text!",
+"q":{
+"org":"{org}"
+},
+"raw":"{text}",
+"type":"application/vnd.flux",
+"out":"text"
+},
+{
+"n":"write",
+"k":"w",
+"a":"Data",
+"d":"Write points in line protocol",
+"m":"POST",
+"p":"/api/v2/write",
+"args":"org!,bucket!,text!,precision",
+"q":{
+"org":"{org}",
+"bucket":"{bucket}",
+"precision":"{precision|s}"
+},
+"raw":"{text}",
+"type":"text/plain; charset=utf-8"
+}
+],
+"ops":{
+"Data":[
+"w buckets.create POST /api/v2/buckets +orgID!,name!,retentionRules",
+"d buckets.delete DELETE /api/v2/buckets/{id}",
+"r buckets.list GET /api/v2/buckets",
+"r health GET /health",
+"r orgs.list GET /api/v2/orgs",
+"r tasks.list GET /api/v2/tasks",
+"x tokens.list GET /api/v2/authorizations"
+]
+}
+}

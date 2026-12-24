@@ -1,0 +1,31 @@
+{
+"id":"healthchecks",
+"title":"Healthchecks",
+"cat":"Monitoring",
+"address":"https://healthchecks.io",
+"base":"/api/v3",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"check":{
+"op":"checks.list",
+"show":"/checks/0/name"
+},
+"ops":{
+"Checks":[
+"r channels.list GET /channels/",
+"w checks.create POST /checks/ +name,tags,desc,timeout,grace,schedule,tz,channels,unique",
+"d checks.delete DELETE /checks/{id}",
+"r checks.flips GET /checks/{id}/flips/ ?seconds",
+"r checks.get GET /checks/{id}",
+"r checks.list GET /checks/ ?tag,slug",
+"r checks.pings GET /checks/{id}/pings/",
+"d checks.pause POST /checks/{id}/pause",
+"w checks.resume POST /checks/{id}/resume",
+"w checks.update POST /checks/{id} +name,tags,desc,timeout,grace,schedule,tz"
+]
+}
+}

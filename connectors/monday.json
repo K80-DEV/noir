@@ -1,0 +1,102 @@
+{
+"id":"monday",
+"title":"monday.com",
+"cat":"Tasks, notes and wikis",
+"base":"https://api.monday.com",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"{secret}"
+}
+},
+"error":{
+"list":"/errors"
+},
+"setup":"Your avatar, Developers, My access tokens.",
+"notes":"monday.com has only GraphQL.",
+"check":{
+"op":"me",
+"show":"/data/me/name"
+},
+"custom":[
+{
+"n":"me",
+"k":"r",
+"a":"Boards",
+"d":"Whose account this is",
+"m":"POST",
+"p":"/v2",
+"b":{
+"query":{
+"=":"{me{id name email}}"
+}
+}
+},
+{
+"n":"boards",
+"k":"r",
+"a":"Boards",
+"d":"List boards with groups and columns",
+"m":"POST",
+"p":"/v2",
+"b":{
+"query":{
+"=":"{boards(limit:50){id name state groups{id title} columns{id title type}}}"
+}
+}
+},
+{
+"n":"items",
+"k":"r",
+"a":"Boards",
+"d":"Items of a board",
+"m":"POST",
+"p":"/v2",
+"args":"board!",
+"b":{
+"query":{
+"=":"query($b:[ID!]){boards(ids:$b){items_page(limit:100){cursor items{id name group{title} column_values{id text}}}}}"
+},
+"variables":{
+"b":[
+"{board}"
+]
+}
+}
+},
+{
+"n":"graphql",
+"k":"x",
+"a":"Everything else",
+"d":"Any GraphQL query or change. Put the query in text",
+"m":"POST",
+"p":"/v2",
+"args":"text!,variables",
+"b":{
+"query":"{text}",
+"variables":"{variables:json}"
+},
+"by":[
+"{text}"
+],
+"byrules":[
+[
+"x",
+"\\bmutation\\b.*(member|token|apikey|webhook|permission|invite|user(create|update|delete|add|remove)|(create|update|delete|add|remove)[a-z]*user)"
+],
+[
+"d",
+"\\bmutation\\b.*(delete|archive|remove|trash|unlink|stop|reboot|restart|shutdown|poweroff|reset)"
+],
+[
+"w",
+"\\bmutation\\b"
+],
+[
+"r",
+"."
+]
+]
+}
+]
+}

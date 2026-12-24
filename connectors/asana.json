@@ -1,0 +1,48 @@
+{
+"id":"asana",
+"title":"Asana",
+"cat":"Tasks, notes and wikis",
+"base":"https://app.asana.com/api/1.0",
+"secret":"Personal access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"link":"https://app.asana.com/0/my-apps",
+"notes":"Every change sends its fields inside data, such as {\"data\":{\"name\":\"…\",\"projects\":[\"…\"]}}. My tasks: assignee=me with workspace and completed_since=now.",
+"check":{
+"op":"users.me",
+"show":"/data/name"
+},
+"ops":{
+"Projects":[
+"w projects.create POST /projects +data!",
+"d projects.delete DELETE /projects/{project_gid}",
+"r projects.get GET /projects/{project_gid}",
+"r projects.list GET /projects ?workspace,archived,limit,opt_fields",
+"w projects.update PUT /projects/{project_gid} +data",
+"w sections.create POST /projects/{project_gid}/sections +data!",
+"r sections.list GET /projects/{project_gid}/sections",
+"w sections.add_task POST /sections/{section_gid}/addTask +data!"
+],
+"Tasks":[
+"s tasks.comment POST /tasks/{task_gid}/stories +data!",
+"r tasks.comments GET /tasks/{task_gid}/stories",
+"w tasks.create POST /tasks +data!",
+"d tasks.delete DELETE /tasks/{task_gid}",
+"r tasks.get GET /tasks/{task_gid}",
+"r tasks.list GET /tasks ?project,section,assignee,workspace,completed_since,limit,offset,opt_fields",
+"r tasks.search GET /workspaces/{workspace_gid}/tasks/search ?text,assignee.any,completed,projects.any,sort_by,opt_fields",
+"r tasks.subtasks GET /tasks/{task_gid}/subtasks",
+"w tasks.update PUT /tasks/{task_gid} +data",
+"w tasks.add_project POST /tasks/{task_gid}/addProject +data!"
+],
+"Workspaces and people":[
+"r teams.list GET /workspaces/{workspace_gid}/teams",
+"r users.list GET /users ?workspace",
+"r users.me GET /users/me",
+"r workspaces.list GET /workspaces"
+]
+}
+}

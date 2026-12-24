@@ -1,0 +1,63 @@
+{
+"id":"ntfy",
+"title":"ntfy",
+"cat":"Chat and notifications",
+"address":"https://ntfy.sh",
+"secret":"Access token (optional)",
+"optional":[
+"secret"
+],
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"Account, Access tokens. Without a token only open topics work.",
+"notes":"A topic is like a channel; anybody who knows an open topic can read it.",
+"check":{
+"op":"health",
+"show":"/healthy"
+},
+"custom":[
+{
+"n":"health",
+"k":"r",
+"a":"Notifications",
+"d":"Whether the server runs",
+"m":"GET",
+"p":"/v1/health"
+},
+{
+"n":"send",
+"k":"s",
+"a":"Notifications",
+"d":"Send a notification",
+"m":"POST",
+"p":"/",
+"args":"topic!,text!,title,priority,tags,click,delay",
+"b":{
+"topic":"{topic}",
+"message":"{text}",
+"title":"{title}",
+"priority":"{priority:int}",
+"tags":"{tags:list}",
+"click":"{click}",
+"delay":"{delay}"
+}
+},
+{
+"n":"read",
+"k":"r",
+"a":"Notifications",
+"d":"Recent notifications of a topic",
+"m":"GET",
+"p":"/{topic}/json",
+"args":"topic!,since",
+"q":{
+"poll":"1",
+"since":"{since|12h}"
+},
+"out":"text"
+}
+]
+}

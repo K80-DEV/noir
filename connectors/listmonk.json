@@ -1,0 +1,55 @@
+{
+"id":"listmonk",
+"title":"Listmonk",
+"cat":"Mail, calendar and office",
+"address":"http://192.168.1.10:9000",
+"base":"/api",
+"user":"API user",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"token {user}:{secret}"
+}
+},
+"setup":"Admin, Users: create a user of the type API.",
+"check":{
+"op":"lists.list",
+"show":"/data/total"
+},
+"ops":{
+"Campaigns":[
+"w campaigns.create POST /campaigns +name!,subject!,lists!,from_email,type,content_type,body,altbody,send_at,template_id,tags",
+"d campaigns.delete DELETE /campaigns/{id}",
+"r campaigns.get GET /campaigns/{id}",
+"r campaigns.list GET /campaigns ?page,per_page,query,status",
+"r campaigns.stats GET /campaigns/running/stats ?campaign_id",
+"w campaigns.update PUT /campaigns/{id} +name,subject,lists,from_email,type,content_type,body,altbody,send_at,template_id,tags",
+"s campaigns.status PUT /campaigns/{id}/status +status!",
+"s campaigns.test POST /campaigns/{id}/test +subscribers!"
+],
+"Subscribers and lists":[
+"w lists.create POST /lists +name!,type!,optin!,tags,description",
+"d lists.delete DELETE /lists/{id}",
+"r lists.get GET /lists/{id}",
+"r lists.list GET /lists ?query,page,per_page",
+"w lists.update PUT /lists/{id} +name,type,optin,tags,description",
+"w subscribers.create POST /subscribers +email!,name,status,lists,attribs",
+"d subscribers.delete DELETE /subscribers/{id}",
+"r subscribers.get GET /subscribers/{id}",
+"r subscribers.list GET /subscribers ?query,list_id,page,per_page",
+"w subscribers.update PUT /subscribers/{id} +email,name,status,lists,attribs",
+"x subscribers.lists PUT /subscribers/lists +ids!,action!,target_list_ids!,status"
+],
+"Templates and bounces":[
+"r bounces.list GET /bounces ?campaign_id,page,per_page",
+"w templates.create POST /templates +name!,type,subject,body!",
+"d templates.delete DELETE /templates/{id}",
+"r templates.get GET /templates/{id}",
+"r templates.list GET /templates",
+"w templates.update PUT /templates/{id} +name,type,subject,body"
+],
+"Transactional mail":[
+"s tx.send POST /tx +subscriber_email,subscriber_id,template_id!,data,headers"
+]
+}
+}

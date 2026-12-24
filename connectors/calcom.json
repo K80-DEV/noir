@@ -1,0 +1,31 @@
+{
+"id":"calcom",
+"title":"Cal.com",
+"cat":"Business and money",
+"address":"https://api.cal.com",
+"base":"/v2",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}",
+"cal-api-version":"2024-08-13"
+}
+},
+"check":{
+"op":"me",
+"show":"/data/email"
+},
+"ops":{
+"Bookings":[
+"r bookings.get GET /bookings/{uid}",
+"r bookings.list GET /bookings ?status,take,skip,afterStart,beforeEnd",
+"r event_types.list GET /event-types",
+"r me GET /me",
+"s bookings.cancel POST /bookings/{uid}/cancel +cancellationReason",
+"s bookings.create POST /bookings +start!,eventTypeId!,attendee!",
+"s bookings.reschedule POST /bookings/{uid}/reschedule +start!,reschedulingReason",
+"r schedules.list GET /schedules",
+"r slots GET /slots ?eventTypeId!,start!,end!,timeZone"
+]
+}
+}

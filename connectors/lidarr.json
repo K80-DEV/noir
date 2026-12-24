@@ -1,0 +1,74 @@
+{
+"id":"lidarr",
+"title":"Lidarr",
+"cat":"Media",
+"address":"http://192.168.1.10:8686",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"drop":"^(images|remotePoster|cleanTitle|sortTitle|titleSlug|mediaInfo|alternateTitles|originalLanguage|ratings|statistics_|links|remoteUrl)$",
+"setup":"Settings, General, API Key.",
+"notes":"Add with artists.lookup, then artists.add with qualityProfileId, metadataProfileId, rootFolderPath and monitored.",
+"check":{
+"op":"status",
+"show":"/version"
+},
+"ops":{
+"Library":[
+"w albums.add POST /v1/album +*",
+"d albums.delete DELETE /v1/album/{id} ?deleteFiles,addImportListExclusion",
+"r albums.get GET /v1/album/{id}",
+"r albums.list GET /v1/album ?artistId",
+"r albums.lookup GET /v1/album/lookup ?term!",
+"w albums.update PUT /v1/album/{id} ?moveFiles +*",
+"w artists.add POST /v1/artist +*",
+"d artists.delete DELETE /v1/artist/{id} ?deleteFiles,addImportListExclusion",
+"r artists.get GET /v1/artist/{id}",
+"r artists.list GET /v1/artist ?mbId",
+"r artists.lookup GET /v1/artist/lookup ?term!",
+"w artists.update PUT /v1/artist/{id} ?moveFiles +*",
+"d blocklist.delete DELETE /v1/blocklist/{id}",
+"r blocklist.list GET /v1/blocklist ?page,pageSize",
+"r calendar.list GET /v1/calendar ?start,end,unmonitored",
+"r command.list GET /v1/command",
+"r history.list GET /v1/history ?page,pageSize,sortKey,sortDirection,eventType",
+"r metadata.profiles GET /v1/metadataprofile",
+"d queue.delete DELETE /v1/queue/{id} ?removeFromClient,blocklist,skipRedownload",
+"r queue.list GET /v1/queue ?page,pageSize,includeUnknownSeriesItems,includeMovie,includeSeries",
+"r release.search GET /v1/release ?albumId,artistId",
+"r tracks.list GET /v1/track ?artistId,albumId",
+"w command.run POST /v1/command +name!,*",
+"w release.grab POST /v1/release +guid!,indexerId!",
+"r wanted.cutoff GET /v1/wanted/cutoff ?page,pageSize",
+"r wanted.missing GET /v1/wanted/missing ?page,pageSize,sortKey"
+],
+"Settings":[
+"r folders.list GET /v1/rootfolder",
+"r formats.list GET /v1/customformat",
+"r naming.get GET /v1/config/naming",
+"r profiles.list GET /v1/qualityprofile",
+"w tags.create POST /v1/tag +label!",
+"r tags.list GET /v1/tag",
+"x clients.list GET /v1/downloadclient",
+"x host.get GET /v1/config/host",
+"x indexers.list GET /v1/indexer",
+"x indexers.update PUT /v1/indexer/{id} +*",
+"x notifications.list GET /v1/notification"
+],
+"System":[
+"r backups GET /v1/system/backup",
+"d restart POST /v1/system/restart",
+"d shutdown POST /v1/system/shutdown",
+"r disks GET /v1/diskspace",
+"r health GET /v1/health",
+"r logs GET /v1/log ?page,pageSize,level",
+"r status GET /v1/system/status",
+"r tasks GET /v1/system/task",
+"r updates GET /v1/update"
+]
+}
+}

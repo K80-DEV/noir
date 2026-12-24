@@ -1,0 +1,38 @@
+{
+"id":"zulip",
+"title":"Zulip",
+"cat":"Chat and notifications",
+"address":"https://example.zulipchat.com",
+"base":"/api/v1",
+"user":"E-mail address",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"form":true,
+"notes":"The newest messages: anchor=newest, num_before=30, num_after=0, narrow=[{\"operator\":\"channel\",\"operand\":\"general\"}].",
+"check":{
+"op":"users.me",
+"show":"/full_name"
+},
+"ops":{
+"Channels and people":[
+"r streams.list GET /streams",
+"r streams.subscribed GET /users/me/subscriptions",
+"r streams.topics GET /users/me/{stream_id}/topics",
+"r users.list GET /users",
+"r users.me GET /users/me",
+"w streams.subscribe POST /users/me/subscriptions +subscriptions!"
+],
+"Messages":[
+"d messages.delete DELETE /messages/{message_id}",
+"r messages.get GET /messages ?anchor!,num_before!,num_after!,narrow,apply_markdown",
+"s messages.update PATCH /messages/{message_id} +content,topic,propagate_mode",
+"s messages.send POST /messages +type!,to!,topic,content!",
+"w messages.flags POST /messages/flags +messages!,op!,flag!",
+"w messages.react POST /messages/{message_id}/reactions +emoji_name!"
+]
+}
+}

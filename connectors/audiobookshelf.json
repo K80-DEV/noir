@@ -1,0 +1,39 @@
+{
+"id":"audiobookshelf",
+"title":"Audiobookshelf",
+"cat":"Media",
+"address":"http://192.168.1.10:13378",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"drop":"^(audioFiles|libraryFiles|audioTracks|chapters|ino)$",
+"setup":"Settings, API Keys.",
+"check":{
+"op":"me",
+"show":"/username"
+},
+"ops":{
+"Library":[
+"w collections.create POST /collections +libraryId!,name!,books",
+"r collections.list GET /collections",
+"d items.delete DELETE /items/{id}",
+"r items.get GET /items/{id} ?expanded,include",
+"r libraries.items GET /libraries/{id}/items ?limit,page,sort,filter",
+"r libraries.list GET /libraries",
+"r libraries.search GET /libraries/{id}/search ?q!,limit",
+"r me GET /me",
+"r podcasts.new GET /podcasts/{id}/checknew",
+"r progress GET /me/items-in-progress",
+"r stats GET /me/listening-stats",
+"w items.match POST /items/{id}/match +*",
+"w items.update PATCH /items/{id}/media +*",
+"w libraries.scan POST /libraries/{id}/scan",
+"w progress.set PATCH /me/progress/{id} +*",
+"x users.list GET /users"
+]
+}
+}

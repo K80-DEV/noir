@@ -1,0 +1,85 @@
+{
+"id":"truenas",
+"title":"TrueNAS",
+"cat":"Servers and containers",
+"address":"https://192.168.1.10",
+"base":"/api/v2.0",
+"secret":"API key",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"Your user, API Keys. This uses the REST interface, which TrueNAS 26 and later no longer have.",
+"check":{
+"op":"system.info",
+"show":"/version"
+},
+"ops":{
+"Services and apps":[
+"r apps.list GET /app",
+"d apps.start POST /app/start +*",
+"d apps.stop POST /app/stop +*",
+"d services.restart POST /service/restart +service!",
+"d services.start POST /service/start +service!",
+"d services.stop POST /service/stop +service!",
+"r services.list GET /service",
+"r vms.list GET /vm"
+],
+"Shares and access":[
+"r nfs.get GET /sharing/nfs/{id}",
+"r nfs.list GET /sharing/nfs",
+"r smb.get GET /sharing/smb/{id}",
+"r smb.list GET /sharing/smb",
+"x groups.list GET /group",
+"x nfs.create POST /sharing/nfs +*",
+"x nfs.delete DELETE /sharing/nfs/{id}",
+"x nfs.update PUT /sharing/nfs/{id} +*",
+"x smb.create POST /sharing/smb +*",
+"x smb.delete DELETE /sharing/smb/{id}",
+"x smb.update PUT /sharing/smb/{id} +*",
+"x users.create POST /user +*",
+"x users.delete DELETE /user/{id}",
+"x users.get GET /user/{id}",
+"x users.list GET /user",
+"x users.update PUT /user/{id} +*"
+],
+"Storage":[
+"d snapshots.rollback POST /zfs/snapshot/rollback +id!,options",
+"w datasets.create POST /pool/dataset +name!,type,quota,compression,comments",
+"d datasets.delete DELETE /pool/dataset/{id}",
+"r datasets.get GET /pool/dataset/{id}",
+"r datasets.list GET /pool/dataset ?limit,offset",
+"w datasets.update PUT /pool/dataset/{id} +name,type,quota,compression,comments",
+"r disks.list GET /disk",
+"r pools.list GET /pool",
+"r disks.temperatures POST /disk/temperatures +names",
+"w replication.create POST /replication +*",
+"d replication.delete DELETE /replication/{id}",
+"r replication.get GET /replication/{id}",
+"r replication.list GET /replication",
+"w replication.update PUT /replication/{id} +*",
+"r smart.results GET /smart/test/results",
+"w snapshot_tasks.create POST /pool/snapshottask +*",
+"d snapshot_tasks.delete DELETE /pool/snapshottask/{id}",
+"r snapshot_tasks.get GET /pool/snapshottask/{id}",
+"r snapshot_tasks.list GET /pool/snapshottask",
+"w snapshot_tasks.update PUT /pool/snapshottask/{id} +*",
+"w snapshots.create POST /zfs/snapshot +dataset!,name!,recursive",
+"d snapshots.delete DELETE /zfs/snapshot/{id}",
+"r snapshots.get GET /zfs/snapshot/{id}",
+"r snapshots.list GET /zfs/snapshot ?limit,offset",
+"w pools.scrub POST /pool/scrub/run +name!"
+],
+"System":[
+"r alerts.list GET /alert/list",
+"d system.reboot POST /system/reboot +*",
+"d system.shutdown POST /system/shutdown +*",
+"r jobs.list GET /core/get_jobs ?limit,offset",
+"r network.interfaces GET /interface",
+"r updates.check POST /update/check_available +*",
+"r system.info GET /system/info",
+"w alerts.dismiss POST /alert/dismiss +*"
+]
+}
+}

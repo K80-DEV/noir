@@ -1,0 +1,77 @@
+{
+"id":"mikrotik",
+"title":"MikroTik RouterOS",
+"cat":"Network and DNS",
+"address":"https://192.168.88.1",
+"base":"/rest",
+"user":"User",
+"secret":"Password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"setup":"RouterOS 7: switch on the service www-ssl (IP, Services) and create a user with only the rights you want to give.",
+"notes":"Paths are the menu paths of RouterOS, such as /ip/firewall/filter; request reaches every menu. Values are texts. id is .id, such as *1.",
+"check":{
+"op":"identity",
+"show":"/name"
+},
+"ops":{
+"Settings":[
+"w address.add PUT /ip/address +*",
+"r address.list GET /ip/address",
+"d address.remove DELETE /ip/address/{id}",
+"w address.set PATCH /ip/address/{id} +*",
+"w bridge.port.add PUT /interface/bridge/port +*",
+"r bridge.port.list GET /interface/bridge/port",
+"d bridge.port.remove DELETE /interface/bridge/port/{id}",
+"w bridge.port.set PATCH /interface/bridge/port/{id} +*",
+"w dhcp.lease.add PUT /ip/dhcp-server/lease +*",
+"r dhcp.lease.list GET /ip/dhcp-server/lease",
+"d dhcp.lease.remove DELETE /ip/dhcp-server/lease/{id}",
+"w dhcp.lease.set PATCH /ip/dhcp-server/lease/{id} +*",
+"w dns.static.add PUT /ip/dns/static +*",
+"r dns.static.list GET /ip/dns/static",
+"d dns.static.remove DELETE /ip/dns/static/{id}",
+"w dns.static.set PATCH /ip/dns/static/{id} +*",
+"w firewall.addresses.add PUT /ip/firewall/address-list +*",
+"r firewall.addresses.list GET /ip/firewall/address-list",
+"d firewall.addresses.remove DELETE /ip/firewall/address-list/{id}",
+"w firewall.addresses.set PATCH /ip/firewall/address-list/{id} +*",
+"w firewall.filter.add PUT /ip/firewall/filter +*",
+"r firewall.filter.list GET /ip/firewall/filter",
+"d firewall.filter.remove DELETE /ip/firewall/filter/{id}",
+"w firewall.filter.set PATCH /ip/firewall/filter/{id} +*",
+"w firewall.nat.add PUT /ip/firewall/nat +*",
+"r firewall.nat.list GET /ip/firewall/nat",
+"d firewall.nat.remove DELETE /ip/firewall/nat/{id}",
+"w firewall.nat.set PATCH /ip/firewall/nat/{id} +*",
+"w route.add PUT /ip/route +*",
+"r route.list GET /ip/route",
+"d route.remove DELETE /ip/route/{id}",
+"w route.set PATCH /ip/route/{id} +*",
+"w vlan.add PUT /interface/vlan +*",
+"r vlan.list GET /interface/vlan",
+"d vlan.remove DELETE /interface/vlan/{id}",
+"w vlan.set PATCH /interface/vlan/{id} +*"
+],
+"System":[
+"r arp GET /ip/arp",
+"d reboot POST /system/reboot +*",
+"d updates.install POST /system/package/update/install +*",
+"r health GET /system/health",
+"r identity GET /system/identity",
+"r interfaces GET /interface",
+"r log GET /log",
+"r neighbors GET /ip/neighbor",
+"r ping POST /ping +address!,count",
+"r updates.check POST /system/package/update/check-for-updates +*",
+"r resource GET /system/resource",
+"x script POST /execute +script!",
+"x users GET /user",
+"x wireguard GET /interface/wireguard",
+"x wireguard.peers GET /interface/wireguard/peers"
+]
+}
+}

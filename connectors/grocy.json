@@ -1,0 +1,50 @@
+{
+"id":"grocy",
+"title":"Grocy",
+"cat":"Home",
+"address":"http://192.168.1.10:9283",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"GROCY-API-KEY":"{secret}"
+}
+},
+"notes":"entity is a table such as products, shopping_list, recipes, meal_plan, tasks, chores, locations, quantity_units.",
+"check":{
+"op":"system",
+"show":"/grocy_version/Version"
+},
+"ops":{
+"All data":[
+"w objects.create POST /objects/{entity} +*",
+"d objects.delete DELETE /objects/{entity}/{id}",
+"r objects.get GET /objects/{entity}/{id}",
+"r objects.list GET /objects/{entity} ?query[],order,limit",
+"w objects.update PUT /objects/{entity}/{id} +*",
+"r system GET /system/info",
+"x users.list GET /users"
+],
+"Chores, tasks and recipes":[
+"r batteries GET /batteries",
+"r chores GET /chores",
+"r recipes.fulfillment GET /recipes/{recipeId}/fulfillment",
+"r tasks GET /tasks",
+"w chores.done POST /chores/{choreId}/execute +tracked_time,done_by,skipped",
+"w recipes.consume POST /recipes/{recipeId}/consume",
+"w tasks.done POST /tasks/{taskId}/complete +done_time"
+],
+"Stock and shopping":[
+"d shopping.clear POST /stock/shoppinglist/clear +list_id",
+"r stock GET /stock",
+"r stock.barcode GET /stock/products/by-barcode/{barcode}",
+"r stock.product GET /stock/products/{productId}",
+"r stock.volatile GET /stock/volatile ?due_soon_days",
+"w shopping.add POST /stock/shoppinglist/add-product +product_id!,product_amount,list_id,note",
+"w shopping.add_missing POST /stock/shoppinglist/add-missing-products +*",
+"w stock.add POST /stock/products/{productId}/add +amount!,best_before_date,price,location_id",
+"w stock.consume POST /stock/products/{productId}/consume +amount!,spoiled",
+"w stock.inventory POST /stock/products/{productId}/inventory +new_amount!"
+]
+}
+}

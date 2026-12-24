@@ -1,0 +1,166 @@
+{
+"id":"caldav",
+"title":"Calendar and contacts (CalDAV, CardDAV)",
+"cat":"Mail, calendar and office",
+"address":"https://dav.example.com/user/",
+"user":"User",
+"secret":"Password or app password",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"setup":"The address of your calendar home, for example of Radicale, Baikal, SOGo, Fastmail, mailbox.org, Posteo or iCloud (with an app password).",
+"notes":"calendars and addressbooks list what is below the address. If they are empty, the address must be more exact, such as …/calendars/name/.",
+"check":{
+"op":"calendars",
+"show":""
+},
+"custom":[
+{
+"n":"calendars",
+"k":"r",
+"a":"Calendar",
+"d":"List calendars",
+"m":"PROPFIND",
+"p":"/",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"events",
+"k":"r",
+"a":"Calendar",
+"d":"Events between two times. calendar is its href",
+"m":"REPORT",
+"p":"origin:/{calendar*}",
+"args":"calendar!,from!,to!",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"><c:time-range start=\"{from:icsutc}\" end=\"{to:icsutc}\"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"todos",
+"k":"r",
+"a":"Tasks",
+"d":"Tasks in a list. calendar is its href",
+"m":"REPORT",
+"p":"origin:/{calendar*}",
+"args":"calendar!",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VTODO\"></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"event_add",
+"k":"w",
+"a":"Calendar",
+"d":"New event",
+"m":"PUT",
+"p":"origin:/{calendar*}/{@uuid}.ics",
+"args":"calendar!,title!,start!,end!,place,text",
+"headers":{
+"If-None-Match":"*"
+},
+"type":"text/calendar; charset=utf-8",
+"raw":"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//NOIR//EN\r\nBEGIN:VEVENT\r\nUID:{@uuid}\r\nDTSTAMP:{@now:icsutc}\r\nDTSTART{start:ics}\r\nDTEND{end:ics}\r\nSUMMARY:{title:icstext}\r\nLOCATION:{place:icstext|}\r\nDESCRIPTION:{text:icstext|}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+},
+{
+"n":"todo_add",
+"k":"w",
+"a":"Tasks",
+"d":"New task",
+"m":"PUT",
+"p":"origin:/{calendar*}/{@uuid}.ics",
+"args":"calendar!,title!,text",
+"headers":{
+"If-None-Match":"*"
+},
+"type":"text/calendar; charset=utf-8",
+"raw":"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//NOIR//EN\r\nBEGIN:VTODO\r\nUID:{@uuid}\r\nDTSTAMP:{@now:icsutc}\r\nSUMMARY:{title:icstext}\r\nDESCRIPTION:{text:icstext|}\r\nSTATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n"
+},
+{
+"n":"entry_read",
+"k":"r",
+"a":"Calendar",
+"d":"Read one event, task or contact as its file",
+"m":"GET",
+"p":"origin:/{href*}",
+"args":"href!",
+"out":"text"
+},
+{
+"n":"entry_write",
+"k":"w",
+"a":"Calendar",
+"d":"Replace an event, task or contact with a changed file",
+"m":"PUT",
+"p":"origin:/{href*}",
+"args":"href!,text!",
+"raw":"{text}",
+"type":"{kind|text/calendar}; charset=utf-8"
+},
+{
+"n":"entry_delete",
+"k":"d",
+"a":"Calendar",
+"d":"Delete an event, task or contact",
+"m":"DELETE",
+"p":"origin:/{href*}",
+"args":"href!"
+},
+{
+"n":"addressbooks",
+"k":"r",
+"a":"Contacts",
+"d":"List address books",
+"m":"PROPFIND",
+"p":"/",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"contacts",
+"k":"r",
+"a":"Contacts",
+"d":"Search contacts by name or e-mail. book is its href",
+"m":"REPORT",
+"p":"origin:/{book*}",
+"args":"book!,words!",
+"headers":{
+"Depth":"1"
+},
+"raw":"<?xml version=\"1.0\"?><c:addressbook-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:carddav\"><d:prop><c:address-data/></d:prop><c:filter test=\"anyof\"><c:prop-filter name=\"FN\"><c:text-match collation=\"i;unicode-casemap\" match-type=\"contains\">{words:xml}</c:text-match></c:prop-filter><c:prop-filter name=\"EMAIL\"><c:text-match collation=\"i;unicode-casemap\" match-type=\"contains\">{words:xml}</c:text-match></c:prop-filter></c:filter></c:addressbook-query>",
+"type":"application/xml; charset=utf-8",
+"out":"dav"
+},
+{
+"n":"contact_add",
+"k":"w",
+"a":"Contacts",
+"d":"New contact",
+"m":"PUT",
+"p":"origin:/{book*}/{@uuid}.vcf",
+"args":"book!,name!,email,phone,text",
+"headers":{
+"If-None-Match":"*"
+},
+"type":"text/vcard; charset=utf-8",
+"raw":"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{@uuid}\r\nFN:{name:icstext}\r\nN:{name:icstext};;;;\r\nEMAIL:{email:icstext|}\r\nTEL:{phone:icstext|}\r\nNOTE:{text:icstext|}\r\nEND:VCARD\r\n"
+}
+]
+}

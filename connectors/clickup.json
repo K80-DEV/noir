@@ -1,0 +1,49 @@
+{
+"id":"clickup",
+"title":"ClickUp",
+"cat":"Tasks, notes and wikis",
+"base":"https://api.clickup.com/api/v2",
+"secret":"Personal API token",
+"auth":{
+"headers":{
+"Authorization":"{secret}"
+}
+},
+"setup":"Settings, Apps, API Token.",
+"notes":"Dates are milliseconds since 1970. priority 1 is urgent, 4 low.",
+"check":{
+"op":"user.me",
+"show":"/user/username"
+},
+"ops":{
+"Account":[
+"r user.me GET /user"
+],
+"Spaces, folders and lists":[
+"r folders.list GET /space/{space_id}/folder",
+"r lists.create POST /folder/{folder_id}/list +name!,content",
+"d lists.delete DELETE /list/{list_id}",
+"r lists.folderless GET /space/{space_id}/list",
+"r lists.list GET /folder/{folder_id}/list",
+"r spaces.list GET /team/{team_id}/space",
+"r teams.list GET /team"
+],
+"Tasks":[
+"s tasks.comment POST /task/{task_id}/comment +comment_text!,notify_all",
+"r tasks.comments GET /task/{task_id}/comment",
+"r tasks.create POST /list/{list_id}/task +name!,description,markdown_content,assignees,status,priority,due_date,tags,parent",
+"d tasks.delete DELETE /task/{task_id}",
+"r tasks.get GET /task/{task_id}",
+"r tasks.list GET /list/{list_id}/task ?page,archived,include_closed,order_by,statuses[]",
+"r tasks.search GET /team/{team_id}/task ?page,query,assignees[],due_date_lt,include_closed",
+"w tasks.update PUT /task/{task_id} +name,description,status,priority,due_date,assignees",
+"w checklists.create POST /task/{task_id}/checklist +name!"
+],
+"Time":[
+"x time.create POST /team/{team_id}/time_entries +description,start!,duration!,tid",
+"r time.list GET /team/{team_id}/time_entries ?start_date,end_date",
+"w time.start POST /team/{team_id}/time_entries/start +description,tid",
+"w time.stop POST /team/{team_id}/time_entries/stop"
+]
+}
+}

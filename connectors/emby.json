@@ -1,0 +1,44 @@
+{
+"id":"emby",
+"title":"Emby",
+"cat":"Media",
+"address":"http://192.168.1.10:8096",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Emby-Token":"{secret}"
+}
+},
+"drop":"^(ImageTags|BackdropImageTags|ServerId|Etag)$",
+"setup":"Settings, API Keys.",
+"check":{
+"op":"info",
+"show":"/ServerName"
+},
+"ops":{
+"Library":[
+"r items GET /Items ?SearchTerm,Recursive,IncludeItemTypes,ParentId,Limit,SortBy,SortOrder,Fields,UserId,Filters",
+"d items.delete DELETE /Items/{Id}",
+"r items.latest GET /Users/{UserId}/Items/Latest ?Limit",
+"r items.resume GET /Users/{UserId}/Items/Resume ?Limit",
+"w items.favourite POST /Users/{UserId}/FavoriteItems/{Id}",
+"w items.played POST /Users/{UserId}/PlayedItems/{Id}",
+"w items.refresh POST /Items/{Id}/Refresh",
+"w library.scan POST /Library/Refresh"
+],
+"Playback":[
+"s message POST /Sessions/{Id}/Message ?Text!,Header!,TimeoutMs",
+"r sessions GET /Sessions",
+"w play POST /Sessions/{Id}/Playing ?ItemIds!,PlayCommand!",
+"w playstate POST /Sessions/{Id}/Playing/{Command}"
+],
+"Server":[
+"r activity GET /System/ActivityLog/Entries ?Limit",
+"d restart POST /System/Restart",
+"r info GET /System/Info",
+"r tasks GET /ScheduledTasks",
+"w tasks.run POST /ScheduledTasks/Running/{Id}",
+"x users.list GET /Users"
+]
+}
+}

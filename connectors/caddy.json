@@ -1,0 +1,25 @@
+{
+"id":"caddy",
+"title":"Caddy",
+"cat":"Network and DNS",
+"address":"http://127.0.0.1:2019",
+"setup":"The admin interface of Caddy listens on its own computer and has no login. Never open it to a network.",
+"notes":"Changes are lost at the next reload if Caddy uses a Caddyfile.",
+"check":{
+"op":"upstreams",
+"show":"/0/address"
+},
+"ops":{
+"Configuration":[
+"r config.get GET /config/{path*}",
+"d config.delete DELETE /config/{path*}",
+"d stop POST /stop",
+"r adapt POST /adapt +*",
+"r upstreams GET /reverse_proxy/upstreams",
+"x ca GET /pki/ca/{id}",
+"x config.add POST /config/{path*} +*",
+"x config.load POST /load +*",
+"x config.set PATCH /config/{path*} +*"
+]
+}
+}

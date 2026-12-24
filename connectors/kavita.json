@@ -1,0 +1,33 @@
+{
+"id":"kavita",
+"title":"Kavita",
+"cat":"Media",
+"address":"http://192.168.1.10:5000",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"x-api-key":"{secret}"
+}
+},
+"setup":"User settings, API Key / OPDS.",
+"check":{
+"op":"libraries.list",
+"show":"/0/name"
+},
+"ops":{
+"Library":[
+"r collections.list GET /Collection",
+"r libraries.list GET /Library/libraries",
+"r series.ondeck POST /Series/on-deck +*",
+"r series.recent POST /Series/recently-added-v2 +*",
+"r search GET /Search/search ?queryString!",
+"r series.get GET /Series/{id}",
+"r series.metadata GET /Series/metadata ?seriesId!",
+"r series.volumes GET /Series/volumes ?seriesId!",
+"r server GET /Server/server-info-slim",
+"w library.scan POST /Library/scan ?libraryId!,force",
+"x users.list GET /Users"
+]
+}
+}

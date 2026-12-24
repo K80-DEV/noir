@@ -1,0 +1,2731 @@
+{
+ "now": "2026-04-30T22:30:00+00:00",
+ "zone": "Europe/Berlin",
+ "id": "00000000-0000-4000-8000-000000000001",
+ "calls": [
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "github_repos",
+   "args": {
+    "max": 2
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "[{\"full_name\":\"a/b\",\"private\":true,\"language\":null,\"pushed_at\":\"x\",\"url\":\"u\",\"owner\":{\"login\":\"a\"}}]"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/user/repos?per_page=2&sort=updated&affiliation=owner%2Ccollaborator%2Corganization_member",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Code and files",
+   "mode": "allow",
+   "result": "[{\"full_name\":\"a/b\",\"private\":true,\"pushed_at\":\"x\"}]"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "issues/create",
+   "args": {
+    "owner": "a",
+    "repo": "b",
+    "title": "Neu"
+   },
+   "text": "Text mit {secret} und \"Zeichen\"",
+   "replies": [
+    {
+     "status": 201,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"number\":7,\"node_id\":\"x\",\"title\":\"Neu\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.github.com/repos/a/b/issues",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"title\":\"Neu\",\"body\":\"Text mit {secret} und \\\"Zeichen\\\"\"}"
+    }
+   ],
+   "kind": "s",
+   "area": "Issues",
+   "mode": "ask",
+   "result": "{\"number\":7,\"title\":\"Neu\"}"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "file_write",
+   "args": {
+    "owner": "a",
+    "repo": "b",
+    "path": "docs/ä b.md",
+    "message": "m"
+   },
+   "text": "Inhalt ü",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"sha\":\"abc\"}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"ok\":1}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/a/b/contents/docs/%C3%A4%20b.md",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    },
+    {
+     "method": "PUT",
+     "url": "https://api.github.com/repos/a/b/contents/docs/%C3%A4%20b.md",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"message\":\"m\",\"content\":\"SW5oYWx0IMO8\",\"sha\":\"abc\"}"
+    }
+   ],
+   "kind": "w",
+   "area": "Code and files",
+   "mode": "ask",
+   "result": "{\"ok\":1}"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "file_write",
+   "args": {
+    "owner": "a",
+    "repo": "b",
+    "path": "/neu.md",
+    "message": "m",
+    "branch": "x"
+   },
+   "text": "neu",
+   "replies": [
+    {
+     "status": 404,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"message\":\"Not Found\"}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"ok\":1}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/a/b/contents/neu.md?ref=x",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    },
+    {
+     "method": "PUT",
+     "url": "https://api.github.com/repos/a/b/contents/neu.md",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"message\":\"m\",\"content\":\"bmV1\",\"branch\":\"x\"}"
+    }
+   ],
+   "kind": "w",
+   "area": "Code and files",
+   "mode": "ask",
+   "result": "{\"ok\":1}"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "file_read",
+   "args": {
+    "owner": "a",
+    "repo": "../x",
+    "path": "a/../b"
+   },
+   "replies": [],
+   "requests": [],
+   "kind": "r",
+   "area": "Code and files",
+   "mode": "allow",
+   "result": "Error: this path is not allowed."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "repos/delete",
+   "args": {
+    "owner": "a",
+    "repo": "b"
+   },
+   "replies": [
+    {
+     "status": 204,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [
+    {
+     "method": "DELETE",
+     "url": "https://api.github.com/repos/a/b",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    }
+   ],
+   "kind": "d",
+   "area": "Code and files",
+   "mode": "ask",
+   "result": "Done (HTTP 204)."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "issues_create",
+   "args": {
+    "owner": "a",
+    "repo": "b",
+    "titel": "x"
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: issues/create does not know titel. It is issues/create POST /repos/{owner}/{repo}/issues +title!,body,assignee,milestone,labels,assignees,issue_field_values,type,parent_issue_id"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "issues/create",
+   "args": {
+    "owner": "a"
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: issues/create needs repo, title. It is issues/create POST /repos/{owner}/{repo}/issues +title!,body,assignee,milestone,labels,assignees,issue_field_values,type,parent_issue_id"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gibtsnicht",
+   "args": {},
+   "replies": [],
+   "requests": [],
+   "result": "Error: GitHub has no action 'gibtsnicht'. No action of GitHub matches 'gibtsnicht'. Try other words, or find without words for the areas."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "get",
+    "path": "/repos/a/b/issues?state=open&per_page=5"
+   },
+   "fields": "title,number",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "[{\"title\":\"t\",\"number\":1,\"body\":\"lang\",\"labels\":[{\"name\":\"x\"}]}]"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/a/b/issues?state=open&per_page=5",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Issues",
+   "mode": "allow",
+   "result": "[{\"title\":\"t\",\"number\":1}]"
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "PUT",
+    "path": "/repos/a/b/collaborators/eve",
+    "body": {
+     "permission": "admin"
+    }
+   },
+   "replies": [
+    {
+     "status": 204,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [],
+   "kind": "x",
+   "area": "Code and files",
+   "mode": "off",
+   "result": "Error: the user does not allow this for GitHub (access and secrets, area Code and files). It was not done. They can change it under Settings, Connectors, GitHub."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "path": "/repos/a/../../x"
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: this path is not allowed."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "path": "/repos/a/%2e%2e/x"
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: this path is not allowed."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "path": "//evil.example/x"
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: path must start with / and hold no query, empty part or space. Put the query into query."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "POST",
+    "path": "/x",
+    "body": {
+     "_method": "DELETE"
+    }
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: the method cannot be replaced by a field."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "notifications",
+   "args": {},
+   "replies": [],
+   "requests": [],
+   "result": "Error: GitHub has no action 'notifications'. github_notifications(max) [read, Notifications and activity] – Unread notifications\nactivity/list-notifications-for-authenticated-user GET /notifications ?all,participating,since,before,page,per_page [read, Notifications and activity]\nactivity/mark-notifications-as-read PUT /notifications +last_read_at,read [change, Notifications and activity]\nactivity/list-repo-notifications-for-authenticated-user GET /repos/{owner}/{repo}/notifications ?all,participating,since,before,per_page,page [read, Notifications and activity]\nactivity/mark-repo-notifications-as-read PUT /repos/{owner}/{repo}/notifications +last_read_at [change, Notifications and activity]\nactivity/get-feeds GET /feeds [read, Notifications and activity]\nactivity/list-public-events GET /events ?per_page,page [read, Notifications and activity]\nactivity/list-repos-starred-by-authenticated-user GET /user/starred ?sort,direction,per_page,page [read, Notifications and activity]\n… 27 more. Use more words."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "repos/get",
+   "args": {
+    "owner": "a",
+    "repo": "b"
+   },
+   "replies": [
+    {
+     "status": 401,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"message\":\"Bad credentials geheim-123\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/a/b",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Code and files",
+   "mode": "allow",
+   "result": "Error: GitHub answered HTTP 401: Bad credentials •••. The key or login is wrong or has expired. The user can enter it again under Settings, Connectors."
+  },
+  {
+   "service": "github",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "repos/get",
+   "args": {
+    "owner": "a",
+    "repo": "b"
+   },
+   "replies": [
+    {
+     "status": 301,
+     "headers": [
+      [
+       "Location",
+       "https://other.example/"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.github.com/repos/a/b",
+     "headers": {
+      "Accept": "application/vnd.github+json",
+      "Authorization": "Bearer geheim-123",
+      "X-GitHub-Api-Version": "2022-11-28"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Code and files",
+   "mode": "allow",
+   "result": "Error: GitHub answered HTTP 301. The service sends requests elsewhere (https://other.example/). The address in the settings may need https or another path."
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gmail_search",
+   "args": {
+    "query": "from:bert",
+    "max": "2"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"messages\":[{\"id\":\"m1\",\"threadId\":\"t1\"}]}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"id\":\"m1\",\"threadId\":\"t1\",\"labelIds\":[\"INBOX\"],\"snippet\":\"Hallo\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Bert <b@x.org>\"},{\"name\":\"Subject\",\"value\":\"Grüße\"}]}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=from%3Abert&maxResults=2",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    },
+    {
+     "method": "GET",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/m1?format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Mail",
+   "mode": "allow",
+   "result": "[{\"id\":\"m1\",\"thread_id\":\"t1\",\"from\":\"Bert <b@x.org>\",\"subject\":\"Grüße\",\"labels\":[\"INBOX\"],\"preview\":\"Hallo\"}]"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gmail_search",
+   "args": {
+    "query": "nichts"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"resultSizeEstimate\":0}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=nichts&maxResults=10",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Mail",
+   "mode": "allow",
+   "result": "[]"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gmail_read",
+   "args": {
+    "id": "m1"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"id\":\"m1\",\"threadId\":\"t1\",\"labelIds\":[\"INBOX\"],\"snippet\":\"Hallo\",\"payload\":{\"headers\":[{\"name\":\"From\",\"value\":\"Bert <b@x.org>\"},{\"name\":\"Subject\",\"value\":\"Grüße\"}],\"mimeType\":\"multipart/mixed\",\"parts\":[{\"mimeType\":\"text/html\",\"body\":{\"data\":\"PHN0eWxlPnh7fTwvc3R5bGU-PHA-SGFsbG8mbmJzcDtBbm5hPC9wPjxwPkJpcyAmbHQ7YmFsZCZndDs8L3A-\"}},{\"filename\":\"a.pdf\",\"mimeType\":\"application/pdf\",\"body\":{\"attachmentId\":\"at1\",\"size\":9}}]}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/m1?format=full",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Mail",
+   "mode": "allow",
+   "result": "{\"id\":\"m1\",\"thread_id\":\"t1\",\"from\":\"Bert <b@x.org>\",\"subject\":\"Grüße\",\"labels\":[\"INBOX\"],\"text\":\"Hallo Anna\\nBis <bald>\",\"attachments\":[{\"name\":\"a.pdf\",\"id\":\"at1\",\"size\":9}]}"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gmail_send",
+   "args": {
+    "to": "b@x.org, c@y.org",
+    "subject": "Grüße\r\nBcc: evil@x.org"
+   },
+   "text": "Hallo\nBert",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"id\":\"m2\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"raw\":\"VG86IGJAeC5vcmcsIGNAeS5vcmcNClN1YmplY3Q6ID0_VVRGLTg_Qj9SM0xEdk1PZlpTQkNZMk02SUdWMmFXeEFlQzV2Y21jPT89DQpNSU1FLVZlcnNpb246IDEuMA0KQ29udGVudC1UeXBlOiB0ZXh0L3BsYWluOyBjaGFyc2V0PSJVVEYtOCINCkNvbnRlbnQtVHJhbnNmZXItRW5jb2Rpbmc6IGJhc2U2NA0KDQpTR0ZzYkc4S1FtVnlkQT09DQo=\"}"
+    }
+   ],
+   "kind": "s",
+   "area": "Mail",
+   "mode": "ask",
+   "result": "{\"id\":\"m2\"}"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gmail_send",
+   "args": {
+    "to": "keine adresse",
+    "subject": "x"
+   },
+   "text": "x",
+   "replies": [],
+   "requests": [],
+   "kind": "s",
+   "area": "Mail",
+   "mode": "ask",
+   "result": "Error: 'keine adresse' is not an e-mail address."
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "calendar_today",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"items\":[{\"id\":\"e\",\"summary\":\"Treffen\",\"start\":{\"dateTime\":\"2026-05-01T09:00:00+02:00\"},\"etag\":\"x\"}]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events?timeMin=2026-04-30T22%3A00%3A00Z&timeMax=2026-05-01T22%3A00%3A00Z&singleEvents=true&orderBy=startTime&maxResults=100",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Calendar",
+   "mode": "allow",
+   "result": "[{\"id\":\"e\",\"summary\":\"Treffen\",\"start\":{\"dateTime\":\"2026-05-01T09:00:00+02:00\"}}]"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "drive_list",
+   "args": {
+    "query": "Anna's \\ Datei"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"files\":[]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://www.googleapis.com/drive/v3/files?q=name+contains+%27Anna%5C%27s+%5C%5C+Datei%27&pageSize=100&fields=files%28id%2Cname%2CmimeType%2Csize%2CmodifiedTime%29&orderBy=modifiedTime+desc",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Drive",
+   "mode": "allow",
+   "result": "[]"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "calendar_add",
+   "args": {
+    "title": "T",
+    "start": "2026-05-01T09:00:00+02:00",
+    "end": "2026-05-01T10:00:00+02:00"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"id\":\"e1\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"summary\":\"T\",\"start\":{\"dateTime\":\"2026-05-01T09:00:00+02:00\"},\"end\":{\"dateTime\":\"2026-05-01T10:00:00+02:00\"}}"
+    }
+   ],
+   "kind": "w",
+   "area": "Calendar",
+   "mode": "ask",
+   "result": "{\"id\":\"e1\"}"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "POST",
+    "path": "gmail:/gmail/v1/users/me/messages/send",
+    "body": "{\"raw\":\"x\"}"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"id\":\"1\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"raw\":\"x\"}"
+    }
+   ],
+   "kind": "s",
+   "area": "Mail",
+   "mode": "ask",
+   "result": "{\"id\":\"1\"}"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "path": "/gmail/v1/users/me/profile"
+   },
+   "replies": [],
+   "requests": [],
+   "result": "Error: begin path with one of gmail, calendar, drive, docs, sheets, slides, tasks, people, such as gmail:/…"
+  },
+  {
+   "service": "google",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "gmail_profile",
+   "args": {},
+   "replies": [
+    {
+     "status": 403,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"error\":{\"code\":403,\"message\":\"Insufficient Permission\"}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Mail",
+   "mode": "allow",
+   "result": "Error: Google answered HTTP 403: Insufficient Permission. If the connection was made for reading only, the user has to connect it again under Settings, Connectors, to allow changes."
+  },
+  {
+   "service": "microsoft",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "outlook_search",
+   "args": {
+    "query": "from:\"bert\""
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"value\":[{\"id\":\"1\",\"from\":{\"emailAddress\":{\"address\":\"b@x.org\"}},\"subject\":\"s\",\"isRead\":false}]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://graph.microsoft.com/v1.0/me/messages?%24search=%22from%3A%27bert%27%22&%24top=10&%24select=id%2Csubject%2Cfrom%2CreceivedDateTime%2CisRead%2CbodyPreview",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Mail",
+   "mode": "allow",
+   "result": "[{\"id\":\"1\",\"from.emailAddress\":{\"address\":\"b@x.org\"},\"subject\":\"s\",\"isRead\":false}]"
+  },
+  {
+   "service": "microsoft",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "mail_send",
+   "args": {
+    "to": "b@x.org",
+    "subject": "s",
+    "text": "t"
+   },
+   "replies": [
+    {
+     "status": 202,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://graph.microsoft.com/v1.0/me/sendMail",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"message\":{\"subject\":\"s\",\"body\":{\"contentType\":\"Text\",\"content\":\"t\"},\"toRecipients\":[{\"emailAddress\":{\"address\":\"b@x.org\"}}]}}"
+    }
+   ],
+   "kind": "s",
+   "area": "Mail",
+   "mode": "ask",
+   "result": "Done (HTTP 202)."
+  },
+  {
+   "service": "microsoft",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "onedrive_list",
+   "args": {
+    "query": "BERICHT"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"value\":[{\"id\":\"1\",\"name\":\"Bericht.docx\",\"size\":5},{\"id\":\"2\",\"name\":\"x\"}]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://graph.microsoft.com/v1.0/me/drive/root/children?%24top=200",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Files",
+   "mode": "allow",
+   "result": "[{\"id\":\"1\",\"name\":\"Bericht.docx\",\"size\":5}]"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "ha_states",
+   "args": {
+    "filter": "küche"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "[{\"entity_id\":\"light.k\",\"state\":\"on\",\"attributes\":{\"friendly_name\":\"Küche\",\"x\":1}},{\"entity_id\":\"light.b\",\"state\":\"off\",\"attributes\":{}}]"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/api/states",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Devices and states",
+   "mode": "allow",
+   "result": "[{\"entity_id\":\"light.k\",\"state\":\"on\",\"attributes.friendly_name\":\"Küche\"}]"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "service",
+   "args": {
+    "domain": "light",
+    "service": "turn_on",
+    "values": "{\"entity_id\":\"light.k\",\"brightness_pct\":40}"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "[]"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/services/light/turn_on",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"entity_id\":\"light.k\",\"brightness_pct\":40}"
+    }
+   ],
+   "kind": "w",
+   "area": "Devices and states",
+   "mode": "ask",
+   "result": "[]"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "service",
+   "args": {
+    "domain": "light",
+    "service": "turn_off"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "[]"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/services/light/turn_off",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{}"
+    }
+   ],
+   "kind": "w",
+   "area": "Devices and states",
+   "mode": "ask",
+   "result": "[]"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "service",
+   "args": {
+    "domain": "lock",
+    "service": "unlock",
+    "values": {
+     "entity_id": "lock.haus"
+    }
+   },
+   "replies": [],
+   "requests": [],
+   "kind": "x",
+   "area": "Devices and states",
+   "mode": "off",
+   "result": "Error: the user does not allow this for Home Assistant (access and secrets, area Devices and states). It was not done. They can change it under Settings, Connectors, Home Assistant."
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "service",
+   "args": {
+    "domain": "homeassistant",
+    "service": "turn_on",
+    "values": {
+     "entity_id": "cover.tor"
+    }
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "[]"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/services/homeassistant/turn_on",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"entity_id\":\"cover.tor\"}"
+    }
+   ],
+   "kind": "d",
+   "area": "Devices and states",
+   "mode": "ask",
+   "result": "[]"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "POST",
+    "path": "/api/services/light/turn_on",
+    "body": {}
+   },
+   "replies": [],
+   "requests": [],
+   "kind": "x",
+   "area": "Devices and states",
+   "mode": "off",
+   "result": "Error: the user does not allow this for Home Assistant (access and secrets, area Devices and states). It was not done. They can change it under Settings, Connectors, Home Assistant."
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "dashboard",
+   "args": {},
+   "replies": [],
+   "requests": [
+    {
+     "method": "WS",
+     "url": "wss://box.lan/base/api/websocket",
+     "headers": {},
+     "body": "{\"type\":\"lovelace/config\"}"
+    }
+   ],
+   "kind": "r",
+   "area": "Areas, devices and dashboards",
+   "mode": "allow",
+   "result": "{\"ok\":1}"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "command",
+   "args": {
+    "type": "config/area_registry/list"
+   },
+   "replies": [],
+   "requests": [
+    {
+     "method": "WS",
+     "url": "wss://box.lan/base/api/websocket",
+     "headers": {},
+     "body": "{\"type\":\"config/area_registry/list\"}"
+    }
+   ],
+   "kind": "r",
+   "area": "Any WebSocket command",
+   "mode": "allow",
+   "result": "{\"ok\":1}"
+  },
+  {
+   "service": "homeassistant",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "template",
+   "args": {},
+   "text": "{{ states('sun.sun') }}",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/plain"
+      ]
+     ],
+     "body": "above_horizon"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/template",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"template\":\"{{ states('sun.sun') }}\"}"
+    }
+   ],
+   "kind": "r",
+   "area": "Devices and states",
+   "mode": "allow",
+   "result": "above_horizon"
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "nextcloud_list",
+   "args": {},
+   "replies": [
+    {
+     "status": 207,
+     "headers": [
+      [
+       "Content-Type",
+       "application/xml"
+      ]
+     ],
+     "body": "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/base/a%20b/</d:href><d:propstat><d:prop><d:displayname>a b</d:displayname><d:resourcetype><d:collection/></d:resourcetype><d:getcontentlength/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><d:quota/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PROPFIND",
+     "url": "https://box.lan/base/remote.php/dav/files/anna/",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true",
+      "Content-Type": "application/xml; charset=utf-8",
+      "Depth": "1"
+     },
+     "body": "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>"
+    }
+   ],
+   "kind": "r",
+   "area": "Files",
+   "mode": "allow",
+   "result": "[{\"href\":\"/base/a%20b/\",\"displayname\":\"a b\",\"is\":[\"collection\"]}]"
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "nextcloud_list",
+   "args": {
+    "path": "Fotos/a b/"
+   },
+   "replies": [
+    {
+     "status": 207,
+     "headers": [
+      [
+       "Content-Type",
+       "application/xml"
+      ]
+     ],
+     "body": "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/base/a%20b/</d:href><d:propstat><d:prop><d:displayname>a b</d:displayname><d:resourcetype><d:collection/></d:resourcetype><d:getcontentlength/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><d:quota/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PROPFIND",
+     "url": "https://box.lan/base/remote.php/dav/files/anna/Fotos/a%20b/",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true",
+      "Content-Type": "application/xml; charset=utf-8",
+      "Depth": "1"
+     },
+     "body": "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\" xmlns:oc=\"http://owncloud.org/ns\" xmlns:nc=\"http://nextcloud.org/ns\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\" xmlns:a=\"http://apple.com/ns/ical/\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/><d:getlastmodified/><d:getcontenttype/><oc:favorite/><c:supported-calendar-component-set/><nc:deleted-at/><nc:trashbin-original-location/></d:prop></d:propfind>"
+    }
+   ],
+   "kind": "r",
+   "area": "Files",
+   "mode": "allow",
+   "result": "[{\"href\":\"/base/a%20b/\",\"displayname\":\"a b\",\"is\":[\"collection\"]}]"
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "files_move",
+   "args": {
+    "path": "a b.txt",
+    "to": "c/ü#.txt"
+   },
+   "replies": [
+    {
+     "status": 201,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [
+    {
+     "method": "MOVE",
+     "url": "https://box.lan/base/remote.php/dav/files/anna/a%20b.txt",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true",
+      "Destination": "https://box.lan/base/remote.php/dav/files/anna/c/%C3%BC%23.txt",
+      "Overwrite": "F"
+     },
+     "body": null
+    }
+   ],
+   "kind": "w",
+   "area": "Files",
+   "mode": "ask",
+   "result": "Done (HTTP 201)."
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "events",
+   "args": {
+    "calendar": "/remote.php/dav/calendars/anna/pers%C3%B6nlich/",
+    "from": "2026-05-01",
+    "to": "2026-05-02T00:00:00Z"
+   },
+   "replies": [
+    {
+     "status": 207,
+     "headers": [
+      [
+       "Content-Type",
+       "application/xml"
+      ]
+     ],
+     "body": "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:response><d:href>/base/a%20b/</d:href><d:propstat><d:prop><d:displayname>a b</d:displayname><d:resourcetype><d:collection/></d:resourcetype><d:getcontentlength/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat><d:propstat><d:prop><d:quota/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response></d:multistatus>"
+    }
+   ],
+   "requests": [
+    {
+     "method": "REPORT",
+     "url": "https://box.lan/remote.php/dav/calendars/anna/pers%C3%B6nlich/",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true",
+      "Content-Type": "application/xml; charset=utf-8",
+      "Depth": "1"
+     },
+     "body": "<?xml version=\"1.0\"?><c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\"><d:prop><c:calendar-data/></d:prop><c:filter><c:comp-filter name=\"VCALENDAR\"><c:comp-filter name=\"VEVENT\"><c:time-range start=\"20260430T220000Z\" end=\"20260502T000000Z\"/></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"
+    }
+   ],
+   "kind": "r",
+   "area": "Calendar",
+   "mode": "allow",
+   "result": "[{\"href\":\"/base/a%20b/\",\"displayname\":\"a b\",\"is\":[\"collection\"]}]"
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "event_add",
+   "args": {
+    "calendar": "/remote.php/dav/calendars/anna/p/",
+    "title": "A, B; C",
+    "start": "2026-05-01",
+    "end": "2026-05-02",
+    "text": "Zeile 1\nZeile 2"
+   },
+   "replies": [
+    {
+     "status": 201,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://box.lan/remote.php/dav/calendars/anna/p/00000000-0000-4000-8000-000000000001.ics",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true",
+      "Content-Type": "text/calendar; charset=utf-8",
+      "If-None-Match": "*"
+     },
+     "body": "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//NOIR//EN\r\nBEGIN:VEVENT\r\nUID:00000000-0000-4000-8000-000000000001\r\nDTSTAMP:20260430T223000Z\r\nDTSTART;VALUE=DATE:20260501\r\nDTEND;VALUE=DATE:20260502\r\nSUMMARY:A\\, B\\; C\r\nLOCATION:\r\nDESCRIPTION:Zeile 1\\nZeile 2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    }
+   ],
+   "kind": "w",
+   "area": "Calendar",
+   "mode": "ask",
+   "result": "Done (HTTP 201)."
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "event_add",
+   "args": {
+    "calendar": "/remote.php/dav/calendars/anna/p/",
+    "title": "x",
+    "start": "morgen",
+    "end": "2026-05-02"
+   },
+   "replies": [],
+   "requests": [],
+   "kind": "w",
+   "area": "Calendar",
+   "mode": "ask",
+   "result": "Error: 'morgen' is not a time. Use 2026-05-01T09:00:00+02:00 or 2026-05-01."
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "entry_read",
+   "args": {
+    "href": "/../../x"
+   },
+   "replies": [],
+   "requests": [],
+   "kind": "r",
+   "area": "Calendar",
+   "mode": "allow",
+   "result": "Error: this path is not allowed."
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "nextcloud_read",
+   "args": {
+    "path": "bild.png"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "image/png"
+      ]
+     ],
+     "body": "PNG\u0000\u0001"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/remote.php/dav/files/anna/bild.png",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Files",
+   "mode": "allow",
+   "result": "Done. The answer is a file (image/png, 5 bytes), which cannot be shown here."
+  },
+  {
+   "service": "nextcloud",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "files_write",
+   "args": {
+    "path": "n.txt"
+   },
+   "text": "Hallo {user} {@now}",
+   "replies": [
+    {
+     "status": 201,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": ""
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://box.lan/base/remote.php/dav/files/anna/n.txt",
+     "headers": {
+      "Accept": "application/json",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "OCS-APIRequest": "true",
+      "Content-Type": "text/plain; charset=utf-8"
+     },
+     "body": "Hallo {user} {@now}"
+    }
+   ],
+   "kind": "w",
+   "area": "Files",
+   "mode": "ask",
+   "result": "Done (HTTP 201)."
+  },
+  {
+   "service": "opnsense",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "opnsense_services",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"rows\":[{\"id\":\"ntpd\",\"name\":\"ntpd\",\"running\":1,\"x\":2}]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/api/core/service/search",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "System",
+   "mode": "allow",
+   "result": "[{\"id\":\"ntpd\",\"name\":\"ntpd\",\"running\":1}]"
+  },
+  {
+   "service": "opnsense",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "firewall/filter/add_rule",
+   "args": {
+    "rule": {
+     "action": "block",
+     "source_net": "any"
+    }
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"result\":\"saved\",\"uuid\":\"u\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/firewall/filter/add_rule",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"rule\":{\"action\":\"block\",\"source_net\":\"any\"}}"
+    }
+   ],
+   "kind": "w",
+   "area": "Firewall and NAT",
+   "mode": "ask",
+   "result": "{\"result\":\"saved\",\"uuid\":\"u\"}"
+  },
+  {
+   "service": "opnsense",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "firewall/filter/set_rule",
+   "args": {
+    "uuid": "u-1",
+    "rule": "{\"enabled\":\"0\"}"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"result\":\"saved\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/firewall/filter/set_rule/u-1",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"rule\":{\"enabled\":\"0\"}}"
+    }
+   ],
+   "kind": "w",
+   "area": "Firewall and NAT",
+   "mode": "ask",
+   "result": "{\"result\":\"saved\"}"
+  },
+  {
+   "service": "opnsense",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "firewall/filter/del_rule",
+   "args": {
+    "uuid": "u-1"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"result\":\"deleted\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/firewall/filter/del_rule/u-1",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "Content-Type": "application/json"
+     },
+     "body": "{}"
+    }
+   ],
+   "kind": "d",
+   "area": "Firewall and NAT",
+   "mode": "ask",
+   "result": "{\"result\":\"deleted\"}"
+  },
+  {
+   "service": "opnsense",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "POST",
+    "path": "/core/system/reboot"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"status\":\"ok\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/core/system/reboot",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz"
+     },
+     "body": ""
+    }
+   ],
+   "kind": "d",
+   "area": "System",
+   "mode": "ask",
+   "result": "{\"status\":\"ok\"}"
+  },
+  {
+   "service": "opnsense",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "path": "/nichts/gibt/es"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/html"
+      ]
+     ],
+     "body": "<!DOCTYPE html><html>login</html>"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/api/nichts/gibt/es",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Other",
+   "mode": "allow",
+   "result": "Error: OPNsense answered with a web page instead of data. The address in the settings may be wrong, or a login page is in front of it."
+  },
+  {
+   "service": "pihole",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "info.version",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"session\":{\"sid\":\"SITZUNG1\"}}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"version\":1,\"sid\":\"SITZUNG1\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/auth",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"password\":\"geheim-123\"}"
+    },
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/api/info/version",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "X-FTL-SID": "SITZUNG1"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "System",
+   "mode": "allow",
+   "result": "{\"version\":1,\"sid\":\"•••\"}"
+  },
+  {
+   "service": "pihole",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "info.version",
+   "args": {},
+   "replies": [
+    {
+     "status": 401,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"session\":{\"sid\":null}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/auth",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"password\":\"geheim-123\"}"
+    }
+   ],
+   "kind": "r",
+   "area": "System",
+   "mode": "allow",
+   "result": "Error: Pi-hole did not accept the login (HTTP 401). The user can check it under Settings, Connectors."
+  },
+  {
+   "service": "qbittorrent",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "version",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Set-Cookie",
+       "SID=abcdefgh; HttpOnly"
+      ]
+     ],
+     "body": "Ok."
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/plain"
+      ]
+     ],
+     "body": "v5.0"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/api/v2/auth/login",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "username=anna&password=geheim-123"
+    },
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/api/v2/app/version",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Cookie": "SID=abcdefgh"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Server",
+   "mode": "allow",
+   "result": "v5.0"
+  },
+  {
+   "service": "synology",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "rename",
+   "args": {
+    "path": "/home/a",
+    "name": "b"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"success\":true,\"data\":{\"sid\":\"sid-12345\"}}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"success\":false,\"error\":{\"code\":408}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/webapi/entry.cgi?api=SYNO.API.Auth&version=6&method=login&account=anna&passwd=geheim-123&session=NOIR&format=sid",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5"
+     },
+     "body": null
+    },
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/webapi/entry.cgi?api=SYNO.FileStation.Rename&version=2&method=rename&path=%2Fhome%2Fa&name=b&_sid=sid-12345",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5"
+     },
+     "body": null
+    }
+   ],
+   "kind": "w",
+   "area": "Files",
+   "mode": "ask",
+   "result": "Error: Synology DSM refused this: 408"
+  },
+  {
+   "service": "linear",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "graphql",
+   "args": {},
+   "text": "mutation { issueDelete(id: 1) { success } }",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"errors\":[{\"message\":\"no\"}]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.linear.app/graphql",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"query\":\"mutation { issueDelete(id: 1) { success } }\"}"
+    }
+   ],
+   "kind": "d",
+   "area": "Everything else",
+   "mode": "ask",
+   "result": "Error: Linear refused this: [{\"message\":\"no\"}]"
+  },
+  {
+   "service": "linear",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "issue_new",
+   "args": {
+    "team": "t",
+    "title": "x",
+    "priority": "2"
+   },
+   "text": "Beschreibung",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"data\":{\"issueCreate\":{\"success\":true}}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.linear.app/graphql",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"query\":\"mutation($i:IssueCreateInput!){issueCreate(input:$i){success issue{identifier url}}}\",\"variables\":{\"i\":{\"teamId\":\"t\",\"title\":\"x\",\"description\":\"Beschreibung\",\"priority\":2}}}"
+    }
+   ],
+   "kind": "w",
+   "area": "Issues",
+   "mode": "ask",
+   "result": "{\"data\":{\"issueCreate\":{\"success\":true}}}"
+  },
+  {
+   "service": "telegram",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "sendMessage",
+   "args": {
+    "chat_id": 5
+   },
+   "text": "hi",
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"ok\":true,\"result\":{\"message_id\":1}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.telegram.org/botgeheim-123/sendMessage",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"chat_id\":5,\"text\":\"hi\"}"
+    }
+   ],
+   "kind": "s",
+   "area": "Messages",
+   "mode": "ask",
+   "result": "{\"ok\":true,\"result\":{\"message_id\":1}}"
+  },
+  {
+   "service": "telegram",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "getMe",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"ok\":false,\"description\":\"geheim-123 blocked\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.telegram.org/botgeheim-123/getMe",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Content-Type": "application/json"
+     },
+     "body": "{}"
+    }
+   ],
+   "kind": "r",
+   "area": "Messages",
+   "mode": "allow",
+   "result": "Error: Telegram bot refused this: ••• blocked"
+  },
+  {
+   "service": "ical",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "webcal://cal.example/x/geheim.ics"
+   },
+   "action": "events",
+   "args": {
+    "from": "2026-05-01",
+    "days": 7
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/calendar"
+      ]
+     ],
+     "body": "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20260503T080000Z\r\nDTEND:20260503T090000Z\r\nSUMMARY:Zahnarzt\\, Dr. M\r\n üller\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20200101\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Müll\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20270101T080000Z\r\nSUMMARY:spaeter\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://cal.example/x/geheim.ics",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Calendar",
+   "mode": "allow",
+   "result": "[{\"title\":\"Müll\",\"start\":\"20200101\",\"repeats\":\"FREQ=WEEKLY\"},{\"title\":\"Zahnarzt, Dr. Müller\",\"start\":\"20260503T080000Z\",\"end\":\"20260503T090000Z\"}]"
+  },
+  {
+   "service": "ical",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "webcal://cal.example/x/geheim.ics"
+   },
+   "action": "events",
+   "args": {
+    "words": "gibt es nicht"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "text/calendar"
+      ]
+     ],
+     "body": "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20260503T080000Z\r\nDTEND:20260503T090000Z\r\nSUMMARY:Zahnarzt\\, Dr. M\r\n üller\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20200101\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Müll\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20270101T080000Z\r\nSUMMARY:spaeter\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://cal.example/x/geheim.ics",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Calendar",
+   "mode": "allow",
+   "result": "No events in this time."
+  },
+  {
+   "service": "custom",
+   "entry": {
+    "address": "https://api.example/base",
+    "user": "X-Key:",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "path": "/v2/items",
+    "query": {
+     "q": "a b",
+     "tags": [
+      "x",
+      "y"
+     ],
+     "n": 3,
+     "on": true
+    }
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"a\":null,\"b\":[1,2.5,\"ü\"]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.example/base/v2/items?q=a+b&tags=x%2Cy&n=3&on=true",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "X-Key": "geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Other",
+   "mode": "allow",
+   "result": "{\"b\":[1,2.5,\"ü\"]}"
+  },
+  {
+   "service": "custom",
+   "entry": {
+    "address": "https://api.example/base",
+    "user": "X-Key:",
+    "secret": "geheim-123"
+   },
+   "action": "request",
+   "args": {
+    "method": "PUT",
+    "path": "/v2/items/1",
+    "body": "roher Text"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"ok\":true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://api.example/base/v2/items/1",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "X-Key": "geheim-123",
+      "Content-Type": "text/plain; charset=utf-8"
+     },
+     "body": "roher Text"
+    }
+   ],
+   "kind": "w",
+   "area": "Other",
+   "mode": "ask",
+   "result": "{\"ok\":true}"
+  },
+  {
+   "service": "stalwart",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "mail_search",
+   "args": {
+    "words": "rechnung",
+    "unread": true
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"primaryAccounts\":{\"urn:ietf:params:jmap:mail\":\"acc1\",\"urn:ietf:params:jmap:submission\":\"acc1\"}}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"methodResponses\":[[\"Email/query\",{\"ids\":[]},\"0\"],[\"Email/get\",{\"list\":[]},\"1\"]]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/jmap/session",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz"
+     },
+     "body": null
+    },
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/jmap/",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/query\",{\"accountId\":\"acc1\",\"filter\":{\"text\":\"rechnung\",\"notKeyword\":\"$seen\"},\"sort\":[{\"property\":\"receivedAt\",\"isAscending\":false}],\"limit\":20},\"a\"],[\"Email/get\",{\"accountId\":\"acc1\",\"#ids\":{\"resultOf\":\"a\",\"name\":\"Email/query\",\"path\":\"/ids\"},\"properties\":[\"id\",\"subject\",\"from\",\"to\",\"receivedAt\",\"preview\",\"keywords\",\"mailboxIds\",\"threadId\",\"hasAttachment\"]},\"b\"]]}"
+    }
+   ],
+   "kind": "r",
+   "area": "Mail",
+   "mode": "allow",
+   "result": "[]"
+  },
+  {
+   "service": "stalwart",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "jmap",
+   "args": {
+    "method": "Email/set",
+    "values": "{\"destroy\":[\"a\"]}"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"primaryAccounts\":{\"urn:ietf:params:jmap:mail\":\"acc1\"}}"
+    },
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"methodResponses\":[]}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/jmap/session",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz"
+     },
+     "body": null
+    },
+    {
+     "method": "POST",
+     "url": "https://box.lan/base/jmap/",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Basic YW5uYTpnZWhlaW0tMTIz",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:ietf:params:jmap:mail\",\"urn:ietf:params:jmap:submission\"],\"methodCalls\":[[\"Email/set\",{\"accountId\":\"acc1\",\"destroy\":[\"a\"]},\"a\"]]}"
+    }
+   ],
+   "kind": "d",
+   "area": "Any JMAP method",
+   "mode": "ask",
+   "result": "{\"methodResponses\":[]}"
+  },
+  {
+   "service": "docker",
+   "entry": {
+    "address": "https://box.lan/base",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "containers.logs",
+   "args": {
+    "id": "web",
+    "lines": 10
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/octet-stream"
+      ]
+     ],
+     "body": "\u0001\u0000\u0000\u0000\u0000\u0000\u0000\u0003abc"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://box.lan/base/containers/web/logs?stdout=1&stderr=1&tail=10",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Containers",
+   "mode": "allow",
+   "result": "abc"
+  },
+  {
+   "service": "todoist",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "user_info",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"full_name\":\"Anna\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.todoist.com/api/v1/user",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Workspaces and billing",
+   "mode": "allow",
+   "result": "{\"full_name\":\"Anna\"}"
+  },
+  {
+   "service": "trello",
+   "entry": {
+    "address": "",
+    "user": "anna",
+    "secret": "geheim-123"
+   },
+   "action": "get-members-id",
+   "args": {
+    "id": "me"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"username\":\"anna\"}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.trello.com/1/members/me",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "OAuth oauth_consumer_key=\"anna\", oauth_token=\"geheim-123\""
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Members and workspaces",
+   "mode": "allow",
+   "result": "{\"username\":\"anna\"}"
+  }
+ ]
+}

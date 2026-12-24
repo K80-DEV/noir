@@ -1,0 +1,71 @@
+{
+"id":"readarr",
+"title":"Readarr and forks",
+"cat":"Media",
+"address":"http://192.168.1.10:8787",
+"base":"/api",
+"secret":"API key",
+"auth":{
+"headers":{
+"X-Api-Key":"{secret}"
+}
+},
+"drop":"^(images|remotePoster|cleanTitle|sortTitle|titleSlug|mediaInfo|alternateTitles|originalLanguage|ratings|statistics_|links|remoteUrl)$",
+"setup":"Settings, General, API Key.",
+"check":{
+"op":"status",
+"show":"/version"
+},
+"ops":{
+"Library":[
+"w authors.add POST /v1/author +*",
+"d authors.delete DELETE /v1/author/{id} ?deleteFiles,addImportListExclusion",
+"r authors.get GET /v1/author/{id}",
+"r authors.list GET /v1/author ?",
+"r authors.lookup GET /v1/author/lookup ?term!",
+"w authors.update PUT /v1/author/{id} ?moveFiles +*",
+"d blocklist.delete DELETE /v1/blocklist/{id}",
+"r blocklist.list GET /v1/blocklist ?page,pageSize",
+"w books.add POST /v1/book +*",
+"d books.delete DELETE /v1/book/{id} ?deleteFiles,addImportListExclusion",
+"r books.get GET /v1/book/{id}",
+"r books.list GET /v1/book ?authorId",
+"r books.lookup GET /v1/book/lookup ?term!",
+"w books.update PUT /v1/book/{id} ?moveFiles +*",
+"r calendar.list GET /v1/calendar ?start,end,unmonitored",
+"r command.list GET /v1/command",
+"r history.list GET /v1/history ?page,pageSize,sortKey,sortDirection,eventType",
+"d queue.delete DELETE /v1/queue/{id} ?removeFromClient,blocklist,skipRedownload",
+"r queue.list GET /v1/queue ?page,pageSize,includeUnknownSeriesItems,includeMovie,includeSeries",
+"r release.search GET /v1/release ?bookId,authorId",
+"w command.run POST /v1/command +name!,*",
+"w release.grab POST /v1/release +guid!,indexerId!",
+"r wanted.cutoff GET /v1/wanted/cutoff ?page,pageSize",
+"r wanted.missing GET /v1/wanted/missing ?page,pageSize,sortKey"
+],
+"Settings":[
+"r folders.list GET /v1/rootfolder",
+"r formats.list GET /v1/customformat",
+"r naming.get GET /v1/config/naming",
+"r profiles.list GET /v1/qualityprofile",
+"w tags.create POST /v1/tag +label!",
+"r tags.list GET /v1/tag",
+"x clients.list GET /v1/downloadclient",
+"x host.get GET /v1/config/host",
+"x indexers.list GET /v1/indexer",
+"x indexers.update PUT /v1/indexer/{id} +*",
+"x notifications.list GET /v1/notification"
+],
+"System":[
+"r backups GET /v1/system/backup",
+"d restart POST /v1/system/restart",
+"d shutdown POST /v1/system/shutdown",
+"r disks GET /v1/diskspace",
+"r health GET /v1/health",
+"r logs GET /v1/log ?page,pageSize,level",
+"r status GET /v1/system/status",
+"r tasks GET /v1/system/task",
+"r updates GET /v1/update"
+]
+}
+}

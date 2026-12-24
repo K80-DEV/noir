@@ -1,0 +1,34 @@
+{
+"id":"zendesk",
+"title":"Zendesk",
+"cat":"Business and money",
+"address":"https://example.zendesk.com",
+"base":"/api/v2",
+"user":"E-mail address followed by /token",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Basic {basic}"
+}
+},
+"notes":"A comment is public unless it has \"public\":false.",
+"check":{
+"op":"me",
+"show":"/user/name"
+},
+"ops":{
+"Tickets":[
+"r me GET /users/me.json",
+"s tickets.create POST /tickets.json +ticket!",
+"s tickets.update PUT /tickets/{id}.json +ticket!",
+"r search GET /search.json ?query!,sort_by,per_page",
+"r tickets.comments GET /tickets/{id}/comments.json",
+"d tickets.delete DELETE /tickets/{id}.json",
+"r tickets.get GET /tickets/{id}.json",
+"r tickets.list GET /tickets.json ?per_page,sort_by",
+"r views.list GET /views.json",
+"r views.tickets GET /views/{id}/tickets.json",
+"x users.search GET /users/search.json ?query!"
+]
+}
+}

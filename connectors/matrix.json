@@ -1,0 +1,51 @@
+{
+"id":"matrix",
+"title":"Matrix",
+"cat":"Chat and notifications",
+"address":"https://matrix.org",
+"base":"/_matrix/client/v3",
+"secret":"Access token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"setup":"In Element: Settings, Help & About, Access token. It ends when that session is signed out.",
+"notes":"Encrypted rooms cannot be read or written this way.",
+"check":{
+"op":"account.whoami",
+"show":"/user_id"
+},
+"custom":[
+{
+"n":"send",
+"k":"s",
+"a":"Rooms and messages",
+"d":"Send a message to a room id",
+"m":"PUT",
+"p":"/rooms/{room}/send/m.room.message/{@uuid}",
+"args":"room!,text!",
+"b":{
+"msgtype":"m.text",
+"body":"{text}"
+}
+}
+],
+"ops":{
+"Rooms and messages":[
+"r account.whoami GET /account/whoami",
+"d rooms.leave POST /rooms/{roomId}/leave +*",
+"r directory.search POST /publicRooms +filter,limit",
+"r search POST /search +search_categories!",
+"r users.search POST /user_directory/search +search_term!,limit",
+"w rooms.create POST /createRoom +name,topic,invite,preset,is_direct",
+"r rooms.joined GET /joined_rooms",
+"r rooms.members GET /rooms/{roomId}/joined_members",
+"r rooms.messages GET /rooms/{roomId}/messages ?dir!,limit,from",
+"r rooms.state GET /rooms/{roomId}/state",
+"w rooms.join POST /join/{roomIdOrAlias} +*",
+"x rooms.invite POST /rooms/{roomId}/invite +user_id!",
+"x rooms.kick POST /rooms/{roomId}/kick +user_id!,reason"
+]
+}
+}

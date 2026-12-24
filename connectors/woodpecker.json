@@ -1,0 +1,32 @@
+{
+"id":"woodpecker",
+"title":"Woodpecker CI",
+"cat":"Development",
+"address":"http://192.168.1.10:8000",
+"base":"/api",
+"secret":"Personal token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"check":{
+"op":"user",
+"show":"/login"
+},
+"ops":{
+"Pipelines":[
+"d pipelines.approve POST /repos/{repo_id}/pipelines/{number}/approve",
+"d pipelines.cancel POST /repos/{repo_id}/pipelines/{number}/cancel",
+"r logs.get GET /repos/{repo_id}/logs/{number}/{step_id}",
+"r pipelines.get GET /repos/{repo_id}/pipelines/{number}",
+"r pipelines.list GET /repos/{repo_id}/pipelines ?page",
+"r repos.mine GET /user/repos",
+"r user GET /user",
+"w pipelines.create POST /repos/{repo_id}/pipelines +branch!,variables",
+"w pipelines.restart POST /repos/{repo_id}/pipelines/{number}",
+"x secrets.create POST /repos/{repo_id}/secrets +name!,value!,events",
+"x secrets.list GET /repos/{repo_id}/secrets"
+]
+}
+}

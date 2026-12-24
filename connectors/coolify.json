@@ -1,0 +1,55 @@
+{
+"id":"coolify",
+"title":"Coolify",
+"cat":"Servers and containers",
+"address":"https://app.coolify.io",
+"base":"/api/v1",
+"secret":"API token",
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}"
+}
+},
+"gets":true,
+"strict":true,
+"setup":"Settings, switch the API on; then Keys & Tokens, API tokens.",
+"check":{
+"op":"servers.list",
+"show":"/0/name"
+},
+"ops":{
+"Applications and services":[
+"d applications.delete DELETE /applications/{uuid}",
+"r applications.get GET /applications/{uuid}",
+"r applications.list GET /applications",
+"r applications.logs GET /applications/{uuid}/logs ?lines",
+"d applications.restart GET /applications/{uuid}/restart",
+"d applications.stop GET /applications/{uuid}/stop",
+"d databases.restart GET /databases/{uuid}/restart",
+"d databases.stop GET /databases/{uuid}/stop",
+"d services.restart GET /services/{uuid}/restart",
+"d services.stop GET /services/{uuid}/stop",
+"d databases.delete DELETE /databases/{uuid}",
+"r databases.get GET /databases/{uuid}",
+"r databases.list GET /databases",
+"r deployments.list GET /deployments",
+"d services.delete DELETE /services/{uuid}",
+"r services.get GET /services/{uuid}",
+"r services.list GET /services",
+"w applications.start GET /applications/{uuid}/start",
+"w databases.start GET /databases/{uuid}/start",
+"w deploy GET /deploy ?uuid,tag,force",
+"w services.start GET /services/{uuid}/start",
+"x applications.env_add POST /applications/{uuid}/envs +key!,value!",
+"x applications.envs GET /applications/{uuid}/envs"
+],
+"Servers and projects":[
+"r projects.list GET /projects",
+"r resources.list GET /resources",
+"r servers.get GET /servers/{uuid}",
+"r servers.list GET /servers",
+"r servers.resources GET /servers/{uuid}/resources",
+"r version GET /version"
+]
+}
+}
