@@ -3434,6 +3434,8 @@ def init_registry():
         # C03 (0.6v): guest identity rides the session row. Deliberately NO
         # session wipe: share guests keep their sessions and self-heal their
         # stamp on first fenced request (legacy row -> mint once, ride it).
+        # 1: the app may read this account's API keys in this session.
+        _add_col(db, "sessions", "secrets", "INTEGER NOT NULL DEFAULT 0")
         if _add_col(db, "sessions", "guest_id", "TEXT"):
             log.info("registry migration: added sessions.guest_id (C03)")
     log.info("user registry ready: %s", REGISTRY_PATH)
@@ -5581,8 +5583,8 @@ def _outlook_search(username, args):
     if err:
         return err
     j, e1 = _ms_graph(at, "/v1.0/me/messages",
+                      # Microsoft sorts a search by date itself and refuses $orderby next to $search.
                       [("$search", '"%s"' % q.replace('"', "'")), ("$top", str(topn)),
-                       ("$orderby", "receivedDateTime desc"),
                        ("$select", "id,subject,from,receivedDateTime")],
                       headers={"ConsistencyLevel": "eventual"})
     if e1:
@@ -5594,12 +5596,12 @@ def _outlook_search(username, args):
     for m in msgs:
         frm = ((m.get("from") or {}).get("emailAddress") or {})
         lines.append("  [%s] %s | from: %s | %s" % (
-            str(m.get("id") or "")[:24], str(m.get("receivedDateTime") or "?")[:19],
+            str(m.get("id") or ""), str(m.get("receivedDateTime") or "?")[:19],
             (frm.get("address") or "?")[:70], m.get("subject") or "(no subject)"))
     return "\n".join(lines)
 def _outlook_read(username, args):
     mid = str((args or {}).get("id") or "").strip()
-    if not re.fullmatch(r"[A-Za-z0-9._\-+=]{8,200}", mid):  # Graph ids are base64-ish ("...=")
+    if not re.fullmatch(r"[A-Za-z0-9._\-+=/]{8,400}", mid):  # Graph ids are base64-ish ("...=")
         return "Error: outlook_read needs a message id from outlook_search"
     at, err = _ms_token_or_err(username)
     if err:
@@ -6103,27 +6105,26 @@ def _opn_status(username, args):
     if e1:
         return e1
     j = j if isinstance(j, dict) else {}
-    if j.get("error") or (j.get("status") and j.get("status") not in ("ok", "up_to_date", "update_available")):
-        return "OPNsense firmware endpoint said: %s" % str(j.get("status_msg") or j.get("error") or "?")[:200]
-    return ("OPNsense: product %s %s, installed %s. Update check: %s%s"
-            % (j.get("product_name") or "OPNsense", j.get("product_version") or "?",
-               j.get("current_version") or j.get("last_version") or "?",
-               j.get("status_msg") or j.get("status") or "?",
-               " | %d update(s) pending" % j["updates"] if j.get("updates") else ""))
+    product = j.get("product") if isinstance(j.get("product"), dict) else {}
+    updates = len(j.get("all_packages") or ())
+    return ("OPNsense: %s. Update check: %s%s%s"
+            % (product.get("product_version") or j.get("product_version") or "version unknown",
+               re.sub(r"<[^>]+>", " ", str(j.get("status_msg") or j.get("status") or "?")).strip()[:300],
+               " | %d package(s) can be updated" % updates if updates else "",
+               " | last check %s" % j["last_check"] if j.get("last_check") else ""))
 
 def _opn_services(username, args):
-    j, e1 = _opn_call(username, "/api/diagnostics/service/overview")
+    j, e1 = _opn_call(username, "/api/core/service/search")
     if e1:
         return e1
     rows = (j or {}).get("rows") or []
     if not rows:
         return "OPNsense: no services reported."
-    stopped = [r for r in rows if r.get("status") not in ("running",)]
+    stopped = [r for r in rows if str(r.get("running")) != "1"]
     lines = ["OPNsense services (%d total, %d not running):" % (len(rows), len(stopped))]
     for r in rows[:CST_LIST_CAP]:
-        lines.append("  %s: %s%s" % (r.get("name") or "?", r.get("status") or "?",
-                                     (" (%s)" % str(r.get("description") or "")[:50])
-                                     if r.get("status") != "running" else ""))
+        lines.append("  %s: %s (%s)" % (r.get("name") or "?", "running" if str(r.get("running")) == "1" else "not running",
+                                        str(r.get("description") or "")[:50]))
     if len(rows) > CST_LIST_CAP:
         lines.append("  ... %d more" % (len(rows) - CST_LIST_CAP))
     return "\n".join(lines)
@@ -11403,6 +11404,10 @@ LOG_CATALOG = {
     "auth.password.change": ("basic", "info", "The account password was changed; every session was signed out", "-"),
     "auth.password.change.failure": ("basic", "warning", "A password change attempt failed (old password wrong)", "reason"),
     "auth.logout":        ("basic", "info",    "A session on this account logged out", "-"),
+    "secrets.sync.allowed": ("basic", "warning", "The app may sync API keys and connections in one session", "-"),
+    "secrets.sync.stopped": ("basic", "info", "The app no longer syncs API keys and connections", "-"),
+    "secrets.sync.refused": ("basic", "warning", "Key sync was asked for with a wrong password", "reason"),
+    "secrets.sync.changed": ("basic", "info", "The app changed API keys or connections (no value is ever recorded)", "count"),
     "auth.signup":        ("basic", "info",    "Account created via signup (awaits approval)", "-"),
     "invite.create":      ("basic", "info",    "Owner created an invite (the code itself is never recorded)", "kind, role"),
     "invite.revoke":      ("basic", "info",    "Owner revoked or deleted an invite", "-"),
@@ -27270,6 +27275,151 @@ def _mobile_sync_from_proxy(handler):
             and [v.strip().lower() for v in handler.headers.get_all("X-Forwarded-Proto") or []] == ["https"])
 
 
+# --- API keys and connections for the app --------------------------------------
+# The website never shows a saved key. The app needs them to work without NOIR, so here they do
+# leave the server, but only to the account they belong to and only in a session in which the user
+# entered the password for exactly this. A stolen browser session is not enough. Google and
+# Microsoft are not included: their access belongs to one app registration and one device.
+_MOBILE_SECRETS_CAP = 256 * 1024
+_MOBILE_SECRET_MODELS = ("featherless", "openai", "openrouter", "gemini", "anthropic", "groq", "mistral", "together",
+                         "chutes")
+_MOBILE_SECRET_SEARCH = ("brave", "serper", "tavily")
+# name -> (kind for _cst_seal, setting with the address, setting with the user or key, shape of the latter)
+_MOBILE_SECRET_CONNECTORS = {
+    "github": ("github", None, None, None),
+    "homeassistant": ("ha", "ha_url", None, None),
+    "nextcloud": ("nc", "nc_url", "nc_user", r"[A-Za-z0-9._@\'\-\u00a1-\uffff]{1,128}"),
+    "opnsense": ("opnsense", "opnsense_url", "opnsense_key", r"[A-Za-z0-9+/]{16,128}"),
+}
+
+
+def _mobile_secrets_session(handler):
+    m = re.search(r"(?:^|;\s*)cairn-session=([a-z0-9-]+)", handler.headers.get("Cookie", ""))
+    return _tok_hash(m.group(1)) if m else ""
+
+
+def _mobile_secrets_read(username):
+    """(entries, names that cannot be read because the vault is locked)"""
+    entries, locked = {}, []
+    for prefix, names in (("model", _MOBILE_SECRET_MODELS), ("search", _MOBILE_SECRET_SEARCH)):
+        for name in names:
+            value = get_setting("%s_key_%s" % (prefix, name), "", username) or ""
+            if value:
+                entries[prefix + ":" + name] = value
+    master = _vault_master_key()
+    for name, (kind, address, user, _shape) in _MOBILE_SECRET_CONNECTORS.items():
+        entry = _CST_KINDS[kind][0]
+        with sqlite3.connect(DB_PATH) as db:
+            row = db.execute("SELECT blob FROM vault WHERE username=? AND name=?", (username, entry)).fetchone()
+        if not row:
+            continue
+        try:
+            secret = vault_decrypt(master, username, entry, row[0]).decode("utf-8")
+        except Exception:
+            locked.append("connect:" + name)
+            continue
+        entries["connect:" + name] = json.dumps({
+            "address": (get_setting(address, "", username) or "").rstrip("/") if address else "",
+            "secret": secret, "user": (get_setting(user, "", username) or "") if user else ""},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return entries, locked
+
+
+def _mobile_secrets_store(username, name, value):
+    """Save one entry. Returns why it was refused, or None. The reason never contains the value."""
+    if not isinstance(value, str) or not value or len(value) > 8192:
+        return "not a valid value"
+    group, _, item = name.partition(":")
+    if (group, item) in [("model", m) for m in _MOBILE_SECRET_MODELS] + [("search", s) for s in _MOBILE_SECRET_SEARCH]:
+        if not re.fullmatch(r"[\x21-\x7e]+", value):
+            return "not a valid key"
+        set_setting("%s_key_%s" % (group, item), value, username)
+        return None
+    if group != "connect" or item not in _MOBILE_SECRET_CONNECTORS:
+        return "NOIR does not know this service"
+    kind, address_key, user_key, shape = _MOBILE_SECRET_CONNECTORS[item]
+    try:
+        fields = json.loads(value)
+        address, user, secret = (fields[k] for k in ("address", "user", "secret"))
+        if not all(isinstance(v, str) for v in (address, user, secret)) or not secret:
+            return "not a valid value"
+    except (ValueError, KeyError, TypeError):
+        return "not a valid value"
+    if address_key:
+        address, problem = _cst_url_ok(address, "the address")
+        if problem:
+            return problem
+    if user_key and not re.fullmatch(shape, user):
+        return "the user name or key looks malformed"
+    try:
+        _message, problem = _cst_seal(username, kind, secret)
+    except RuntimeError:
+        return "the vault is locked"
+    if problem:
+        return problem
+    if address_key:
+        set_setting(address_key, address, username)
+    if user_key:
+        set_setting(user_key, user, username)
+    return None
+
+
+def _mobile_secrets_handler(handler, user, action, write):
+    username, session = user["username"], _mobile_secrets_session(handler)
+    if action in ("allow", "stop") and write:
+        if action == "allow":
+            body = handler._json_object_body(4096)
+            if body is None:
+                return
+            failures = _login_bucket(handler, username)
+            if not _rate_allow(*failures, peek=True):
+                handler._json(429, {"error": "too many wrong passwords for this account - wait a few minutes"})
+                return
+            password = body.get("password")
+            if not isinstance(password, str) or not hmac.compare_digest(_hash_pw(password, user["salt"]), user["pw_hash"]):
+                _rate_allow(*failures)
+                log_event(username, "secrets.sync.refused", reason="bad_password")
+                handler._json(403, {"error": "your NOIR password is wrong", "confirm": "password"})
+                return
+        with _reg_db() as db:
+            db.execute("UPDATE sessions SET secrets=? WHERE token=? AND username=?",
+                       (1 if action == "allow" else 0, session, username))
+        log_event(username, "secrets.sync." + ("allowed" if action == "allow" else "stopped"))
+        handler._json(200, {"ok": True})
+        return
+    if action:
+        handler._json(404, {"error": "unknown mobile sync route"})
+        return
+    with _reg_db() as db:
+        row = db.execute("SELECT secrets FROM sessions WHERE token=? AND username=?", (session, username)).fetchone()
+    if row is None or row[0] != 1:
+        handler._json(403, {"error": "enter your NOIR password to sync keys", "confirm": "password"})
+        return
+    body = handler._json_object_body(_MOBILE_SECRETS_CAP) if write else None
+    if write and body is None:
+        return
+    with _MEMORY_LOCK:
+        entries, locked = _mobile_secrets_read(username)
+        revision = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+        if not write:
+            handler._json(200, {"revision": revision, "entries": entries, "locked": locked})
+            return
+        changes = body.get("changes")
+        if not isinstance(changes, dict) or len(changes) > 64:
+            handler._json(400, {"error": "invalid changes"})
+            return
+        if body.get("base") != revision:
+            handler._json(409, {"error": "the keys in NOIR changed; retry sync"})
+            return
+        refused = {}
+        for name, value in changes.items():
+            problem = "the vault is locked" if name in locked else _mobile_secrets_store(username, name, value)
+            if problem:
+                refused[name] = problem
+    log_event(username, "secrets.sync.changed", count=len(changes) - len(refused))
+    handler._json(200, {"refused": refused})
+
+
 # --- Push notifications for the app (UnifiedPush / Web Push) -------------------
 # The phone gets its messages from a push provider that the user picked, so the app
 # needs no connection of its own. The provider sees that a message comes, never what is
@@ -27665,6 +27815,8 @@ def _mobile_sync_handler(handler, path, write=False):
     query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(handler.path).query))
     if path == _MOBILE_SYNC_PATH + "/archive" or path.startswith(_MOBILE_SYNC_PATH + "/pieces/"):
         return _mobile_archive_handler(handler, username, path[len(_MOBILE_SYNC_PATH):], query, write)
+    if path == _MOBILE_SYNC_PATH + "/secrets" or path.startswith(_MOBILE_SYNC_PATH + "/secrets/"):
+        return _mobile_secrets_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/secrets"):].lstrip("/"), write)
     if path == _MOBILE_SYNC_PATH + "/library":
         return _mobile_library_handler(handler, username, write)
     if path == _MOBILE_SYNC_PATH + "/push" or path.startswith(_MOBILE_SYNC_PATH + "/push/"):
