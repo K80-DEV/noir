@@ -45,6 +45,7 @@ import ssl
 import subprocess
 import sys
 import time
+import typing
 import uuid
 import urllib.request
 import urllib.error
@@ -7054,17 +7055,16 @@ def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
             % ("denied this request" if item.get("denied") else "did not approve this request in time"))
 
 
-# --- P1-I/S08: staged restore (verify on HTTP, apply on CLI) -----------------
+# --- P1-I/S08: staged restore ------------------------------------------------
 # Round-9 S03-class risk: f22_apply swapped live DB files and copied identity/
 # secrets/upload trees BETWEEN REQUESTS of a running daemon - mid-run failure
 # could leave a mixed epoch, and connections held old inodes. K80 ruling
 # 2026-09-23 ("sooner than later"): the HTTP path now VERIFIES AND STAGES
 # ONLY - the encrypted container lands under state/ with a sidecar manifest,
 # nothing else is touched. Applying stays the CLI's job (maintenance window:
-# daemon stopped, REPLACE typed, snapshot taken, supervised swap). F20's
-# supervised-apply engine gives the comfort back later with a maintenance
-# lock; until then the button that swapped a live box is gone, and the UI is
-# honest about it. Staged files are STILL fully encrypted (CBK1); the stage
+# daemon stopped, REPLACE typed, snapshot taken, supervised swap), or of a
+# process that the website's restore starts in place of the daemon (_f22_boot).
+# Staged files are STILL fully encrypted (CBK1); the stage
 # buys no plaintext to any attacker - only the password opens it.
 STAGE_DIR = STATE / "backup-staging"
 
@@ -8421,6 +8421,10 @@ def _f18_loop():
         except Exception:
             log.exception("F18 scheduler tick failed (continuing)")
         try:
+            _f22_auto_tick()
+        except Exception:
+            log.exception("automatic backup tick failed (continuing)")
+        try:
             _u44_tick()  # PATCH61/U44: conversation loops (own fence, same thread)
         except Exception:
             log.exception("U44 loop tick failed (continuing)")
@@ -9547,6 +9551,7 @@ import sqlite3 as _f22_sql
 import tarfile as _f22_tar
 import time as _f22_time
 from datetime import datetime as _f22_dt
+from datetime import timedelta as _f22_timedelta
 from datetime import timezone as _f22_tz
 
 F22_FORMAT = 3                     # 3: encrypted stream of any size (see F22_MAGIC).
@@ -9640,9 +9645,23 @@ _F22_LOCK = Lock()                 # one export at a time; it owns F22_TMP
 F22_TMP = STATE / "backup-tmp"
 
 
+class _F22Key(typing.NamedTuple):
+    """A password that was already turned into a key. Automatic backups keep this instead of the
+    password. It opens only backups with the same salt."""
+    salt: bytes
+    key: bytes
+
+
 def _f22_cipher(password, head):
     salt = _f22_b64.b64decode(json.loads(head)["salt"], validate=True)
-    return _VAULT_AESGCM(hmac.new(_f22_backup_key(password, salt), F22_MAGIC + head, _f22_hl.sha256).digest())
+    if isinstance(password, _F22Key):
+        if password.salt != salt:
+            raise ValueError("this backup has another password")
+        key = password.key
+    else:
+        key = _f22_backup_key(password, salt)
+    # The header holds a random value, so each file has its own key even with the same salt.
+    return _VAULT_AESGCM(hmac.new(key, F22_MAGIC + head, _f22_hl.sha256).digest())
 
 
 def _f22_nonce(number, last):
@@ -9651,8 +9670,9 @@ def _f22_nonce(number, last):
 
 class _F22Writer:
     def __init__(self, out, password):
+        salt = password.salt if isinstance(password, _F22Key) else os.urandom(16)
         head = json.dumps({"kdf": "pbkdf2-sha256", "iter": F22_KDF_ITERS,
-                           "salt": _f22_b64.b64encode(os.urandom(16)).decode()}).encode() + b"\n"
+                           "salt": _f22_b64.b64encode(salt).decode(), "id": os.urandom(16).hex()}).encode() + b"\n"
         self.out, self.cipher = out, _f22_cipher(password, head)
         self.buffer, self.number, self.size = bytearray(), 0, len(F22_MAGIC) + len(head)
         out.write(F22_MAGIC + head)
@@ -9743,7 +9763,7 @@ def f22_check_export(password, include_uploads=True):
     """Everything that can refuse a backup, checked before the first byte is sent."""
     if not VAULT_CRYPTO_OK:
         raise ValueError("cryptography package missing - refusing to fake an encrypted backup")
-    if len(password or "") < 14:
+    if not isinstance(password, _F22Key) and len(password or "") < 14:
         raise ValueError("backup password: minimum 14 characters (this password is the ONLY key - there is no recovery)")
     need = 256 * 1024 * 1024
     for _, path in _f22_databases(include_uploads):
@@ -9985,14 +10005,92 @@ def _f22_fsync_dir(p):
         pass
 
 
-def f22_apply(path, password, keep_snapshot=True, allow_legacy=False):
+F22_JOURNAL = STATE / "restore-journal.json"   # exists only while a restore can still be undone
+_F22_SIDECARS = ("-journal", "-wal", "-shm")
+
+
+def _f22_write_json(path, value):
+    tmp = Path(str(path) + ".tmp")
+    _f22_stage(io.BytesIO(json.dumps(value, indent=1).encode()), str(tmp))
+    _f22_os.replace(tmp, path)
+    _f22_fsync_dir(path.parent)
+
+
+def f22_rollback():
+    """Put back everything that an unfinished or failed restore replaced. Can run again after a
+    crash. Returns whether there was something to undo."""
+    try:
+        journal = json.loads(F22_JOURNAL.read_text())
+    except FileNotFoundError:
+        return False
+    aside, unused = Path(journal["aside"]), []
+    for name, existed in journal["databases"].items():
+        dest, tmp = Path(name), Path(name + ".f22tmp")
+        if tmp.exists():   # not replaced yet
+            unused.append(tmp)   # stays until the end: it is what says "not replaced yet"
+            if existed and not dest.exists():
+                _f22_shutil.move(str(aside / dest.name), str(dest))
+        else:
+            for suffix in _F22_SIDECARS:
+                with contextlib.suppress(FileNotFoundError):
+                    _f22_os.unlink(name + suffix)
+            if existed:
+                undo = name + ".f22undo"
+                _f22_shutil.copyfile(aside / dest.name, undo)
+                _f22_os.chmod(undo, journal["modes"][name])
+                if _f22_os.geteuid() == 0:
+                    owner = _f22_os.stat(BASE)
+                    _f22_os.chown(undo, owner.st_uid, owner.st_gid)
+                _f22_os.replace(undo, dest)
+            else:
+                dest.unlink(missing_ok=True)
+        for suffix in _F22_SIDECARS:
+            if (aside / (dest.name + suffix)).exists() and not _f22_os.path.exists(name + suffix):
+                _f22_shutil.copy2(aside / (dest.name + suffix), name + suffix)
+        _f22_fsync_dir(dest.parent)
+    trees = dict(F22_TREES)
+    for prefix, existed in journal["trees"].items():
+        dest, old = trees[prefix], aside / (prefix + ".old")
+        if existed and not _f22_os.path.lexists(old):
+            continue   # not replaced yet
+        if _f22_os.path.lexists(dest):
+            _f22_shutil.rmtree(dest)
+        if existed:
+            _f22_os.rename(old, dest)
+        _f22_fsync_dir(dest.parent)
+    F22_JOURNAL.unlink()
+    _f22_fsync_dir(STATE)
+    for tmp in unused:
+        tmp.unlink(missing_ok=True)
+    _f22_shutil.rmtree(aside, ignore_errors=True)
+    return True
+
+
+def f22_apply(path, password, allow_legacy=False, trial=False):
+    """Replace the data of this server with a backup. NOIR must not be running. Any failure puts
+    the old data back. With [trial] the journal stays, so that the old data also comes back when
+    NOIR does not start with the restored data (_f22_boot)."""
+    if F22_JOURNAL.exists():
+        raise ValueError("an earlier restore is not finished - start NOIR once, then try again")
+    try:
+        result = _f22_apply(path, password, allow_legacy)
+    except BaseException:
+        f22_rollback()
+        raise
+    if trial:
+        _f22_write_json(F22_JOURNAL, dict(json.loads(F22_JOURNAL.read_text()), state="applied"))
+    else:
+        F22_JOURNAL.unlink()
+    return result
+
+
+def _f22_apply(path, password, allow_legacy):
     """REPLACE-mode restore (never a silent merge; snapshot first). B17
     (round-9): parts are staged into a fresh 0700 tree (O_NOFOLLOW|O_EXCL,
     0600 per part) and whole trees are swapped by RENAME -
     no per-file overlay, nothing stale survives, and a symlink planted
-    anywhere in the old tree is parked aside, never followed (H34). CLI-only,
-    daemon STOPPED (maintenance window): a mid-swap failure keeps the
-    snapshot and any already-renamed-aside tree for recovery. DB temps are
+    anywhere in the old tree is parked aside, never followed (H34). Only with
+    the daemon STOPPED; the journal lets f22_rollback undo the swap. DB temps are
     0600 in the target dir, never the system temp dir. Returns summary dict.
     H11: an UNAUTHENTICATED v1 manifest is refused unless the operator opts
     in explicitly (CLI --allow-legacy-v1)."""
@@ -10053,16 +10151,20 @@ def f22_apply(path, password, keep_snapshot=True, allow_legacy=False):
                     raise ValueError("restored db %s failed integrity_check" % dest)
         # 2) SNAPSHOT the DBs: copies land 0600 under STATE - never in the
         #    system temp dir, never world-readable.
-        if keep_snapshot:
-            snap_dir.mkdir(parents=True, mode=0o700)
-            _f22_os.chmod(str(snap_dir), 0o700)
-            for pth, sname in ((DB_PATH, "conversations.db"), (REGISTRY_PATH, "users.db")):
-                if _f22_os.path.exists(pth):
-                    _f22_shutil.copyfile(str(pth), snap_dir / sname)
-                    _f22_os.chmod(str(snap_dir / sname), 0o600)
-        aside_root = snap_dir if keep_snapshot else (stage_root.parent / ("restore-old-%s" % stamp))
-        if not keep_snapshot:
-            aside_root.mkdir(parents=True, mode=0o700)
+        snap_dir.mkdir(parents=True, mode=0o700)
+        _f22_os.chmod(str(snap_dir), 0o700)
+        for pth in (DB_PATH, REGISTRY_PATH):
+            if _f22_os.path.exists(pth):
+                _f22_shutil.copyfile(str(pth), snap_dir / pth.name)
+                _f22_os.chmod(str(snap_dir / pth.name), 0o600)
+                with open(snap_dir / pth.name, "rb") as copied:
+                    _f22_os.fsync(copied.fileno())
+        _f22_fsync_dir(snap_dir)
+        _f22_write_json(F22_JOURNAL, {
+            "state": "swapping", "aside": str(snap_dir),
+            "databases": {str(d): d.exists() for d in staged_dbs},
+            "modes": {str(d): d.stat().st_mode & 0o777 for d in staged_dbs if d.exists()},
+            "trees": {p: _f22_os.path.lexists(d) for p, d in F22_TREES if p in replace_trees}})
         # 3) SWAP: DBs whole-file replace (integrity-checked temps), then
         #    whole-tree RENAMES. rename() moves a directory entry WITHOUT
         #    traversing it, so a symlink planted anywhere in the old tree is
@@ -10070,30 +10172,29 @@ def f22_apply(path, password, keep_snapshot=True, allow_legacy=False):
         #    SQLite would replay a journal left by a crash into the restored file,
         #    so those move aside too.
         for dest in staged_dbs:
-            for suffix in ("-journal", "-wal", "-shm"):
+            for suffix in _F22_SIDECARS:
                 if _f22_os.path.exists(str(dest) + suffix):
-                    _f22_shutil.move(str(dest) + suffix, str(aside_root / (dest.name + suffix)))
+                    _f22_shutil.move(str(dest) + suffix, str(snap_dir / (dest.name + suffix)))
             if dest.name == "mobile_sync.db" and dest.exists():
-                _f22_shutil.move(str(dest), str(aside_root / dest.name))   # too big to copy
+                _f22_shutil.move(str(dest), str(snap_dir / dest.name))   # too big to copy
+            if dest.exists():
+                # Other NOIR instances may share the user list, so it keeps its permissions.
+                _f22_os.chmod(str(dest) + ".f22tmp", dest.stat().st_mode & 0o777)
             _f22_os.replace(str(dest) + ".f22tmp", str(dest))
             _f22_fsync_dir(_f22_os.path.dirname(str(dest)))
         for prefix, dest in F22_TREES:
             if prefix not in replace_trees:
                 continue
             if _f22_os.path.lexists(str(dest)):
-                _f22_os.rename(str(dest), str(aside_root / (prefix + ".old")))
+                _f22_os.rename(str(dest), str(snap_dir / (prefix + ".old")))
             _f22_os.rename(str(stage_root / prefix), str(dest))
         _f22_fsync_dir(str(BASE))
         _f22_fsync_dir(str(STATE))
-        if keep_snapshot:
-            _f22_fsync_dir(str(snap_dir))
-        else:
-            _f22_shutil.rmtree(str(aside_root), ignore_errors=True)
+        _f22_fsync_dir(str(snap_dir))
         _f22_shutil.rmtree(str(stage_root), ignore_errors=True)
     except BaseException:
-        # Staging leftovers never survive a failed apply. The snapshot (and
-        # any already-renamed-aside tree) DOES - it is the recovery path.
-        # Raised loud; the CLI prints it; a human decides what next.
+        # Staging leftovers never survive a failed apply.
+        f22_rollback()
         _f22_shutil.rmtree(str(stage_root), ignore_errors=True)
         for dest in staged_dbs:
             with contextlib.suppress(OSError):
@@ -10177,10 +10278,10 @@ def f22_apply(path, password, keep_snapshot=True, allow_legacy=False):
             _pruned += 1
     except OSError:
         pass
-    log_event(DAEMON_OWNER, "backup.import", snapshot=str(snap_dir) if keep_snapshot else "",
+    log_event(DAEMON_OWNER, "backup.import", snapshot=str(snap_dir),
               users=n_users, conversations=n_conv, vault_resealed=resealed,
               replaced=",".join(replace_trees), pruned=_pruned)
-    return {"snapshot": str(snap_dir) if keep_snapshot else "",
+    return {"snapshot": str(snap_dir),
             "users": n_users, "conversations": n_conv,
             "vault_resealed": resealed, "vault_reseal_failed": re_seal_failed,
             "replaced": ",".join(replace_trees),
@@ -10397,9 +10498,8 @@ def _f22_api_verify(h):
 def _f22_api_import(h):
     # P1-I/S08 (round-9 S08, K80 ruling 2026-09-23 "sooner than later"):
     # the HTTP path NEVER mutates a running box. It stores the backup (still
-    # encrypted) under state/backup-staging and verifies it. Applying stays the
-    # CLI's job in a maintenance window: daemon stopped -> --import-staged ->
-    # REPLACE typed -> snapshot -> f22_apply.
+    # encrypted) under state/backup-staging and verifies it. _f22_api_restore or
+    # --import-staged applies it while NOIR does not run.
     u = _f22_guard(h)
     if u is None:
         return
@@ -10436,6 +10536,433 @@ def _f22_api_import(h):
         with contextlib.suppress(OSError):
             tmp.unlink()
     _f22_finish_upload(h, body, status, reply)
+
+
+# --- Automatic backups ---------------------------------------------------------
+# Settings, the key made from the backup password and the last result are in one file, which
+# no backup contains. The password itself is not saved.
+F22_AUTO = STATE / "backup-auto.json"
+F22_RESTORE_RESULT = STATE / "restore-result.json"
+_F22_AUTO_NAME = re.compile(r"noir-auto-([0-9a-f]{6})-(\d{8}T\d{6})Z\.noirbackup")
+_F22_AUTO_RETRY = 3600
+_f22_auto_lock = Lock()      # F22_AUTO
+_f22_auto_active = Lock()    # one automatic backup at a time
+
+
+def _f22_auto_load():
+    try:
+        return json.loads(F22_AUTO.read_text())
+    except FileNotFoundError:
+        return {}
+
+
+def _f22_auto_update(**changes):
+    with _f22_auto_lock:
+        config = dict(_f22_auto_load(), **changes)
+        _f22_write_json(F22_AUTO, config)
+    return config
+
+
+def _f22_same_disk(folder):
+    return _f22_os.stat(folder).st_dev == _f22_os.stat(STATE).st_dev
+
+
+def _f22_auto_folder(text):
+    """The checked folder for automatic backups. Creates the last part of the path if needed."""
+    if not text.startswith("/") or "\x00" in text:
+        raise ValueError("the folder must be a full path on the server, such as /mnt/nas/noir")
+    folder = Path(_f22_os.path.realpath(text))
+    for inside in [STATE] + [root for _, root in F22_TREES]:
+        inside = Path(_f22_os.path.realpath(inside))
+        if folder == inside or inside in folder.parents:
+            raise ValueError("choose a folder outside of NOIR's own data folders")
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder) as probe:
+            probe.write(b"x")
+    except FileNotFoundError:
+        raise ValueError("the folder %s does not exist" % folder.parent)
+    except OSError as e:
+        raise ValueError("NOIR cannot write to %s: %s" % (folder, e.strerror or type(e).__name__))
+    return folder
+
+
+def _f22_auto_list(config):
+    """All automatic backups in the folder, newest first, also those of other NOIR servers."""
+    found = []
+    with contextlib.suppress(OSError):
+        for entry in _f22_os.scandir(config.get("folder") or ""):
+            match = _F22_AUTO_NAME.fullmatch(entry.name)
+            if match and entry.is_file(follow_symlinks=False):
+                made = _f22_dt.strptime(match[2], "%Y%m%dT%H%M%S").replace(tzinfo=_f22_tz.utc).timestamp()
+                found.append({"name": entry.name, "bytes": entry.stat(follow_symlinks=False).st_size,
+                              "made": made, "own": match[1] == config.get("id"),
+                              "incomplete": entry.name in config.get("incomplete", [])})
+    return sorted(found, key=lambda x: x["made"], reverse=True)
+
+
+def _f22_auto_file(name):
+    config = _f22_auto_load()
+    if name not in [x["name"] for x in _f22_auto_list(config)]:
+        raise ValueError("this backup does not exist any more")
+    return Path(config["folder"]) / name
+
+
+def _f22_auto_slot(config, now, following=False):
+    """The latest planned time up to [now], or the first one after it."""
+    local = _f22_dt.fromtimestamp(now, _f18_zone(DAEMON_OWNER))
+    hour, minute = (int(x) for x in config["time"].split(":"))
+    for days in range(0, 9):
+        day = local.replace(tzinfo=None) + _f22_timedelta(days=days if following else -days)
+        slot = day.replace(hour=hour, minute=minute, second=0, microsecond=0, tzinfo=local.tzinfo)
+        stamp = slot.timestamp() if local.tzinfo else slot.astimezone().timestamp()
+        if (config["every"] == "day" or day.weekday() == config["weekday"]) and (stamp > now) == following:
+            return stamp
+
+
+def _f22_auto_due(config, now):
+    if not config.get("enabled"):
+        return False
+    slot = _f22_auto_slot(config, now)
+    return slot > max(config["since"], config.get("last_ok") or 0) and now - (config.get("last_try") or 0) >= (
+        _F22_AUTO_RETRY if (config.get("last_try") or 0) >= slot else 0)
+
+
+def _f22_auto_remove_old(config):
+    """Deletes this server's oldest backups. The newest one that has everything always stays."""
+    own = [x for x in _f22_auto_list(config) if x["own"]]
+    keep = {x["name"] for x in own[:config["keep"]]}
+    keep.update([x["name"] for x in own if not x["incomplete"]][:1])
+    removed = 0
+    for old in own:
+        if old["name"] not in keep:
+            _f22_os.unlink(Path(config["folder"]) / old["name"])
+            removed += 1
+    return removed
+
+
+def _f22_auto_write(config, started):
+    """Makes one backup, reads it back completely and only then gives it its name."""
+    folder = Path(config["folder"])
+    if not folder.is_dir():
+        raise ValueError("the folder %s is not there - is its drive connected?" % folder)
+    if config["other_disk"] and _f22_same_disk(folder):
+        raise ValueError("the drive for %s is not connected" % folder)
+    for entry in list(_f22_os.scandir(folder)):   # left by a crash
+        if entry.name.startswith(".noir-auto-%s-" % config["id"]) and entry.name.endswith(".part"):
+            _f22_os.unlink(entry.path)
+    uploads = config["uploads"]
+    need = 256 * 1024 * 1024 + sum(size for _, _, size in f22_files(uploads)[0])
+    databases = sum(Path(path).stat().st_size for _, path in _f22_databases(uploads))
+    need += databases * (2 if _f22_same_disk(folder) else 1)
+    free = _f22_shutil.disk_usage(folder).free
+    if free < need:
+        raise ValueError("the backup needs up to %d MB of free space in %s, which has %d MB"
+                         % (need // 1048576, folder, free // 1048576))
+    key = _F22Key(_f22_b64.b64decode(config["salt"]), _f22_b64.b64decode(config["key"]))
+    name = "noir-auto-%s-%s.noirbackup" % (config["id"], _f22_dt.fromtimestamp(started, _f22_tz.utc).strftime("%Y%m%dT%H%M%SZ"))
+    partial = folder / ("." + name + ".part")
+    try:
+        with _f22_os.fdopen(_f22_os.open(partial, _f22_os.O_WRONLY | _f22_os.O_CREAT | _f22_os.O_EXCL
+                                         | _f22_os.O_NOFOLLOW, 0o600), "wb") as out:
+            stats = f22_export(out, key, uploads)
+            out.flush()
+            _f22_os.fsync(out.fileno())
+        with open(partial, "rb") as written:
+            f22_scan(written, key)
+        _f22_os.replace(partial, folder / name)
+        _f22_fsync_dir(folder)
+    finally:
+        with contextlib.suppress(OSError):
+            _f22_os.unlink(partial)
+    return name, stats
+
+
+def _f22_auto_run():
+    """One automatic backup, whatever the plan says. The caller holds _f22_auto_active."""
+    started = time.time()
+    try:
+        config = _f22_auto_update(last_try=started, running=True)
+        try:
+            name, stats = _f22_auto_write(config, started)
+            incomplete = [x["name"] for x in _f22_auto_list(config) if x["incomplete"]]
+            note = ""
+            if stats["vault_skipped"]:
+                incomplete.append(name)
+                note = ("%d saved passwords are missing from it, because the vault was locked"
+                        % stats["vault_skipped"])
+            config = _f22_auto_update(last_ok=started, last_name=name, last_error="", last_note=note,
+                                      last_skipped=stats["skipped"][:50], incomplete=incomplete)
+            removed = _f22_auto_remove_old(config)
+            log_event(DAEMON_OWNER, "backup.auto", ok=1, bytes=stats["bytes"], removed=removed)
+        except Exception as e:
+            log.exception("automatic backup failed")
+            reason = str(e) if isinstance(e, (ValueError, OSError)) else type(e).__name__
+            _f22_auto_update(last_error=reason, last_error_at=time.time())
+            log_event(DAEMON_OWNER, "backup.auto", ok=0, reason=reason[:100])
+    finally:
+        try:
+            _f22_auto_update(running=False)
+        finally:
+            _f22_auto_active.release()
+
+
+def _f22_auto_start():
+    if not _f22_auto_active.acquire(blocking=False):
+        return False
+    Thread(target=_f22_auto_run, daemon=True, name="automatic-backup").start()
+    return True
+
+
+def _f22_auto_tick():
+    if _f22_auto_due(_f22_auto_load(), time.time()):
+        _f22_auto_start()
+
+
+def _f22_problem():
+    """A line for the owner's chat page when automatic backups stopped working."""
+    config = _f22_auto_load()
+    if config.get("enabled") and config.get("last_error"):
+        return "The last automatic backup failed: " + config["last_error"]
+    return None
+
+
+def _f22_auto_status():
+    config = _f22_auto_load()
+    now = time.time()
+    try:
+        restore = json.loads(F22_RESTORE_RESULT.read_text())
+    except FileNotFoundError:
+        restore = None
+    try:
+        staged = json.loads((STAGE_DIR / "staged.json").read_text())
+    except FileNotFoundError:
+        staged = None
+    status = {k: config.get(k) for k in ("last_ok", "last_name", "last_error", "last_error_at", "last_note", "last_skipped")}
+    folder = config.get("folder") or str(BASE / "backups")
+    status.update(
+        enabled=bool(config.get("enabled")), every=config.get("every", "day"), weekday=config.get("weekday", 6),
+        time=config.get("time", "03:30"), keep=config.get("keep", 7), uploads=config.get("uploads", True),
+        folder=folder, has_password="key" in config, running=_f22_auto_active.locked(),
+        same_disk=not config.get("other_disk", False), files=_f22_auto_list(config),
+        next=_f22_auto_slot(config, now, True) if config.get("enabled") else None,
+        zone=get_setting("timezone", "", DAEMON_OWNER) or _server_zone_name(), restore=restore,
+        staged={k: staged.get(k) for k in ("created", "src_version", "bytes")} if staged else None)
+    return status
+
+
+def _f22_api_auto(h):
+    if _f22_guard(h) is not None:
+        h._json(200, _f22_auto_status())
+
+
+def _f22_api_auto_save(h):
+    if _f22_guard(h) is None:
+        return
+    body = _f22_body_json(h, 8192)
+    if body is None:
+        return
+    try:
+        old, changes = _f22_auto_load(), {"enabled": body.get("enabled") is True}
+        if changes["enabled"]:
+            if not VAULT_CRYPTO_OK:
+                raise ValueError("the server needs python3-cryptography for encrypted backups")
+            every, clock = body.get("every"), str(body.get("time") or "")
+            if every not in ("day", "week") or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", clock):
+                raise ValueError("choose how often and at what time")
+            weekday, keep = body.get("weekday", 6), body.get("keep")
+            if weekday not in range(7) or type(keep) is not int or not 1 <= keep <= 365:
+                raise ValueError("the number of backups to keep must be 1 to 365")
+            folder = _f22_auto_folder(str(body.get("folder") or "").strip() or str(BASE / "backups"))
+            password = str(body.get("password") or "")
+            changes.update(every=every, weekday=weekday, time=clock, keep=keep, folder=str(folder),
+                           other_disk=not _f22_same_disk(folder), uploads=body.get("uploads") is not False,
+                           id=old.get("id") or os.urandom(3).hex())
+            if password:
+                if len(password) < 14:
+                    raise ValueError("the backup password needs at least 14 characters")
+                salt = os.urandom(16)
+                changes.update(salt=_f22_b64.b64encode(salt).decode(),
+                               key=_f22_b64.b64encode(_f22_backup_key(password, salt)).decode())
+            elif "key" not in old:
+                raise ValueError("choose a backup password")
+            if not old.get("enabled") or (old["every"], old["weekday"], old["time"]) != (every, weekday, clock):
+                changes["since"] = time.time()   # a new plan starts with its next time
+        _f22_auto_update(**changes)
+    except ValueError as e:
+        h._json(400, {"error": str(e)})
+        return
+    h._json(200, _f22_auto_status())
+
+
+def _f22_api_auto_run(h):
+    if _f22_guard(h) is None:
+        return
+    if "key" not in _f22_auto_load():
+        h._json(400, {"error": "turn automatic backups on and save first"})
+    elif not _f22_auto_start():
+        h._json(409, {"error": "a backup is already being made"})
+    else:
+        h._json(200, _f22_auto_status())
+
+
+def _f22_api_auto_delete(h):
+    if _f22_guard(h) is None:
+        return
+    body = _f22_body_json(h, 4096)
+    if body is None:
+        return
+    try:
+        _f22_auto_file(body.get("name")).unlink()
+    except (ValueError, OSError) as e:
+        h._json(400, {"error": str(e)})
+        return
+    h._json(200, _f22_auto_status())
+
+
+def _f22_api_auto_file(h):
+    if _f22_guard(h) is None:
+        return
+    name = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(h.path).query)).get("name") or ""
+    try:
+        source = open(_f22_auto_file(name), "rb")
+    except (ValueError, OSError) as e:
+        h._json(404, {"error": str(e)})
+        return
+    with source:
+        h.send_response(200)
+        h.send_header("Content-Type", "application/octet-stream")
+        h.send_header("Content-Length", str(_f22_os.fstat(source.fileno()).st_size))
+        h.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+        h.end_headers()
+        _f22_shutil.copyfileobj(source, h.wfile, F22_FRAME)
+
+
+# --- Restore from the website ----------------------------------------------------
+# A running NOIR never swaps its own databases (K80 ruling 2026-09-23). It checks the backup,
+# then replaces itself with a new process that only restores (_f22_boot) and after that starts
+# NOIR normally. The password goes there through a pipe, so it is never on disk or in the
+# process list. If the restore fails or NOIR does not start with the restored data, the
+# journal puts the old data back.
+_F22_RESTORE_FD = "NOIR_RESTORE_FD"
+
+
+def _f22_reexec():
+    _f22_os.execv(sys.executable, [sys.executable, _f22_os.path.abspath(__file__)] + sys.argv[1:])
+
+
+def _f22_api_restore(h):
+    u = _f22_guard(h)
+    if u is None:
+        return
+    body = _f22_body_json(h, 8192)
+    if body is None:
+        return
+    if not _rate_allow("restore|" + str(u["id"]), 5, 1):
+        h._json(429, {"error": "too many attempts - wait a minute"})
+        return
+    if not hmac.compare_digest(_hash_pw(str(body.get("account_password") or ""), u["salt"]), u["pw_hash"]):
+        h._json(403, {"error": "your NOIR password is wrong"})
+        return
+    if body.get("confirm") != "REPLACE":
+        h._json(400, {"error": "type REPLACE to confirm"})
+        return
+    source, password = str(body.get("source") or ""), str(body.get("password") or "")
+    if not _F22_LOCK.acquire(blocking=False):
+        h._json(409, {"error": "a backup is being made - try again when it is done"})
+        return
+    try:
+        path = STAGE_DIR / "staged.cbk.json" if source == "staged" else _f22_auto_file(source)
+        if F22_JOURNAL.exists():
+            raise ValueError("an earlier restore is not finished - restart NOIR first")
+        with open(path, "rb") as backup:
+            manifest = f22_scan(backup, password)
+        if manifest["legacy_unauthenticated"]:
+            raise ValueError("this is a backup in the oldest format, which can only be restored on the command line")
+        manifest = manifest["manifest"]
+        need = 256 * 1024 * 1024 + sum(p["bytes"] for p in manifest["parts"]) + sum(
+            p.stat().st_size for p in (DB_PATH, REGISTRY_PATH))
+        free = _f22_shutil.disk_usage(STATE).free
+        if free < need:
+            raise ValueError("restoring needs %d MB of free disk space and the server has %d MB"
+                             % (need // 1048576, free // 1048576))
+        job = json.dumps({"path": str(path), "password": password, "source": source,
+                          "created": manifest.get("created"), "at": time.time()}).encode()
+        reader, writer = _f22_os.pipe()
+        _f22_os.write(writer, job)   # far below the size of a pipe
+        _f22_os.close(writer)
+        _f22_os.set_inheritable(reader, True)
+    except (ValueError, OSError) as e:
+        _F22_LOCK.release()
+        h._json(400, {"error": str(e)})
+        return
+    log_event(u["username"], "backup.restore", source="upload" if source == "staged" else "automatic",
+              created=manifest.get("created"), src_version=manifest.get("src_version"))
+    h._json(200, {"ok": True, "restarting": True})
+    with contextlib.suppress(Exception):
+        h.wfile.flush()
+    _f22_os.environ[_F22_RESTORE_FD] = str(reader)
+    try:
+        _f22_reexec()
+    except OSError:
+        log.exception("restore could not start")
+        del _f22_os.environ[_F22_RESTORE_FD]
+        _f22_os.close(reader)
+        _F22_LOCK.release()
+
+
+def _f22_restore_result(**result):
+    _f22_write_json(F22_RESTORE_RESULT, dict(result, finished=time.time()))
+
+
+def _f22_boot():
+    """Runs before anything opens a database. Does a restore that the website asked for, and
+    undoes one that was interrupted or after which NOIR did not start."""
+    for left in BASE.glob("restore-stage-*"):   # of a restore that a crash or power cut ended
+        _f22_shutil.rmtree(left, ignore_errors=True)
+    if not F22_JOURNAL.exists():
+        for database in (DB_PATH, REGISTRY_PATH, STATE / "mobile_sync.db"):
+            Path(str(database) + ".f22tmp").unlink(missing_ok=True)
+    reader = _f22_os.environ.pop(_F22_RESTORE_FD, None)
+    if reader is not None:
+        with _f22_os.fdopen(int(reader), "rb") as pipe:
+            job = json.loads(pipe.read())
+        about = {"source": job["source"], "created": job["created"]}
+        log.info("restoring the backup of %s", job["created"])
+        try:
+            done = f22_apply(job["path"], job["password"], trial=True)
+            _f22_restore_result(ok=True, users=done["users"], conversations=done["conversations"],
+                                missing=done["vault_reseal_failed"], snapshot=done["snapshot"], **about)
+        except Exception as e:
+            log.exception("restore failed, the data was not changed")
+            _f22_restore_result(ok=False, error=str(e) or type(e).__name__, **about)
+        _f22_reexec()
+    if not F22_JOURNAL.exists():
+        return
+    journal = json.loads(F22_JOURNAL.read_text())
+    if journal["state"] == "applied":
+        _f22_write_json(F22_JOURNAL, dict(journal, state="starting"))
+        return
+    f22_rollback()
+    log.error("the last restore did not finish or NOIR did not start with it - the data from before is back")
+    _f22_restore_result(ok=False, error="NOIR did not start with the restored data, or the restore was interrupted")
+
+
+def _f22_failed_start():
+    """main() ended with an error. Straight after a restore, go back to the old data and start again."""
+    with contextlib.suppress(OSError, ValueError):
+        if json.loads(F22_JOURNAL.read_text())["state"] == "starting":
+            log.exception("NOIR did not start with the restored data")
+            _f22_reexec()   # _f22_boot then undoes it
+
+
+def _f22_booted():
+    """NOIR listens with the data it has, so a restore before this start is final."""
+    if F22_JOURNAL.exists():
+        F22_JOURNAL.unlink()
+        with contextlib.suppress(FileNotFoundError, KeyError, ValueError):
+            if json.loads(F22_RESTORE_RESULT.read_text())["source"] == "staged":
+                _f22_shutil.rmtree(STAGE_DIR)
 
 
 def _f22_cli_main(argv):
@@ -19580,6 +20107,12 @@ fetch('api/me', {credentials: 'same-origin'}).then(function(r){ return r.json();
     document.title = j.agent_name;
     msgInput.setAttribute('placeholder', 'Message ' + j.agent_name + '…');
   }
+  if (j && j.notice) {
+    var note = document.createElement('a');
+    note.className = 'flashnote'; note.href = 'settings#backup-data'; note.style.cssText = 'display:block;color:#ff6b6b';
+    note.textContent = j.notice + '. Open the backup settings.';
+    document.querySelector('.composer').prepend(note);
+  }
 }).catch(function(){});
 // F21: per-chat provider/model switcher (K80 2026-09-23). Overrides live
 // server-side per conversation; keys NEVER ride here - only provider ids
@@ -22756,24 +23289,50 @@ body{padding-left:276px}
 </div>
   <div id="f22Wrap" style="display:none">
   <div class="card" data-sec="owner">
-  <h2>Backup & Restore</h2>
-  <p class="hint">Saves all accounts, chats, memory, secrets, settings and profile pictures in one encrypted file. Not included: logs, and this server's HTTPS certificate and vault key (the vault's contents are). There is no size limit. <b>The password is the only key</b>: without it the backup is lost. Keep the file off this machine.</p>
-  <div class="row"><label for="f22ExpPw">New backup password</label><input id="f22ExpPw" type="password" placeholder="at least 14 characters" autocomplete="new-password"></div>
-  <div class="row"><label for="f22ExpPw2">Repeat password</label><input id="f22ExpPw2" type="password" autocomplete="new-password"></div>
+  <h2>Automatic backups</h2>
+  <p class="hint" style="margin-top:0">NOIR saves everything in one encrypted file, checks that it can be opened, and then deletes the backups you no longer want to keep. If a backup fails, nothing is deleted and NOIR tries again every hour.</p>
+  <label class="check"><input id="abOn" type="checkbox"> Make backups automatically</label>
+  <div id="abForm" hidden>
+  <div class="taskField"><label for="abEvery">When</label><div class="taskBits"><select id="abEvery"><option value="day">Every day</option><option value="week">Every week</option></select>
+    <select id="abDay" aria-label="Weekday"><option value="0">Monday</option><option value="1">Tuesday</option><option value="2">Wednesday</option><option value="3">Thursday</option><option value="4">Friday</option><option value="5">Saturday</option><option value="6">Sunday</option></select>
+    <input id="abTime" type="time" aria-label="Time"></div></div>
+  <div class="taskField"><label for="abKeep">How many to keep</label><input id="abKeep" type="number" min="1" max="365" style="width:6em"></div>
+  <div class="taskField"><label for="abFolder">Folder on the server</label><input id="abFolder" type="text" autocomplete="off" spellcheck="false"><div class="hint" id="abDisk"></div></div>
+  <label class="check"><input id="abUploads" type="checkbox"> Include uploads and phone sync data</label>
+  <div class="taskField"><label for="abPw">Backup password</label><input id="abPw" type="password" placeholder="at least 14 characters" autocomplete="new-password"></div>
+  <div class="taskField"><label for="abPw2">Repeat password</label><input id="abPw2" type="password" autocomplete="new-password"></div>
+  <div class="hint">You need this password to restore. NOIR does not save it and cannot show it again, so keep it somewhere safe. A new password only counts for backups made from then on.</div>
+  </div>
+  <div class="saveRow"><button class="btn" id="abSave">Save</button><button class="btn alt" id="abRun">Back up now</button><span class="status" id="abMsg" role="status"></span></div>
+  <div class="hint" id="abState"></div>
+  <div id="abList"></div>
+  </div>
+  <div class="card" data-sec="owner">
+  <h2>Backup to this device</h2>
+  <p class="hint" style="margin-top:0">Saves all accounts, chats, memory, secrets, settings and profile pictures in one encrypted file. Not included: logs, and this server's HTTPS certificate and vault key (the vault's contents are). There is no size limit. <b>The password is the only key</b>: without it the backup is lost. Keep the file off this machine.</p>
+  <div class="taskField"><label for="f22ExpPw">New backup password</label><input id="f22ExpPw" type="password" placeholder="at least 14 characters" autocomplete="new-password"></div>
+  <div class="taskField"><label for="f22ExpPw2">Repeat password</label><input id="f22ExpPw2" type="password" autocomplete="new-password"></div>
   <label class="check"><input id="f22ExpUp" type="checkbox" checked> Include uploads and phone sync data</label>
-  <button class="btn" id="f22ExpBtn">Export backup</button>
-  <hr>
-  <p class="hint"><b>Verify</b> checks a backup file and changes nothing. <b>Stage</b> also stores it on this server, still encrypted, and changes nothing else. To restore it, stop NOIR and run <code>python3 """ + SELF_NAME + """ --import-staged</code> on the server. That keeps a copy of the current data and asks you to type REPLACE.</p>
-  <div class="row"><label for="f22ImpFile">Backup file</label><input id="f22ImpFile" type="file"></div>
-  <div class="row"><label for="f22ImpPw">Its password</label><input id="f22ImpPw" type="password" autocomplete="off"></div>
-  <div class="row"><label for="f22ImpConf">To stage it, type STAGE</label><input id="f22ImpConf" type="text" placeholder="STAGE" autocomplete="off"></div>
-  <div class="saveRow"><button class="btn alt" id="f22VerBtn">Verify</button>
-  <button class="btn alt" id="f22ImpBtn">Stage on server</button></div>
-  <p class="status" id="f22Msg"></p>
+  <div class="saveRow"><button class="btn" id="f22ExpBtn">Download backup</button><span class="status" id="f22Msg" role="status"></span></div>
+  </div>
+  <div class="card" data-sec="owner" id="rsCard">
+  <h2>Restore</h2>
+  <p class="hint" style="margin-top:0">Replaces <b>everything</b> on this server with a backup: accounts, chats, memory, secrets and settings. NOIR checks the backup first, then restarts, which can take some minutes for a large one. If something goes wrong, NOIR goes back to the data from before by itself. After a restore, sign in with an account and password from the backup.</p>
+  <div id="rsLast" class="hint" hidden></div>
+  <div class="taskField"><label for="rsFrom">Backup</label><select id="rsFrom"></select></div>
+  <div class="taskField" id="rsFileRow"><label for="f22ImpFile">Backup file</label><input id="f22ImpFile" type="file"></div>
+  <div class="taskField"><label for="f22ImpPw">Password of the backup</label><input id="f22ImpPw" type="password" autocomplete="off"></div>
+  <div class="saveRow" id="rsVerRow"><button class="btn alt" id="f22VerBtn">Only check this file</button></div>
+  <div class="taskField"><label for="rsPw">Your NOIR password</label><input id="rsPw" type="password" autocomplete="current-password"></div>
+  <div class="taskField"><label for="f22ImpConf">Type REPLACE to confirm</label><input id="f22ImpConf" type="text" placeholder="REPLACE" autocomplete="off"></div>
+  <div class="saveRow"><button class="btn risk" id="rsGo">Restore and restart</button></div>
+  <span class="status" id="rsMsg" role="status"></span>
+  <div class="hint">Is NOIR not running at all? Then use <code>python3 """ + SELF_NAME + """ --import-backup FILE</code> on the server. If other NOIR servers share the user list of this one, restart them after a restore.</div>
   </div>
   <script>
   (function(){
-    function msg(t){ document.getElementById('f22Msg').textContent = t; }
+    var msg = say;
+    function say(t){ document.getElementById('f22Msg').textContent = t; }
     function val(id){ return document.getElementById(id).value; }
     fetch('api/me').then(function(r){ return r.json(); }).then(function(j){
       // dynbrand (K80 2026-09-28): header and tab carry the registry agent name.
@@ -22784,12 +23343,121 @@ body{padding-left:276px}
       }
       if (j.authenticated && j.role === 'owner') {
         document.getElementById('f22Wrap').style.display = '';
+        load(true);
         var _apw = document.getElementById('apWrap');
         if (_apw) _apw.style.display = '';
       }
     }).catch(function(){});
+    var A = {}, polling = null;
+    function el(id){ return document.getElementById(id); }
+    function when(t){ return new Date(t * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); }
+    function size(b){ return b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.ceil(b / 1e3) + ' kB'; }
+    async function ask(path, body) {
+      var r = await fetch('api/backup/' + path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+      var j = {}; try { j = await r.json(); } catch(e) {}
+      if (!r.ok) throw j.error || ('HTTP ' + r.status);
+      return j;
+    }
+    function shape() {
+      el('abForm').hidden = !el('abOn').checked;
+      el('abDay').hidden = el('abEvery').value !== 'week';
+      var file = el('rsFrom').value === 'file';
+      el('rsFileRow').hidden = !file;
+      el('rsVerRow').style.display = file ? '' : 'none';
+    }
+    function fill(j) {
+      el('abOn').checked = j.enabled; el('abEvery').value = j.every; el('abDay').value = j.weekday; el('abTime').value = j.time;
+      el('abKeep').value = j.keep; el('abFolder').value = j.folder; el('abUploads').checked = j.uploads;
+      el('abPw').value = el('abPw2').value = '';
+      el('abPw').placeholder = j.has_password ? 'saved - only fill in to change it' : 'at least 14 characters';
+    }
+    function show(j) {
+      A = j;
+      el('abDisk').textContent = 'The time is in the zone ' + j.zone + '. ' + (j.same_disk ? 'This folder is on the same disk as NOIR. If that disk fails, the backups are gone too: better use another drive or a network folder that is connected to the server.' : 'On another drive than NOIR.');
+      el('abRun').disabled = !j.has_password || j.running;
+      var t = [];
+      if (j.running) t.push('Making a backup now...');
+      if (j.last_error) t.push('FAILED ' + when(j.last_error_at) + ': ' + j.last_error + '.');
+      if (j.last_ok) t.push('Last backup: ' + when(j.last_ok) + '.');
+      if (j.last_note) t.push('Note: ' + j.last_note + '.');
+      if ((j.last_skipped || []).length) t.push('Could not be included: ' + j.last_skipped.join(', ') + '.');
+      if (j.enabled) t.push(j.next ? 'Next: ' + when(j.next) + '.' : '');
+      el('abState').textContent = t.join(' ');
+      el('abState').style.color = j.last_error ? 'var(--red, #ff6b6b)' : '';
+      var list = el('abList'), from = el('rsFrom'), chosen = from.value;
+      list.textContent = ''; from.textContent = '';
+      from.add(new Option('A file from this device', 'file'));
+      if (j.staged) from.add(new Option('The uploaded file, made ' + (j.staged.created || ''), 'staged'));
+      j.files.forEach(function(f){
+        var name = when(f.made) + ' (' + size(f.bytes) + ')' + (f.own ? '' : ', other server') + (f.incomplete ? ', without passwords' : '');
+        from.add(new Option('Automatic: ' + name, f.name));
+        var row = document.createElement('div'); row.className = 'taskCard';
+        var b = document.createElement('b'); b.textContent = name; row.appendChild(b);
+        var acts = document.createElement('div'); acts.className = 'taskActs';
+        function act(label, run){ var x = document.createElement('button'); x.textContent = label; x.onclick = run; acts.appendChild(x); }
+        act('Download', function(){ var a = document.createElement('a'); a.href = 'api/backup/auto/file?name=' + f.name; a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); });
+        act('Restore', function(){ from.value = f.name; shape(); el('rsCard').scrollIntoView({ behavior: 'smooth' }); el('f22ImpPw').focus({ preventScroll: true }); });
+        act('Delete', async function(){
+          if (!confirm('Delete the backup of ' + when(f.made) + '?')) return;
+          try { show(await ask('auto/delete', { name: f.name })); } catch(e) { el('abMsg').textContent = 'Not deleted: ' + e; }
+        });
+        row.appendChild(acts); list.appendChild(row);
+      });
+      if (chosen) from.value = chosen;
+      if (!from.value) from.value = 'file';
+      if (j.restore) {
+        el('rsLast').hidden = false;
+        el('rsLast').textContent = 'Last restore, ' + when(j.restore.finished) + ': ' + (j.restore.ok
+          ? 'done. Backup of ' + j.restore.created + ', ' + j.restore.conversations + ' chats.' + (j.restore.missing ? ' ' + j.restore.missing + ' saved passwords could not be restored, because the vault was locked.' : '')
+          : 'failed, the data from before was kept. ' + j.restore.error);
+        el('rsLast').style.color = j.restore.ok ? '' : 'var(--red, #ff6b6b)';
+      }
+      shape();
+      clearTimeout(polling);
+      if (j.running) polling = setTimeout(load, 2000);
+    }
+    async function load(first) {
+      try { var j = await ask('auto'); if (first === true) fill(j); show(j); } catch(e) { el('abMsg').textContent = 'Could not load: ' + e; }
+    }
+    ['abOn', 'abEvery', 'rsFrom'].forEach(function(id){ el(id).addEventListener('change', shape); });
+    el('abSave').onclick = async function(){
+      if (el('abPw').value !== el('abPw2').value) { el('abMsg').textContent = 'The passwords do not match'; return; }
+      el('abMsg').textContent = 'Saving...';
+      try {
+        var j = await ask('auto', { enabled: el('abOn').checked, every: el('abEvery').value, weekday: +el('abDay').value, time: el('abTime').value,
+          keep: +el('abKeep').value, folder: el('abFolder').value, uploads: el('abUploads').checked, password: el('abPw').value });
+        fill(j); show(j); el('abMsg').textContent = j.enabled ? 'Saved' : 'Saved. Automatic backups are off.';
+      } catch(e) { el('abMsg').textContent = 'Not saved: ' + e; }
+    };
+    el('abRun').onclick = async function(){
+      try { show(await ask('auto/run', {})); el('abMsg').textContent = ''; } catch(e) { el('abMsg').textContent = 'Not started: ' + e; }
+    };
+    function rs(t){ el('rsMsg').textContent = t; }
+    el('rsGo').onclick = async function(){
+      if (el('f22ImpConf').value.trim() !== 'REPLACE') { rs('Type REPLACE to confirm'); return; }
+      if (!el('f22ImpPw').value || !el('rsPw').value) { rs('Fill in both passwords'); return; }
+      this.disabled = true;
+      try {
+        var source = el('rsFrom').value;
+        if (source === 'file') {
+          msg = rs;
+          await upload('api/backup/import', { 'X-Noir-Confirm': 'REPLACE' });
+          source = 'staged';
+        }
+        rs('Checking the backup...');
+        await ask('restore', { source: source, password: el('f22ImpPw').value, account_password: el('rsPw').value, confirm: 'REPLACE' });
+        rs('Restoring. NOIR is restarting; this page continues by itself. Do not turn the server off.');
+        await new Promise(function(r){ setTimeout(r, 3000); });
+        for (;;) {
+          try { var r = await fetch('api/me', { cache: 'no-store' }); if (r.ok) { await r.json(); break; } } catch(e) {}
+          await new Promise(function(r){ setTimeout(r, 2000); });
+        }
+        location.reload();
+      } catch(e) { rs('Not restored: ' + e); this.disabled = false; load(); }
+    };
     document.getElementById('f22ExpBtn').addEventListener('click', async function(){
       var p = val('f22ExpPw');
+      msg = say;
       if (!p || p.length < 14) { msg('backup password must be at least 14 characters'); return; }
       if (p !== val('f22ExpPw2')) { msg('passwords do not match'); return; }
       msg('checking...');
@@ -22832,17 +23500,11 @@ body{padding-left:276px}
       return sendBackup(url, f, p, headers);
     }
     document.getElementById('f22VerBtn').addEventListener('click', async function(){
+      msg = rs;
       try {
         var j = await upload('api/backup/verify', {});
-        msg('VALID: created ' + j.created + ' by v' + j.src_version + ', ' + j.parts.length + ' parts, vault re-sealable ' + j.vault_resealed);
-      } catch(e) { msg('verify failed: ' + e); }
-    });
-    document.getElementById('f22ImpBtn').addEventListener('click', async function(){
-      if (val('f22ImpConf').trim() !== 'STAGE') { msg('type STAGE to enable staging'); return; }
-      try {
-        var j = await upload('api/backup/import', { 'X-Noir-Confirm': 'REPLACE' });
-        msg('STAGED (' + j.parts.length + ' parts, created ' + j.created + '). To apply: stop the daemon, then run: python3 """ + SELF_NAME + """ --import-staged');
-      } catch(e) { msg('staging failed: ' + e); }
+        rs('This backup is good. Made ' + j.created + ' by NOIR ' + j.src_version + ', ' + j.parts.length + ' files.');
+      } catch(e) { rs('Not usable: ' + e); }
     });
   })();
   </script>
@@ -23112,7 +23774,7 @@ body{padding-left:276px}
     <label class="check"><input type="checkbox" id="importIdentity"> Also replace my memory files and system prompt with those in the file. Only for a file that you trust.</label>
     <label class="check"><input type="checkbox" id="importSecrets"> Also import API keys and passwords into the vault. Keys that you already have stay.</label>
   </div>
-  <div class="hint" id="impStatus">An export never contains API keys. An export can be up to 3 GB and an import up to 4 GB; Backup &amp; Restore has no limit.</div>
+  <div class="hint" id="impStatus">An export never contains API keys. An export can be up to 3 GB and an import up to 4 GB; a backup has no limit.</div>
 </div>
 
 <div class="card" data-sec="personal">
@@ -24368,7 +25030,7 @@ const SEC_PAGES = [
   ["Passwords & approvals", ["Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Usage", ["Usage"]],
-  ["Backup & data", ["Backup & Restore", "Export / Import"]],
+  ["Backup & data", ["Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
   ["People", ["Pending Access", "Invites"]],
   ["System", ["System", "Session", "Connection & TLS", "Updates", "Instance Logs"]]
 ];
@@ -27203,7 +27865,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             u = self._auth_user()
             if u:
                 self._json(200, {"authenticated": True, "username": u["username"], "role": u["role"],
-                                 "status": u["status"], "slug": _p1h_pub_slug(u["slug"]), "agent_name": u["agent_name"]})  # P1-H/N1
+                                 "status": u["status"], "slug": _p1h_pub_slug(u["slug"]), "agent_name": u["agent_name"],  # P1-H/N1
+                                 "notice": _f22_problem() if u["role"] == "owner" else None})
             else:
                 self._json(200, {"authenticated": False})
         elif path == "/api/avatar":
@@ -27867,6 +28530,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._handle_vault_get()
         elif path == "/api/backup/download":
             _f22_api_download(self)
+        elif path == "/api/backup/auto":
+            _f22_api_auto(self)
+        elif path == "/api/backup/auto/file":
+            _f22_api_auto_file(self)
         elif path == "/api/push":
             _push_api(self)
         elif path == "/api/cmd-approvals":
@@ -28556,6 +29223,14 @@ class MaraHandler(BaseHTTPRequestHandler):
             _f22_api_verify(self)
         elif path == "/api/backup/import":
             _f22_api_import(self)
+        elif path == "/api/backup/auto":
+            _f22_api_auto_save(self)
+        elif path == "/api/backup/auto/run":
+            _f22_api_auto_run(self)
+        elif path == "/api/backup/auto/delete":
+            _f22_api_auto_delete(self)
+        elif path == "/api/backup/restore":
+            _f22_api_restore(self)
         elif path == "/api/avatar":
             self._handle_avatar_post()
         elif path == "/api/avatar/reset":
@@ -33127,6 +33802,8 @@ LOG_CATALOG["tier1.copy_write"] = ("basic", "info", "Tier-1 copy created or save
 # invent a code, register it here, or the honesty page is lying.
 LOG_CATALOG["backup.export"] = ("basic", "info", "A backup export bundle was produced (bundle contents never logged)", "bytes, parts, uploads, vault_sealed, vault_skipped, files_skipped, via")
 LOG_CATALOG["backup.import"] = ("basic", "warning", "A staged backup import replaced live trees (snapshot kept when asked)", "snapshot, users, conversations, vault_resealed, replaced, pruned")
+LOG_CATALOG["backup.auto"] = ("basic", "info", "An automatic backup was made or failed (contents never logged)", "ok, bytes, removed, reason")
+LOG_CATALOG["backup.restore"] = ("basic", "warning", "The owner started a restore from the website", "source, created, src_version")
 LOG_CATALOG["backup.stage"] = ("basic", "info", "A backup bundle was staged for review (nothing applied yet)", "bytes, parts, created, src_version, via")
 LOG_CATALOG["credshell.approval.requested"] = ("basic", "warning", "A cred-shell tool paused for owner approval (digest recorded, never the command)", "tool, approval, digest")
 LOG_CATALOG["credshell.approval.decided"] = ("basic", "warning", "An owner decided a pending cred-shell approval", "decision, approval, tool")
@@ -33677,6 +34354,8 @@ def main():
     _f22_cli_flags = ("--export-backup", "--verify-backup", "--import-backup", "--import-staged")
     if any(_f22_f in sys.argv[1:] for _f22_f in _f22_cli_flags):
         sys.exit(_f22_cli_main(sys.argv[1:]))
+    if not {"--update-check", "--update-install", "--reset-password"} & set(sys.argv[1:]):
+        _f22_boot()
     init_db()
     init_registry()
     if "--update-check" in sys.argv[1:]:        # F20 CLI parity
@@ -33727,6 +34406,7 @@ def main():
     # silently downgrading a formerly-HTTPS address to plaintext. Loopback
     # keeps the maintenance-door degrade. Wiring lives in _tls_wire().
     _tls_wire(server)
+    _f22_booted()
     log.info("noir daemon v%s // %s // %s (sha %s) listening on %s:%d (pid %d)",
              VERSION, BUILD_SERIES, BUILD_NAME, DAEMON_BUILD_SHA[:12], HOST, PORT, os.getpid())
     _v18_warn = _v18_transport_stance(HOST, TLS_SERVED)
@@ -33752,4 +34432,8 @@ def main():
             pass
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (Exception, SystemExit):
+        _f22_failed_start()
+        raise
