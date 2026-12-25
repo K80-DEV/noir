@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7r",
+  "version": "0.7s",
   "min_allowed_version": "0.6",
-  "nonce": 35,
-  "released_utc": "2026-12-24T23:21:31Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7r/",
+  "nonce": 36,
+  "released_utc": "2026-12-25T02:25:56Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7s/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "2dda61c660e1da988d14fc1d33fbf7fc9ce7939e308027009737402889459cdb",
-      "bytes": 2396191
+      "sha256": "700eaa6f745c1d8c1f99daeac04d56e708e6a335d5cbc9cbf86d6b614bdc7da1",
+      "bytes": 2530761
     }
   ],
-  "notes": "NOIR 0.7r - search by meaning with an embedding provider of its own, and updates that install themselves with a way back. Settings, Conversation memory: Embeddings from chooses a provider, an Ollama address or any OpenAI-compatible address; Chutes embeddings use the embedding address, not the chat one; a local Ollama model can be downloaded from a fixed list with progress; the index fills in the background and a failing provider retries four times then says so. Updates: security updates install themselves from the start and turning them off is slow on purpose; normal updates can install themselves after a wait you choose; a snapshot is taken before every update; nothing interrupts a running answer, task, loop or backup; a failed update goes back by itself, databases kept. The published file is PACKED: the connectors folder rides inside it, so servers updated through the updater get their connectors too - the 0.7q release did not, which is fixed here. Nonce 35.",
-  "sig": "Z50Xr2zI7StPf1iKdhgfbud1ORbol8HgoHw3VwLH1nmnSiS35zRwEJ2IOTY19A5gaxvtpW55qfYYOVI8MsrPAQ=="
+  "notes": "NOIR 0.7s - two servers as one. High availability: a second server with a complete copy can take over, a tiny witness on a third device keeps them from disagreeing, and updates run one after the other with checks and a way back on each side. Nothing changes on a server without a second one except the new settings page. The witness never sees chats, names or passwords; UDP 8472, LAN only. state/ha.json holds the key between the servers - treat it like a password. A second server is not a backup: what is deleted on one is deleted on both. HA_DATA guards schema changes across versions and tests/test_ha_rules.py fails if a migration is forgotten. The published file stays packed: the connectors folder rides inside it. Nonce 36.",
+  "sig": "AI58QAAUTV2EEKtp5sCVziDqLX9KG4G7VUQ0Kxt2kqTiiNOzgfgQbjdfQRUxGKOWiypXhYPIiVkuVfMFZv1vCw=="
 }
