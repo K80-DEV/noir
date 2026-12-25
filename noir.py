@@ -11683,7 +11683,7 @@ def _help_route(h):
     # LOCKED: /help/logs (one account's own event log) and the download
     # header scrub below. Unknown slugs still 404 (no listing oracle).
     u = h._auth_user()
-    path = h.path.split("?")[0].rstrip("/")
+    path = h._route          # without the name of an account in front
     slug = path[len("/help"):].strip("/")
     if slug == "":
         h._html(200, _help_page("", "Help Center", _help_body_index(u), u))
@@ -12054,7 +12054,7 @@ def _f19_help_md():
         if _s == "logs":
             continue
         parts.append("\n---\n\n## " + _t + "\n")
-        parts.append(HELP_BODIES.get(_s, "").strip())
+        parts.append(re.sub(r"(?s)<(script|style)>.*?</\1>", "", HELP_BODIES.get(_s, "")).strip())
     return "\n".join(parts) + "\n"
 # F19 END
 
@@ -38713,6 +38713,211 @@ def _si_qr_svg(text):
 # --- end of signing in ---
 
 
+# --- Help: router and firewall ---
+# Every entry was taken from the maker's own pages on the date below. "part" means: only parts of the page could be read.
+
+_FW_CHECKED = "25 December 2026"
+_FW_KINDS = (("own", "A router that I bought"), ("provider", "The box from my internet provider"), ("firewall", "Firewall or router software"), ("server", "The firewall on the server itself"))
+_FW = (
+    # kind, brand, version, steps, dynamic DNS, source, how well it was checked
+    ("firewall", "OPNsense", "26.1 and newer", [
+        "Open <b>Firewall &gt; NAT &gt; Destination NAT (Port Forward)</b> and press <b>+</b>.",
+        "Interface: <b>WAN</b>. Protocol: <b>TCP</b>. Destination: <b>WAN address</b>. Destination port: <b>{port}</b>.",
+        "Redirect target IP: <b>{server}</b>. Redirect target port: <b>{port}</b>.",
+        "Firewall rule: <b>Register rule</b>. OPNsense then makes the matching firewall rule itself.",
+        "Save, then <b>Apply</b>.",
+        "To use the outside name at home as well: choose <b>NAT reflection</b> in the same rule, or better, let your own DNS answer with {server}."],
+     "Install the plugin <b>os-ddclient</b> (System &gt; Firmware &gt; Plugins), then <b>Services &gt; Dynamic DNS &gt; Settings</b>.",
+     "https://docs.opnsense.org/manual/nat.html", ""),
+    ("firewall", "OPNsense", "25.7 and older", [
+        "Open <b>Firewall &gt; NAT &gt; Port Forward</b> and press <b>+</b>.",
+        "Interface: <b>WAN</b>. Protocol: <b>TCP</b>. Destination: <b>WAN address</b>. Destination port range: <b>{port}</b> to <b>{port}</b>.",
+        "Redirect target IP: <b>{server}</b>. Redirect target port: <b>{port}</b>.",
+        "Let it add the matching firewall rule, save, then <b>Apply changes</b>."],
+     "Install the plugin <b>os-ddclient</b> (System &gt; Firmware &gt; Plugins), then <b>Services &gt; Dynamic DNS &gt; Settings</b>.",
+     "https://docs.opnsense.org/manual/nat.html", "The page describes the newer version. The names of the fields may differ a little."),
+    ("firewall", "OpenWrt", "with the web page LuCI", [
+        "Open <b>Network &gt; Firewall &gt; Port Forwards</b> and press <b>Add</b>.",
+        "Protocol: <b>TCP</b>. Source zone: <b>wan</b>. External port: <b>{port}</b>.",
+        "Destination zone: <b>lan</b>. Internal IP address: <b>{server}</b>. Internal port: <b>{port}</b>.",
+        "<b>Save</b>, then <b>Save &amp; Apply</b>."],
+     "Install <b>luci-app-ddns</b> (System &gt; Software), then <b>Services &gt; Dynamic DNS</b>.",
+     "https://forum.openwrt.org/t/how-to-port-forward/198788", "The page of OpenWrt could not be read directly. The steps come from its wiki and forum by way of a search."),
+    ("firewall", "pfSense", "all", [
+        "Open <b>Firewall &gt; NAT</b>, the tab <b>Port Forward</b>, and press <b>Add</b>.",
+        "Interface: <b>WAN</b>. Protocol: <b>TCP</b>. Destination: <b>WAN address</b>. Destination port range: <b>{port}</b>.",
+        "Redirect target IP: <b>{server}</b>. Redirect target port: <b>{port}</b>.",
+        "Filter rule association: leave <b>Add associated filter rule</b>. Save, then <b>Apply Changes</b>."],
+     "<b>Services &gt; Dynamic DNS</b>, then <b>Add</b>.", "https://docs.netgate.com/pfsense/en/latest/nat/port-forwards.html", ""),
+    ("firewall", "MikroTik RouterOS", "7", [
+        "Open a terminal on the router and enter this line. It takes connections that arrive from the internet:<br><code>/ip firewall nat add chain=dstnat action=dst-nat in-interface-list=WAN protocol=tcp dst-port={port} to-addresses={server} to-ports={port}</code>",
+        "The default firewall of MikroTik lets such forwarded connections through. If you changed the firewall, allow them in the chain <b>forward</b>."],
+     "", "https://help.mikrotik.com/docs/spaces/ROS/pages/3211299/NAT", ""),
+    ("own", "ASUS", "all", [
+        "Open the page of the router, then <b>WAN &gt; Virtual Server / Port Forwarding</b>.",
+        "Switch on <b>Enable Port Forwarding</b> and press <b>Add profile</b>.",
+        "External port: <b>{port}</b>. Internal port: <b>{port}</b>. Internal IP address: <b>{server}</b>. Protocol: <b>TCP</b>.",
+        "<b>OK</b>, then <b>Apply</b> if it is shown."],
+     "<b>WAN &gt; DDNS</b>. The free name of ASUS works.", "https://www.asus.com/support/faq/1037906/", ""),
+    ("own", "AVM FRITZ!Box", "all", [
+        "Open the page of the FRITZ!Box, then <b>Internet &gt; Permit Access</b>, the tab <b>Port Sharing</b>.",
+        "Choose the server, or add it with <b>Add Device for Sharing</b>.",
+        "<b>New Sharing</b>, then <b>Port sharing</b>. Protocol: <b>TCP</b>. Port to device: <b>{port}</b>. Port requested from the internet: <b>{port}</b>.",
+        "Switch the sharing on and save."],
+     "<b>Internet &gt; MyFRITZ! Account</b> gives you a name for free.", "https://fritz.com/en/apps/knowledge-base/fritz-box-7530/34_Setting-up-port-sharing-in-the-FRITZ-Box",
+     "Only parts of the page could be read. The names of some fields may differ."),
+    ("own", "eero", "app", [
+        "In the app: <b>Settings &gt; Advanced networking &gt; Reservations &amp; port forwarding</b>.",
+        "Add an IP reservation for the server ({server}).",
+        "In it, <b>Open a port</b>: <b>{port}</b>, protocol <b>TCP</b>, and save."],
+     "", "https://eero.com/support/articles/how-do-i-set-up-port-forwarding", ""),
+    ("own", "GL.iNet", "firmware 4.9 and newer", [
+        "Open <b>SECURITY &gt; Port Forwarding</b> and press <b>Add</b>.",
+        "Protocol: <b>TCP</b>. External zone: <b>WAN</b>. External port: <b>{port}</b>. Internal zone: <b>LAN</b>. Internal IP: <b>{server}</b>. Internal port: <b>{port}</b>.",
+        "Switch it on and press <b>Apply</b>."],
+     "<b>APPLICATIONS &gt; Dynamic DNS</b>.", "https://docs.gl-inet.com/router/en/4/interface_guide/port_forwarding/", ""),
+    ("own", "GL.iNet", "firmware 4.6 to 4.8", [
+        "Open <b>NETWORK &gt; Port Forwarding</b> and press <b>Add</b>.",
+        "Protocol: <b>TCP</b>. External zone: <b>WAN</b>. External port: <b>{port}</b>. Internal zone: <b>LAN</b>. Internal IP: <b>{server}</b>. Internal port: <b>{port}</b>.",
+        "Switch it on and press <b>Apply</b>."],
+     "<b>APPLICATIONS &gt; Dynamic DNS</b>.", "https://docs.gl-inet.com/router/en/4/interface_guide/port_forwarding/", ""),
+    ("own", "Google Nest Wifi, Google Wifi", "app", [
+        "In the Google Home app, reserve the address of the server: <b>Wi-Fi &gt; Network settings &gt; Advanced Networking &gt; DHCP IP reservations</b>.",
+        "Then <b>Wi-Fi &gt; Settings &gt; Advanced Networking &gt; Port management</b> and <b>+</b>.",
+        "Tab <b>IPv4</b>, choose the server, internal and external port <b>{port}</b>, <b>TCP</b>, <b>Save</b>."],
+     "", "https://support.google.com/googlehome/answer/6274503", ""),
+    ("own", "Linksys", "Smart Wi-Fi", [
+        "Give the server a fixed address first (see above).",
+        "Open the page of the router, then <b>Security &gt; Apps and Gaming &gt; Single Port Forwarding</b>.",
+        "<b>Add a new Single Port Forwarding</b>: external and internal port <b>{port}</b>, protocol <b>TCP</b>, device IP <b>{server}</b>, <b>Enabled</b>.",
+        "<b>Save</b>, then <b>Apply</b> if it is shown."],
+     "", "https://support.linksys.com/kb/article/310-en/", ""),
+    ("own", "Netgear Nighthawk, Orbi", "all", [
+        "Open the page of the router, then <b>ADVANCED &gt; Advanced Setup &gt; Port Forwarding / Port Triggering</b> (on some Orbi: <b>ADVANCED &gt; Advanced</b>).",
+        "Leave <b>Port Forwarding</b> selected and press <b>Add Custom Service</b>.",
+        "Service name: anything. Protocol: <b>TCP</b>. External port range: <b>{port}</b>. Internal IP address: <b>{server}</b>.",
+        "Leave <b>Use the same port range for Internal port</b> ticked and press <b>Apply</b>."],
+     "The page <b>Dynamic DNS</b> of the router.", "https://www.downloads.netgear.com/files/GDC/RBK762/RBR760_RBS760_UM_EN.pdf", "From the manual of one Orbi. Other models look similar."),
+    ("own", "Synology router (SRM)", "1.2, 1.3", [
+        "Open <b>Network Center &gt; Port Forwarding</b>, the tab <b>Port Forwarding</b>, and press <b>Create</b>.",
+        "Name: anything. Private IP: <b>{server}</b>. Public and private port: <b>{port}</b>. Protocol: <b>TCP</b>.",
+        "Finish with <b>Create</b> or <b>Save</b>.",
+        "If the firewall of the router is on, allow the port there as well: <b>Network Center &gt; Security &gt; Firewall</b>."],
+     "", "https://kb.synology.com/en-global/SRM/help/SRM/NetworkCenter/port?version=1_3", ""),
+    ("own", "TP-Link", "Archer", [
+        "Open the page of the router, then <b>Advanced &gt; NAT Forwarding &gt; Port Forwarding</b> and press <b>Add</b>.",
+        "External and internal port: <b>{port}</b>. Device IP address: <b>{server}</b>. Protocol: <b>TCP</b>. Save."],
+     "<b>Advanced &gt; Network &gt; Dynamic DNS</b>. The free name of TP-Link works.", "https://community.tp-link.com/us/home/kb/detail/432", ""),
+    ("own", "TP-Link", "Deco", [
+        "In the app: <b>More &gt; Advanced &gt; NAT Forwarding &gt; Port Forwarding</b> and add a rule.",
+        "Choose the server, external and internal port <b>{port}</b>, protocol <b>TCP</b>. Save."],
+     "In the app: <b>More &gt; Advanced &gt; DDNS</b>.", "https://www.tp-link.com/nordic/support/faq/1797/", ""),
+    ("own", "UniFi (Ubiquiti)", "Network 9 and newer", [
+        "Open <b>Settings &gt; Policy Engine &gt; Port Forwarding</b>. In some versions it is <b>Settings &gt; Policy Table &gt; Create New Policy &gt; Port Forwarding</b>.",
+        "Name: anything. Interface: your WAN. From: <b>Any</b>. WAN port: <b>{port}</b>. Forward IP: <b>{server}</b>. Forward port: <b>{port}</b>. Protocol: <b>TCP</b>.",
+        "Save. If it does not work, check that UPnP does not use the same port."],
+     "<b>Settings &gt; Internet</b>, choose the WAN, <b>Dynamic DNS &gt; Create New Dynamic DNS</b>.", "https://help.ui.com/hc/en-us/articles/235723207-UniFi-Gateway-Port-Forwarding", ""),
+    ("provider", "AT&amp;T", "BGW and CGW gateways", [
+        "Open <code>http://192.168.1.254</code>, then <b>Firewall &gt; NAT/Gaming</b>. It asks for the access code on the label.",
+        "<b>Custom Services</b>: name it, global port range <b>{port}</b> to <b>{port}</b>, base host port <b>{port}</b>, protocol <b>TCP</b>, and add it.",
+        "Go back, choose the new service and the server under <b>Needed by Device</b>, and add it."],
+     "", "https://www.att.com/support/article/internet/KM1206322/", "From the pages for sister models. On your box the names may differ a little."),
+    ("provider", "Spectrum", "app", [
+        "In the app My Spectrum: <b>Services</b>, your WiFi network, <b>Advanced Settings</b>.",
+        "Make an <b>IP reservation</b> for the server first.",
+        "Then <b>Port Forwarding</b>, choose the server, <b>Add Port Assignment</b>: external and internal port <b>{port}</b>, protocol <b>TCP</b>. Save."],
+     "", "https://www.spectrum.net/support/internet/managing-advanced-settings-my-spectrum-app", ""),
+    ("provider", "Starlink", "router of Starlink", [
+        "<b>This does not work with the router of Starlink.</b> It has no port forwarding.",
+        "Starlink also shares one address between many customers. A public address is only part of some plans for businesses, and then you need a router of your own.",
+        "Use a VPN instead, or let somebody else host the group."],
+     "", "https://starlink.com/support/article/1192f3ef-2a17-31d9-261a-a59d215629f4", ""),
+    ("provider", "T-Mobile Home Internet", "gateway of T-Mobile", [
+        "<b>Customers report that this does not work.</b> The gateway has no port forwarding, and many customers share one address.",
+        "Use a VPN instead, or let somebody else host the group."],
+     "", "https://www.t-mobile.com/community/discussions/troubleshooting/nat-forwarding-in-t-mobile-gateway/117072/replies/117094", "Only from the forum of T-Mobile. There was no official page to check it."),
+    ("provider", "Verizon Fios", "CR1000A and similar", [
+        "Open <code>https://192.168.1.1</code>, then <b>Advanced &gt; Security &amp; Firewall &gt; Port Forwarding</b>.",
+        "Name: anything. Both ports: <b>{port}</b>. Device: the server ({server}). Protocol: <b>TCP</b>.",
+        "<b>Add to list</b>, then <b>Apply changes</b>."],
+     "", "https://www.verizon.com/content/dam/verizon/support/consumer/documents/internet/verizon-router-guide.pdf", ""),
+    ("provider", "Xfinity", "app", [
+        "In the Xfinity app: <b>WiFi &gt; View WiFi equipment &gt; Advanced settings &gt; Port forwarding</b>.",
+        "Add a port forward and choose the server. It has to be connected and get its address from the gateway.",
+        "Enter the port by hand: <b>{port}</b>, protocol <b>TCP</b>. Save."],
+     "", "https://www.xfinity.com/support/articles/xfi-port-forwarding", ""),
+    ("server", "ufw", "Debian, Ubuntu", ["<code>sudo ufw allow {port}/tcp</code>", "Only needed if <code>sudo ufw status</code> says active."],
+     "", "https://manpages.ubuntu.com/manpages/noble/en/man8/ufw.8.html", ""),
+    ("server", "firewalld", "Fedora, RHEL and others", ["<code>sudo firewall-cmd --permanent --add-port={port}/tcp</code>", "<code>sudo firewall-cmd --reload</code>"],
+     "", "https://firewalld.org/documentation/man-pages/firewall-cmd.html", ""),
+)
+
+
+def _fw_page():
+    out = ["""
+<p>For a group chat over the internet, your router has to pass one port on to the server that hosts it. This is called <b>port forwarding</b>.
+Forward only the port of the group chats, never the port of NOIR itself. It listens only while a group is open.</p>
+<p><b>Is it really needed?</b> If everybody can join your VPN, you need none of this. That is the safer way.</p>
+<h2>1. Can it work with your connection?</h2>
+<p>Look on the page of your router for its address on the internet (often called WAN or public IP), and compare it with the address that a site such as
+<code>ifconfig.me</code> shows you at home.</p>
+<ul><li><b>Both are the same:</b> good, go on.</li>
+<li><b>The one in the router starts with 100.64 to 100.127:</b> your provider shares one address between many customers (CGNAT). Forwarding cannot work. Ask for a
+public IPv4 address, use a VPN, or let somebody else host.</li>
+<li><b>It starts with 192.168, 10, or 172.16 to 172.31:</b> there is a second router in front, usually the box of your provider. Switch that one to bridge mode, or
+forward the port twice: from the first router to the second, and from there to the server.</li></ul>
+<h2>2. Give the server a fixed address at home</h2>
+<p>Otherwise the port goes to the wrong device one day. Most routers call it <b>DHCP reservation</b> or <b>static lease</b>: choose the server and keep its present address.</p>
+<h2>3. Forward the port</h2>
+<div class="card" id="pick" style="display:none"><p><label for="fk">What do you have?</label><br><select id="fk"></select></p><p><label for="fb">Brand</label><br><select id="fb"></select></p>
+<p><label for="fv">Version</label><br><select id="fv"></select></p><p><label for="fp">Port of the group chats (Group chats, Port and addresses)</label><br><input id="fp" inputmode="numeric" maxlength="5"></p>
+<p><label for="fs">Address of the server at home</label><br><input id="fs" maxlength="45" placeholder="192.168.1.20"></p></div>
+<style>#pick select,#pick input{width:100%;max-width:420px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px;font:inherit;font-size:16px}
+.fw{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 16px;margin:10px 0}.fw h3{font-size:15px}.src{font-size:12px;color:var(--dim)}</style>
+"""]
+    kinds = dict(_FW_KINDS)
+    for kind, brand, version, steps, ddns, source, note in _FW:
+        out.append('<div class="fw" data-k="%s" data-b="%s" data-v="%s"><h3>%s, %s</h3><p class="src">%s</p><ol>%s</ol>' % (
+            kind, brand, version, brand, version, kinds[kind], "".join("<li>%s</li>" % s for s in steps)))
+        if ddns:
+            out.append("<p><b>A name for a changing address:</b> %s</p>" % ddns)
+        out.append('<p class="src">%sChecked %s: <a href="%s" rel="noreferrer noopener" target="_blank">page of the maker</a></p></div>' % (note + " " if note else "", _FW_CHECKED, source))
+    out.append("""
+<div class="fw"><h3>Something else</h3><p>Look for <b>port forwarding</b>, <b>virtual server</b>, <b>NAT</b> or <b>sharing</b> on the page of your router, or in its manual. You always
+need the same four things: protocol <b>TCP</b>, outside port <b>{port}</b>, address of the server <b>{server}</b>, inside port <b>{port}</b>.</p></div>
+<h2>4. Allow it on the server</h2>
+<p>If the server has a firewall of its own, it has to let the port in as well. Choose "The firewall on the server itself" above.</p>
+<h2>5. A name instead of a changing address</h2>
+<p>Most connections at home get a new address from time to time. Then an invite with the old one stops working. A free <b>dynamic DNS</b> name always leads to the present address:</p>
+<ol><li>Make an account at one of these: <a href="https://www.duckdns.org" rel="noreferrer noopener" target="_blank">DuckDNS</a> (the easiest),
+<a href="https://desec.io" rel="noreferrer noopener" target="_blank">deSEC</a> or <a href="https://dynv6.com" rel="noreferrer noopener" target="_blank">dynv6</a>. Choose a name there, for example <code>my-home</code>, and copy the token. The token is a password.</li>
+<li>In NOIR: <b>Group chats &gt; Port and addresses &gt; Keep a name up to date</b>. Enter the name and the token. NOIR then tells the service every ten minutes where you are.</li>
+<li>Put the name into the list of addresses there, as the first line.</li></ol>
+<p>Your router can do this instead of NOIR, if it has such a page. One of the two is enough. A name also tells everybody who knows it which address you have, so choose one that does not say who you are.</p>
+<h2>6. Try it</h2>
+<ol><li>Open the group in NOIR. Without an open group nothing listens, and every test says "closed".</li>
+<li>Use the invite on a phone <b>without</b> your WLAN, over mobile data. At home the outside address often does not work even if everything is right, because many routers do not
+lead back in (NAT loopback, hairpin NAT). That is why NOIR can put your address at home into the invite as well.</li></ol>
+<h2>IPv6</h2>
+<p>With IPv6 there is nothing to forward, but the firewall of the router has to allow the port to the server (often called <b>IPv6 firewall rule</b> or <b>pinhole</b>). Everybody who joins
+needs IPv6, too. Start with IPv4 if you have a public address.</p>
+<script>(function(){var c=[].slice.call(document.querySelectorAll('.fw')),q=new URLSearchParams(location.search),$=function(i){return document.getElementById(i)},K=__KINDS__,
+t=c.map(function(e){return e.innerHTML}),last;function uniq(a){return a.filter(function(x,i){return a.indexOf(x)===i})}
+function fill(s,v){var o=s.options.length?s.value:null;s.textContent='';v.forEach(function(x){var e=document.createElement('option');e.value=x[0];e.textContent=x[1];s.append(e)});if(v.some(function(x){return x[0]===o}))s.value=o}
+function esc(x,d,r){x=x.trim();return r.test(x)?x:d}
+function draw(){var k=$('fk').value,m=c.filter(function(e){return e.dataset.k===k});if(k!==last){last=k;$('fb').textContent='';fill($('fb'),uniq(m.map(function(e){return e.dataset.b})).map(function(x){return[x,x]}).concat([['','Something else']]))}
+var b=$('fb').value;m=m.filter(function(e){return e.dataset.b===b});fill($('fv'),m.map(function(e){return[e.dataset.v,e.dataset.v]}));$('fv').parentNode.style.display=m.length>1?'':'none';
+var v=$('fv').value,p=esc($('fp').value,'the port',/^\\d{1,5}$/),s=esc($('fs').value,'the address of the server',/^[0-9A-Za-z.:-]{1,45}$/);
+c.forEach(function(e,i){e.style.display=(b?e.dataset.k===k&&e.dataset.b===b&&e.dataset.v===v:!e.dataset.k)?'':'none';e.innerHTML=t[i].split('{port}').join(p).split('{server}').join(s)})}
+fill($('fk'),K);$('fk').value='firewall';$('fp').value=q.get('port')||'';$('fs').value=q.get('server')||'';['fk','fb','fv'].forEach(function(i){$(i).onchange=draw});['fp','fs'].forEach(function(i){$(i).oninput=draw});$('pick').style.display='';draw()})()</script>
+""".replace("__KINDS__", json.dumps([list(k) for k in _FW_KINDS])))
+    return "".join(out)
+
+
+HELP_INDEX.append(("firewall", "Router and firewall", "forwarding the port of the group chats, step by step for many routers, and a free name for a changing address"))
+_HELP_TITLE.update({"firewall": "Router and firewall"})
+HELP_BODIES["firewall"] = _fw_page()
+
 HELP_INDEX.append(("groups", "Group chats", "several people and their AIs in one chat: inviting, what an AI may do, and what the others can see"))
 _HELP_TITLE.update({"groups": "Group chats"})
 HELP_BODIES["groups"] = """
@@ -39855,9 +40060,9 @@ def _gr_list(u):
     with _gr_db() as db:
         seats = db.execute("SELECT s.*, g.open, g.owner, g.internet, g.ask_join, g.ai_limit AS most FROM group_seats s LEFT JOIN groups g ON g.id=s.group_id"
                            " AND g.owner=s.username WHERE s.username=? ORDER BY s.created_at DESC", (u["username"],)).fetchall()
-        mine = db.execute("SELECT * FROM group_port").fetchone() if u["role"] == "owner" else None
+    mine = _gr_port() if u["role"] == "owner" and not _gr_ready() else None
     return {"problem": _gr_ready(), "may_host": _gr_may_host(u), "name": u["display_name"] or u["username"], "ai_name": u["agent_name"] or "",
-            "port": ({"port": mine["port"], "addresses": json.loads(mine["addresses"]), "places": _gr_places(mine), "listens": _gr_listener is not None} if mine else None),
+            "port": ({"port": mine["port"], "addresses": json.loads(mine["addresses"]), "places": _gr_places(mine), "listens": _gr_listener is not None, "name": _dn_view()} if mine else None),
             "groups": [{"id": s["id"], "title": s["title"], "name": s["name"], "ai_name": s["ai_name"], "state": s["state"], "hosting": s["owner"] is not None,
                         "open": bool(s["open"]) if s["owner"] is not None else None, "internet": bool(s["internet"]), "ask_join": bool(s["ask_join"]),
                         "ai_limit": s["most"], "active": s["id"] in _gr_seats, "settings": _gr_settings(json.loads(s["settings"]))} for s in seats]}
@@ -39908,10 +40113,10 @@ def _gr_post(h, u, path, body):
     name = u["username"]
     try:
         first, _, action = path.partition("/")
-        if first in ("create", "join", "port"):
+        if first in ("create", "join", "port", "name"):
             if not _rate_allow("group-new|" + name, 10, 5):
                 raise _GrError("Too many attempts. Wait a minute.")
-            return h._json(200, {"create": _gr_create, "join": _gr_join, "port": _gr_set_port}[first](u, body) or {"ok": True})
+            return h._json(200, {"create": _gr_create, "join": _gr_join, "port": _gr_set_port, "name": _dn_save}[first](u, body) or {"ok": True})
         row = _gr_seat(name, first, start=False)
         group = row["group_id"] if isinstance(row, sqlite3.Row) else None
         if group is None:
@@ -40142,6 +40347,99 @@ def _gr_start():
             time.sleep(20)
             _gr_tick()
     threading.Thread(target=loop, name="groups", daemon=True).start()
+    threading.Thread(target=_dn_loop, name="name-update", daemon=True).start()
+
+
+# --- A name that follows a changing address (dynamic DNS) ---
+# The service sees the address the request comes from, so NOIR does not have to know its own.
+
+_DN_SERVICES = {   # title, end of the name, request, header for the token, good answers
+    "duckdns": ("DuckDNS", ".duckdns.org", lambda name, token: ("https://www.duckdns.org/update?" + urllib.parse.urlencode(
+        {"domains": name[:-len(".duckdns.org")], "token": token}), {}), lambda text: text.startswith("OK")),
+    "desec": ("deSEC", "", lambda name, token: ("https://update.dedyn.io/?" + urllib.parse.urlencode({"hostname": name}),
+                                                {"Authorization": "Token " + token}), lambda text: text.startswith("good")),
+    "dynv6": ("dynv6", "", lambda name, token: ("https://ipv4.dynv6.com/api/update?" + urllib.parse.urlencode(
+        {"zone": name, "ipv4": "auto", "token": token}), {}), lambda text: True),
+}
+_DN_KEY, _DN_VAULT, _DN_EVERY = "name_update", "name-update", 600
+_dn_state = {"at": 0.0, "ok": None, "text": "", "next": 0.0}
+
+
+def _dn_get():
+    try:
+        return json.loads(get_setting(_DN_KEY, "", DAEMON_OWNER) or "{}")
+    except ValueError:
+        return {}
+
+
+def _dn_run():
+    """One update. The token is never in a message or in the log."""
+    conf = _dn_get()
+    if not conf:
+        return
+    title, _, request, good = _DN_SERVICES[conf["service"]]
+    ok, text = False, ""
+
+    def send(token):
+        url, headers = request(conf["name"], token)
+        status, _, body = _web_request(url, headers=headers, same_origin_only=True, follow=lambda to: False)
+        answer = body[:200].decode("utf-8", "replace").strip()
+        return status, status == 200 and good(answer)
+    try:
+        status, ok = vault_use(DAEMON_OWNER, _DN_VAULT, send)
+        text = "%s has the current address." % title if ok else "%s refused it (HTTP %d). Check the name and the token." % (title, status)
+    except WebError:
+        text = "%s cannot be reached right now." % title
+    except RuntimeError as err:
+        text = str(err)[:200]
+    if ok != _dn_state["ok"]:
+        (log.info if ok else log.warning)("name update: %s", text)
+    _dn_state.update(at=time.time(), ok=ok, text=text, next=time.monotonic() + (_DN_EVERY if ok else 3 * _DN_EVERY))
+
+
+def _dn_loop():
+    while True:
+        time.sleep(15)
+        try:
+            if time.monotonic() >= _dn_state["next"] and (not _ha_on() or _ha_active()):
+                _dn_state["next"] = time.monotonic() + _DN_EVERY
+                _dn_run()
+        except Exception:
+            log.exception("name update failed")
+
+
+def _dn_view():
+    conf = _dn_get()
+    return {"service": conf.get("service", ""), "name": conf.get("name", ""), "services": {k: v[0] for k, v in _DN_SERVICES.items()},
+            "ok": _dn_state["ok"] if conf else None, "text": _dn_state["text"] if conf else "", "at": _dn_state["at"]}
+
+
+def _dn_save(u, body):
+    if u["role"] != "owner":
+        raise _GrError("Only the owner of this server can change this.")
+    service, name, token = body.get("service"), str(body.get("name") or "").strip().lower().rstrip("."), str(body.get("token") or "").strip()
+    if not service:
+        set_setting(_DN_KEY, "", DAEMON_OWNER)
+        with _gr_db() as db:
+            db.execute("DELETE FROM vault WHERE username=? AND name=?", (DAEMON_OWNER, _DN_VAULT))
+        return _dn_view()
+    if service not in _DN_SERVICES:
+        raise _GrError("NOIR does not know this service.")
+    end = _DN_SERVICES[service][1]
+    if end and name and not name.endswith(end):
+        name += end
+    if not re.fullmatch(r"([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}", name):
+        raise _GrError("Please enter the whole name, for example my-home.duckdns.org.")
+    if token and not re.fullmatch(r"[\x21-\x7e]{8,200}", token) or not token and not _vault_peek_exists(DAEMON_OWNER, _DN_VAULT):
+        raise _GrError("Please enter the token from the page of the service.")
+    if token:
+        try:
+            _vault_seal(DAEMON_OWNER, _DN_VAULT, "token", token)
+        except RuntimeError as err:
+            raise _GrError(str(err)) from None
+    set_setting(_DN_KEY, json.dumps({"service": service, "name": name}), DAEMON_OWNER)
+    _dn_run()
+    return _dn_view()
 
 
 LOG_CATALOG["group.host"] = ("basic", "info", "A group chat was created, opened, closed or deleted", "action")
@@ -40238,7 +40536,11 @@ $('nGo').onclick=async()=>{const net=document.querySelector('[name=reach]:checke
  if(d.problem)alert(d.problem);await home();const g=info.groups.find(x=>x.id===d.id);if(g){after=mode!=='join';enter(g)}}catch(e){$('nErr').textContent=e.message}$('nGo').disabled=false};
 $('goPort').onclick=()=>{const p=info.port,n=el('input'),a=el('textarea'),e=el('p','err');n.type='number';n.value=p.port;a.rows=4;a.value=p.addresses.join('\n');
  dialog('Port and addresses',[el('p','hint','The port is open only while a group is open'+(p.listens?' (now it is).':' (now it is not).')),el('label','f','Port'),n,el('label','f','Addresses for the invites, one per line: a name, your public address, your address at home. Empty: found by itself.'),a,
- el('p','hint','Now in invites: '+(p.places.join(', ')||'none')),e,btn('Save',async()=>{try{const d=await api('/port',{port:+n.value,addresses:a.value.split(/\s+/).filter(Boolean)});if(d.problem)throw Error(d.problem);$('dlg').close();home()}catch(x){e.textContent=x.message}},'main')])};
+ (()=>{const l=el('a','','Router and firewall, step by step');l.href='help/firewall?port='+p.port+'&server='+encodeURIComponent((p.places.map(x=>x.replace(/:\d+$/,'')).find(x=>/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(x)))||'');return l})(),
+ el('p','hint','Now in invites: '+(p.places.join(', ')||'none')),e,btn('Save',async()=>{try{const d=await api('/port',{port:+n.value,addresses:a.value.split(/\s+/).filter(Boolean)});if(d.problem)throw Error(d.problem);$('dlg').close();home()}catch(x){e.textContent=x.message}},'main'),el('h2','','Keep a name up to date'),...naming(p.name)])};
+function naming(d){const s=el('select'),n=el('input'),t=el('input'),m=el('p','hint'),o=el('option','','No');o.value='';s.append(o);Object.keys(d.services).forEach(k=>{const x=el('option','',d.services[k]);x.value=k;s.append(x)});s.value=d.service;
+ n.type=t.type='text';n.value=d.name;n.placeholder='my-home.duckdns.org';t.placeholder=d.service?'unchanged':'token';t.autocomplete='off';m.textContent=d.text||'For a free name (dynamic DNS) that has to follow your changing address.';
+ return[m,el('label','f','Service'),s,el('label','f','Name'),n,el('label','f','Token'),t,btn('Save the name',async function(){this.disabled=true;try{const r=await api('/name',{service:s.value,name:n.value,token:t.value});m.textContent=r.service?r.text:'NOIR does not update a name.';t.value=''}catch(x){m.textContent=x.message}this.disabled=false})]}
 function dialog(t,parts){const d=$('dlg');d.textContent='';d.append(el('h2','',t),...parts);const r=el('div','row');r.append(btn('Close',()=>d.close()));d.append(r);if(!d.open)d.showModal()}
 /* The chat */
 function leave(){if(cur){try{fetch('api/groups/'+cur.id+'/bye',{method:'POST',credentials:'same-origin',keepalive:true,headers:{'Content-Type':'application/json'},body:'{}'})}catch(e){}}cur=null;run++}
