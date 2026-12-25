@@ -355,6 +355,41 @@ class GroupTest(unittest.TestCase):
             noir._ha_conflict(db, "group_members", info["group_members"], json.dumps([n]), 1, 2, member("in", 1))
             self.assertEqual(("out", 1), tuple(db.execute("SELECT state, muted FROM group_members WHERE id=?", (n,)).fetchone()))
 
+    def test_a_name_follows_the_address(self):
+        noir, sent, plan = self.host.noir, [], [(200, "", b"OK"), (200, "", b"KO")]
+
+        def web(url, headers=None, **more):
+            sent.append((url, headers))
+            return plan.pop(0)
+        body = {"service": "duckdns", "name": "My-Home", "token": "not-a-real-token-1"}
+        with patch.object(noir, "_web_request", web), patch.object(noir, "_vault_master_key", lambda: b"k" * 32):
+            self.call(self.host, "/name", body, user=self.host.alice, status=409)
+            d = self.call(self.host, "/name", body)
+            self.assertEqual(("my-home.duckdns.org", True), (d["name"], d["ok"]))
+            self.assertIn("domains=my-home&token=not-a-real-token-1", sent[0][0])
+            noir._dn_run()
+            self.assertIn("refused", self.call(self.host, "")["port"]["name"]["text"])
+            self.assertNotIn("not-a-real", json.dumps(self.call(self.host, "")))
+            for bad in ({"name": "a b"}, {"name": "x&token=1"}, {"service": "evil"}, {"token": "a\nb23456789"}):
+                self.call(self.host, "/name", {**body, **bad}, status=409)
+            self.assertEqual("", self.call(self.host, "/name", {"service": ""})["service"])
+            self.assertFalse(noir._vault_peek_exists("owner", "name-update"))
+        self.assertIsNone(self.call(self.host, "", user=self.host.alice)["port"])
+
+    def test_help(self):
+        noir = self.host.noir
+        for path in ("/help/firewall?port=1", "/owner/help/firewall?port=1", "/owner/help/groups", "/help"):
+            client = http.client.HTTPSConnection("127.0.0.1", self.host.server.server_port, timeout=5, context=self.host.trust)
+            client.request("GET", path, headers={"Cookie": self.host.owner})
+            res = client.getresponse()
+            self.assertEqual((200, False), (res.status, b"No such help page" in res.read()), path)
+            client.close()
+        self.assertNotIn("<script>", noir._f19_help_md())
+        for kind, brand, version, steps, ddns, source, note in noir._FW:
+            self.assertIn(kind, dict(noir._FW_KINDS))
+            self.assertTrue(source.startswith("https://"), brand)
+        self.assertEqual(len(noir._FW), len({x[:3] for x in noir._FW}))
+
     def test_links_and_secrets(self):
         h, g, _ = self.group(guest_settings={"web": True, "secrets": True})
         self.call(self.guest, "/%s?wait=0" % g)
