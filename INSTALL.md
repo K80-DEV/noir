@@ -378,6 +378,16 @@ with a loud manual TODO) → starts the service and proves boot line + `/health`
   renamed).
 - Rollback: stop the service, restore the script's own backup set, restart.
 
+## 8b. Signing in with a second step
+Settings → Passwords & approvals → **Signing in**: codes from an authenticator
+app, ten recovery codes, and passkeys. Passkeys need https with a certificate the
+browser trusts, and a host name (one passkey per name); behind a proxy, the
+proxy has to pass on the name (`Host` or `X-Forwarded-Host`; Caddy does).
+Locked out? The owner removes another person's second step under People. For the
+owner: `python3 cairn.py --reset-second-step NAME`, as the user that runs NOIR and
+with the same environment. The secret for the codes is in `users.db`, readable for
+whoever can read that file.
+
 ## 9. Uninstalling
 Stop the process or disable the unit. Your entire installation is the
 `cairn.py` file plus the state directory (`$CAIRN_HOME`). Delete both, or
