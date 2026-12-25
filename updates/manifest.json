@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7u",
+  "version": "0.7v",
   "min_allowed_version": "0.6",
-  "nonce": 38,
-  "released_utc": "2026-12-25T20:29:07Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7u/",
+  "nonce": 39,
+  "released_utc": "2026-12-25T21:30:20Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7v/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "499c0a8758ac384484656052ed724ff92bec051ca06007194708b58d2fa930b4",
-      "bytes": 2769989
+      "sha256": "bc15dedcb2dd47c1e23ebe976e4a9a9c941501d0c892e85815b9ba593a210367",
+      "bytes": 2807874
     }
   ],
-  "notes": "NOIR 0.7u - copies of the automatic backups in your Nextcloud. Every automatic backup also goes to a folder in your Nextcloud; connect once in the browser and never type your Nextcloud password into NOIR. Only encrypted backups leave: Nextcloud sees when a backup was made and how large it is, not what is in it. Large backups go in 16 MB parts and only the missing parts are sent after an interruption. NOIR checks the size of the copy and only then deletes its own oldest ones, keeping 7 unless you choose another number. When it does not work, NOIR says why and tries again. The server uses the folder NOIR/Server; every phone gets its own folder. With two servers each one makes and sends its own backups - that combination is not tested. The published file stays packed: the connectors folder, away.py included, rides inside it. Nonce 38.",
-  "sig": "Hst4JL7p0NC/bw45OoODhM1BVL+AHTrCaQqkYwZtxdowJ/0rK37hBho3Kw1raFg5nHNwT4GYogWJyFguDqZsCQ=="
+  "notes": "NOIR 0.7v - long tasks, answers that do not stop halfway, and updates that wait. Automatic updates wait for answers, tasks, loops, group answers, background commands, downloads and backups, and look once more right before the swap; a long task holds updates back for one day at most. Long tasks: Work until it is done - the AI keeps notes and goes on step by step, stops and asks when it needs you, after three steps in a row did nothing, or at your limit (up to 1,000 steps and 720 hours); Go on continues; you get a notification when it is finished or waits. An answer that hits the output limit goes on in the same message, at most twelve times, and an answer that only promises is reminded, at most twice per turn - on from the start. Output limits go up to 1,048,576 tokens and you can type your own number. Every step and every go on costs tokens. The help page is /help/long-tasks. The published file stays packed: the connectors folder rides inside it. Nonce 39.",
+  "sig": "vIKi1oT/YNKJbDDPtbKKd1hHN/0T4GGtuWyxvIhlkNNXPmyGXahOc3Dns6zlVm2ONzkbOV+UHs5NJMPtY73SCA=="
 }
