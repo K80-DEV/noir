@@ -34,6 +34,7 @@ Endpoints:
 import base64
 import contextlib
 import io
+import itertools
 import json
 import logging
 import os
@@ -24192,6 +24193,7 @@ body{padding-left:276px}
   <p class="hint">NOIR checks the signature of every update and makes a snapshot before it installs one.
   <a href="help/updates" target="_blank">How updates work</a></p>
   <div class="status" id="updProblem" role="alert" style="color:var(--warn,#ff6b6b)"></div>
+  <div class="hint" id="updWaits" role="status"></div>
   <label class="check"><input id="updSecurity" type="checkbox"> Security updates: install the latest one as soon as it is out</label>
   <div class="hint" id="updSecurityOff" style="display:none;color:var(--warn,#ff6b6b)">Off. Known security holes can stay open on this server.</div>
   <label class="check"><input id="updEnabled" type="checkbox"> Allow normal updates</label>
@@ -24245,6 +24247,7 @@ body{padding-left:276px}
         $('updOthers').textContent=!d.others?'This NOIR cannot look for others here. "How updates work" explains why.':!d.others.length?'No other NOIR runs on this machine.':
           d.others.map(function(o){return o.name+' (port '+o.port+'): '+o.version+(o.failed?', failed':!o.together?', updates only itself':o.busy?', busy with an update':'')+(o.same?', same code file':'');}).join('\\n');
         $('updProblem').textContent=d.problem||'';
+        $('updWaits').textContent=d.waits?'Version '+d.waits.version+' waits until NOIR has finished '+d.waits['for'].join(', ')+'.':'';
         fit();
         $('updLan').checked=!!d.lan;
         $('updUrl').value=d.url||'';
@@ -34527,10 +34530,14 @@ def _f20_snapshot(stamp, code=None):
         "VAULT_KEY_PATH). Residual: live settings rows remain plaintext in the DB\n"
         "until the vault migration lands.\n",
         encoding="utf-8")
+    return d, None
+
+
+def _f20_prune():
     # 0.6t AA (audit round 7): snapshots carried full code + DB copies forever.
     # Keep the most recent pre-update-* dirs (5, or as many as the owner chose); older ones are pruned. Other
-    # entries under backups/ are NEVER touched. Prune failure never fails a
-    # snapshot - the write you just made is the safety net, not this.
+    # entries under backups/ are NEVER touched. Prune failure never fails an
+    # update - the write you just made is the safety net, not this.
     try:
         _keep = sorted([p for p in _F20_BACKUPS.glob("pre-update-*") if p.is_dir()])
         for _old in _keep[:-_f20_keep()]:
@@ -34541,7 +34548,6 @@ def _f20_snapshot(stamp, code=None):
                 _f20_clog("AA prune warning: " + _old.name + " (" + type(e).__name__ + ")")
     except Exception as e:
         _f20_clog("AA prune warning: sweep failed (" + type(e).__name__ + ")")
-    return d, None
 
 
 def _f20_smoke(staged_file):
@@ -34631,10 +34637,11 @@ def _f20_verifier(stamp):
         _f20_clog("verifier spawn failed: " + type(e).__name__)
 
 
-def _f20_prepare(man, summ, force=False, asked=False):
+def _f20_prepare(man, summ, force=False, asked=False, ready=None):
     """Shared danger zone for HTTP and CLI: re-hash staged files, snapshot,
     smoke, swap, stamp pending. Everything before the swap is abortable with
-    live files untouched. Returns (err, info)."""
+    live files untouched. ready is asked right before the swap; if it says no, the
+    answer is _F20_BUSY and nothing was changed. Returns (err, info)."""
     for f in man["files"]:
         sf = _F20_STAGING / ("f_" + _f20_hashlib.sha256(f["path"].encode()).hexdigest()[:12])
         try:
@@ -34643,6 +34650,16 @@ def _f20_prepare(man, summ, force=False, asked=False):
             return "staged file for " + f["path"] + " is missing", None
         if len(by) != f["bytes"] or _f20_hashlib.sha256(by).hexdigest() != f["sha256"]:
             return "staged file churned since download - refusing to swap", None
+    _f20_clog("smoke: gold-boot of staged build on scratch env")
+    sf = _F20_STAGING / ("f_" + _f20_hashlib.sha256(man["files"][0]["path"].encode()).hexdigest()[:12])
+    err = _f20_smoke(sf)
+    if err:
+        _f20_clog("smoke FAILED: " + err + " - live files untouched")
+        log_event(_f20_owner_name(), "update.failed", stage="smoke", version=summ["version"], err=err[:120])
+        return "smoke test failed - live files untouched: " + err, None
+    _f20_clog("smoke: pass")
+    if ready and _f20_waits_for():
+        return _F20_BUSY, None
     stamp = _f20_dt.now().strftime("%Y%m%dT%H%M%SZ")
     _f20_clog("snapshot: capturing pre-update backup")
     snap, snap_err = _f20_snapshot(stamp)
@@ -34654,14 +34671,10 @@ def _f20_prepare(man, summ, force=False, asked=False):
         log_event(_f20_owner_name(), "update.failed", stage="snapshot", version=summ["version"], err=snap_err[:120])
         return "pre-update snapshot failed - refusing to swap: " + snap_err, None
     _f20_clog("snapshot: " + str(snap))
-    _f20_clog("smoke: gold-boot of staged build on scratch env")
-    sf = _F20_STAGING / ("f_" + _f20_hashlib.sha256(man["files"][0]["path"].encode()).hexdigest()[:12])
-    err = _f20_smoke(sf)
-    if err:
-        _f20_clog("smoke FAILED: " + err + " - live files untouched")
-        log_event(_f20_owner_name(), "update.failed", stage="smoke", version=summ["version"], err=err[:120])
-        return "smoke test failed - live files untouched: " + err, None
-    _f20_clog("smoke: pass")
+    if ready and not ready():
+        _f20_clog("the AI began to work again - the update waits, nothing was changed")
+        _f20_shutil.rmtree(snap, ignore_errors=True)
+        return _F20_BUSY, None
     # B14 (round-9): the swap is atomic and the anti-rollback state advances
     # only AFTER it lands. Order: journal -> fsynced temp in the target dir
     # -> os.replace -> dir fsync -> state -> pending -> journal cleared. A
@@ -34708,6 +34721,7 @@ def _f20_prepare(man, summ, force=False, asked=False):
     _f20_jwrite(_F20_TRIAL, {"stamp": stamp, "from": VERSION, "to": summ["version"], "starts": 0,
                              "snap": str(snap), "old_sha": old_sha, "new_sha": new_sha,
                              "man": man, "asked": asked})
+    _f20_prune()
     _f20_auto_note(problem="")
     _f20_clog("swap: code replaced atomically (was sha " + old_sha[:12] + ")")
     _f20_clog("rollback (manual, code only): cp " + str(snap / "marahome.py") + " " + _F20_SRC)
@@ -34780,6 +34794,16 @@ def _f20_problem():
     return note.get("problem") if isinstance(note, dict) and note.get("problem") else None
 
 
+def _f20_auto_waits():
+    """The version that waits for the AI, and for what, or None."""
+    note = _f20_jread(_F20_AUTO, {})
+    version = note.get("waiting") if isinstance(note, dict) else None
+    if not version or not _f20_vkey(version) or _f20_vkey(version) <= _f20_vkey(VERSION) or note.get("tried") == version:
+        return None
+    work = _f20_waits_for()
+    return {"version": version, "for": work} if work else None
+
+
 def _f20_out_days(summ):
     """Days since the signed release time. An unreadable or future time counts as new."""
     try:
@@ -34825,9 +34849,85 @@ def _f20_auto_drop(man):
     _f20_jwrite(_F20_SEEN, [m for m in (seen if isinstance(seen, list) else []) if m != man])
 
 
+_f20_posts = {}           # number -> time.monotonic() of the requests that change something and are not done
+_f20_post_no = itertools.count()
+_f20_hold = _f20_th.Event()   # set for the last seconds before a restart: nothing new begins
+_F20_LONG_POST = 10
+_F20_PATIENCE = 1800         # one round of waiting; then it looks at the lists again
+_F20_JOB_AGE = 24 * 3600      # a command that runs longer is a service, and it survives the restart anyway
+_F20_BUSY = "NOIR is working again"
+
+
+def _f20_work():
+    """What a restart would cut off, in words."""
+    now, seats = _f20_time.monotonic(), list(_gr_seats.values())
+    return [text for text, on in (
+        ("an answer", _CANCEL_EVENTS or _STREAMS or any(j.get("state") == "running" for j in list(_U28_JOBS.values()))),
+        ("a task", _f18_inflight), ("a loop", _u44_inflight), ("an answer in a group chat", any(x.busy for x in seats)),
+        ("a backup", _f22_auto_active.locked()), ("a model download", any(j.get("running") for j in list(_embed_pulls.values()))),
+        ("an upload, an import or an answer for an app", any(now - at > _F20_LONG_POST for at in list(_f20_posts.values())))) if on]
+
+
 def _f20_quiet():
-    """Nobody waits for an answer, and no task, loop or backup runs."""
-    return not (_CANCEL_EVENTS or _STREAMS or _f18_inflight or _u44_inflight or _f22_auto_active.locked())
+    return not _f20_work()
+
+
+def _f20_jobs():
+    """Commands that the AI started in the background. A restart does not end them, but the AI is not done yet."""
+    try:
+        jobs = [_sjob_load(d.name) for d in SHELL_JOB_DIR.iterdir() if _sjob_id_ok(d.name)]
+    except OSError:
+        return False
+    return any(m and m.get("ended") is None and 0 <= _f20_time.time() - (m.get("started") or 0) < _F20_JOB_AGE
+               and _sjob_pid_alive(m.get("pid"), m.get("pstart")) and not _sjob_is_zombie(m.get("pid")) for m in jobs)
+
+
+def _f20_waits_for():
+    """Why an update without a click does not begin now. Empty: it may."""
+    return _f20_work() + (["a command in the background"] if _f20_jobs() else [])
+
+
+def _f20_ready():
+    """The last look before the swap. If it is True, nothing new begins until the restart or _f20_hold.clear()."""
+    _f20_hold.set()
+    end = _f20_time.monotonic() + _F20_LONG_POST + 1
+    while _f20_posts and _f20_time.monotonic() < end:
+        _f20_time.sleep(0.05)
+    if not _f20_posts and not _f20_waits_for():
+        return True
+    _f20_hold.clear()
+    return False
+
+
+def _f20_wait(limit):
+    """Waits until the AI is done. False if that takes longer than limit seconds."""
+    end = _f20_time.monotonic() + limit
+    while _f20_waits_for():
+        if _f20_time.monotonic() > end:
+            return False
+        _f20_time.sleep(5)
+    return True
+
+
+def _f20_post_gate(original):
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if "/api/ha/" in path or "/api/update/" in path:
+            return original(self)
+        number = next(_f20_post_no)
+        _f20_posts[number] = _f20_time.monotonic()
+        try:
+            if _f20_hold.is_set():
+                self.close_connection = True
+                self._json(503, {"error": "NOIR is installing an update. Please try again in a moment."})
+            else:
+                original(self)
+        finally:
+            _f20_posts.pop(number, None)
+    return do_POST
+
+
+MaraHandler.do_POST = _f20_post_gate(MaraHandler.do_POST)
 
 
 def _f20_auto_run():
@@ -34845,16 +34945,14 @@ def _f20_auto_run():
         if not _f20_all_begin():
             _f20_auto_note(last_look=now - _F20_EVERY + 600)     # another NOIR here is being updated; look again in ten minutes
             return
+        what = ("Security update " if summ["security"] else "Version ") + version
+        end = _f20_time.monotonic() + _F20_PATIENCE
+        _f20_auto_note(waiting=version)
+        if not _f20_wait(_F20_PATIENCE):
+            _f20_auto_note(last_look=_f20_time.time() - _F20_EVERY + 300)   # it never cuts in; look again in five minutes
+            return
         if _ha_on() and not _ha_auto_update(man, summ):
             return             # both servers, one after the other
-        what = ("Security update " if summ["security"] else "Version ") + version
-        end = _f20_time.monotonic() + 1800
-        while not _f20_quiet():
-            if _f20_time.monotonic() > end:
-                _f20_auto_note(last_look=now - _F20_EVERY + 1800)   # look again in half an hour
-                return
-            _f20_time.sleep(5)
-        _f20_auto_note(tried=version, tried_at=now)
         err, _ = _f20_stage(man=man)
         if err and not summ["security"]:
             _f20_auto_drop(man)   # its files were taken away: the publisher does not want it any more
@@ -34862,8 +34960,15 @@ def _f20_auto_run():
             return
         if err is None:
             err, pair = _f20_staged()
-        if err is None:
-            err, info = _f20_prepare(*pair)   # snapshot of the databases, test start, swap
+        while err is None:
+            err, info = _f20_prepare(*pair, ready=_f20_ready)   # test start, snapshot of the databases, swap
+            if err != _F20_BUSY:
+                break
+            if not _f20_wait(max(0, end - _f20_time.monotonic())):
+                _f20_auto_note(last_look=_f20_time.time() - _F20_EVERY + 300)
+                return
+            err = None
+        _f20_auto_note(tried=version, tried_at=now)
         if err:
             _f20_auto_note(problem="%s could not be installed: %s" % (what, err))
             log_event(_f20_owner_name(), "update.auto", version=version, ok=0, reason=err[:100])
@@ -34873,6 +34978,7 @@ def _f20_auto_run():
     except Exception:
         log.exception("update without a click failed")
     finally:
+        _f20_hold.clear()
         _f20_all_end()
         _f20_auto_lock.release()
 
@@ -35130,14 +35236,20 @@ def _f20_all_install(man):
         if err is None:
             err, pair = _f20_staged()
         if err is None:
-            err, info = _f20_prepare(*pair, asked=True)
+            err, info = _f20_prepare(*pair, asked=True, ready=_f20_ready)
         if err is None:
             _f20_restart(info["stamp"])
+        if err == _F20_BUSY:
+            path = _f20_all["folder"] / (_F20_ID + ".ask")
+            if not path.exists():
+                _f20_all_write(path, {"man": man})      # it asks itself again when the work is done
+            return
         _f20_jwrite(_F20_ANSWER, {"version": str(man.get("version")), "ok": False, "why": str(err)[:300]})
         log_event(_f20_owner_name(), "update.auto", version=str(man.get("version"))[:40], ok=0, reason=str(err)[:100])
     except Exception:
         log.exception("the update that another NOIR asked for failed")
     finally:
+        _f20_hold.clear()
         _f20_auto_lock.release()
 
 
@@ -35165,7 +35277,7 @@ def _f20_all_asked():
     elif not isinstance(ask.get("man"), dict) or _f20_vkey(ask["man"].get("version")) is None \
             or _f20_vkey(ask["man"]["version"]) <= _f20_vkey(VERSION):
         path.unlink(missing_ok=True)
-    elif _f20_quiet() and not _F20_TRIAL.exists() and (_ha_active() or not _ha_on()) and _f20_auto_lock.acquire(blocking=False):
+    elif not _F20_TRIAL.exists() and not _f20_waits_for() and (_ha_active() or not _ha_on()) and _f20_auto_lock.acquire(blocking=False):
         path.unlink(missing_ok=True)
         _F20_ANSWER.unlink(missing_ok=True)
         _f20_th.Thread(target=_f20_all_install, args=(ask["man"],), daemon=True, name="asked-update").start()
@@ -35254,6 +35366,7 @@ def _f20_all_catch_up():
         if err:
             log.error("no snapshot before the first start of %s: %s", VERSION, err)
             return
+        _f20_prune()
         path.unlink(missing_ok=True)
         _f20_jwrite(_F20_TRIAL, {"stamp": stamp, "from": "the version before", "to": VERSION, "starts": 0, "snap": str(snap),
                                  "old_sha": old_sha, "new_sha": _F20_SHA, "asked": True})
@@ -35375,6 +35488,7 @@ def _f20_route_status(h):
     h._json(200, {"enabled": _f20_enabled(), "url": _f20_manifest_url(),
                   "security": _f20_security_on(), "auto": get_setting("update_auto", "0", _f20_owner_name()) == "1",
                   "wait": _f20_number("update_wait_days", 3, 0, 365), "keep": _f20_keep(), "problem": _f20_problem(),
+                  "waits": _f20_auto_waits(),
                   "together": _f20_together(), "others": _f20_all_status(),
                   "lan": _f20_lan_ok(), "xorigin": _f20_xorigin_ok(),
                   "current": VERSION, "build_sha": DAEMON_BUILD_SHA[:12],
@@ -35834,12 +35948,17 @@ the button works after two minutes. Closing the warning or leaving the page star
 out first; it then takes the newest one that is old enough. A release that was withdrawn meanwhile is left out.</p>
 <h2>How an update without a click runs</h2>
 <ol>
-<li>NOIR waits until no answer, task, loop or backup is running.</li>
+<li>NOIR waits until your AI has finished: no answer (also in group chats and for apps), task, loop, command in the background,
+backup, import or model download is running.</li>
+<li>It starts the new version with an empty test folder. If that fails, nothing changes.</li>
 <li>It makes a snapshot with the code, both databases and the settings in <code>backups/pre-update-...</code>. If that fails, it
 does not update. You choose how many snapshots stay.</li>
-<li>It starts the new version with an empty test folder. If that fails, nothing changes.</li>
-<li>It swaps the code and restarts.</li>
+<li>It looks once more. If your AI began something meanwhile, the update waits again.</li>
+<li>It swaps the code and restarts. For these few seconds nothing new begins.</li>
 </ol>
+<p>It never cuts work off, however long that takes, and that is true for security updates as well. The settings show what it waits
+for. A command in the background counts for 24 hours. After that NOIR takes it for a service that is meant to keep running;
+it goes on through the restart. The Install button does not wait.</p>
 <h2>If an update fails</h2>
 <p>If the new version ends at the start, keeps ending or does not answer, <b>the old version comes back by itself</b>, also when
 you installed the new one with the button. The databases stay as they are, so nothing gets lost. Only if the old version cannot
@@ -38245,7 +38364,7 @@ def _ha_check_options(value):
 
 
 def _ha_runs_jobs():
-    return not _ha_on() or _ha_active() and not _ha.draining and (_ha_contact() or not _ha_failure() or _ha_set("tasks"))
+    return not _f20_hold.is_set() and (not _ha_on() or _ha_active() and not _ha.draining and (_ha_contact() or not _ha_failure() or _ha_set("tasks")))
 
 
 def _ha_waits():
@@ -38292,7 +38411,7 @@ def _ha_task_note(t):
 
 def _ha_standby_tasks():
     """On the server that stands by: only tasks that are meant for both, or for a failure."""
-    if not _ha_on() or _ha_active() or _ha.cfg.get("offer") or _ha_behind().startswith("the"):
+    if _f20_hold.is_set() or not _ha_on() or _ha_active() or _ha.cfg.get("offer") or _ha_behind().startswith("the"):
         return
     minute = _f18_dt.now(_f18_ti.utc).replace(second=0, microsecond=0)
     if _ha.latch.get("minute") == minute:
@@ -38400,6 +38519,8 @@ def _ha_roll_step():
             _ha_roll_fail("%s is not ready after its update: %s." % (_ha_peer_name(), "; ".join(problems) or "it keeps changing"))
         return
     if step == "agree1":
+        if _f20_waits_for() and time.time() - rolling["at"] < 86400:
+            return              # work that began on this server is finished first; meanwhile everything stays usable
         try:
             _ha_handover(1800, rolling={**rolling, "step": "update2", "n": rolling["n"] + 1, "at": time.time(), "good": 0, "asked": None})
         except _HaError as err:
@@ -40571,7 +40692,7 @@ class _GrSeat:
 
     def think(self):
         with _gr_cv:
-            if not self.ai or self.busy or self.paused() or self.state != "in" or not self.ai_name:
+            if not self.ai or self.busy or _f20_hold.is_set() or _ha.draining or self.paused() or self.state != "in" or not self.ai_name:
                 return
         with _gr_db() as db:
             fresh = [json.loads(r[0]) for r in db.execute("SELECT message FROM group_copies WHERE seat=? AND seq>? ORDER BY seq", (self.id, self.done))]
