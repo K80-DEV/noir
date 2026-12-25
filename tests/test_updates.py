@@ -104,7 +104,7 @@ class UpdatesTest(unittest.TestCase):
     def run_once(self):
         """One round with everything real except the test start, the swap and the restart."""
         done = []
-        with patch.object(self.noir, "_f20_prepare", lambda man, summ: done.append(summ["version"]) or ("stop here", None)):
+        with patch.object(self.noir, "_f20_prepare", lambda man, summ, **_: done.append(summ["version"]) or ("stop here", None)):
             self.assertTrue(self.noir._f20_auto_lock.acquire(timeout=5))
             self.noir._f20_auto_run()
         return done
@@ -161,6 +161,81 @@ class UpdatesTest(unittest.TestCase):
             start = time.monotonic()
             self.assertEqual(["9.1"], self.run_once())
         self.assertGreater(time.monotonic() - start, 0.9)
+
+    def fast(self):
+        return patch.object(self.noir._f20_time, "sleep", lambda _, real=time.sleep: real(0.02))
+
+    def test_every_kind_of_work_holds_an_update_back(self):
+        n = self.noir
+        self.assertEqual([], n._f20_waits_for())
+        seat = type("Seat", (), {"busy": True})()
+        old = time.monotonic() - 60
+        for place, value in ((n._CANCEL_EVENTS, threading.Event()), (n._STREAMS, {}), (n._U28_JOBS, {"state": "running"}), (n._f18_inflight, True),
+                             (n._gr_seats, seat), (n._embed_pulls, {"running": True}), (n._f20_posts, old)):
+            with patch.dict(place, {"x": value}):
+                self.assertFalse(n._f20_quiet(), place)
+        with patch.dict(n._U28_JOBS, {"x": {"state": "done"}}), patch.dict(n._f20_posts, {"x": time.monotonic()}):
+            self.assertTrue(n._f20_quiet())
+        n._u44_inflight.add("x")
+        self.addCleanup(n._u44_inflight.discard, "x")
+        self.assertEqual(["a loop"], n._f20_work())
+
+    def test_a_command_in_the_background_counts_for_a_day(self):
+        n = self.noir
+        self.assertIn("started", n._sjob_start("sleep 60", None, "tester"))
+        job = next(m for m in (n._sjob_load(d.name) for d in n.SHELL_JOB_DIR.iterdir()) if m["cmd"] == "sleep 60")
+        self.assertEqual(["a command in the background"], n._f20_waits_for())
+        self.assertTrue(n._f20_quiet())          # a restart does not end it, so two servers may still change places
+        n._sjob_save(dict(job, started=time.time() - 90000))
+        self.assertEqual([], n._f20_waits_for())
+        n._sjob_save(job)
+        os.killpg(job["pid"], 9)
+        end = time.monotonic() + 5
+        while n._f20_waits_for() and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertEqual([], n._f20_waits_for())
+
+    def test_an_update_never_cuts_in_however_long_it_takes(self):
+        self.pub.release("9.1", security=True)
+        with patch.dict(self.noir._CANCEL_EVENTS, {"chat": threading.Event()}), self.fast(), \
+                patch.object(self.noir, "_F20_PATIENCE", 0.3):
+            self.assertEqual([], self.run_once())
+            self.assertEqual({"version": "9.1", "for": ["an answer"]}, self.noir._f20_auto_waits())
+        note = json.loads(self.noir._F20_AUTO.read_text())
+        self.assertNotIn("tried", note)
+        self.assertLess(note["last_look"] + self.noir._F20_EVERY - time.time(), 301)
+        self.assertEqual(["9.1"], self.run_once())
+        self.assertIsNone(self.noir._f20_auto_waits())
+
+    def test_work_that_begins_during_the_preparation_wins(self):
+        n, looks, swapped = self.noir, [], []
+        self.pub.release("9.1", security=True, code=Path(n._F20_SRC).read_bytes() + b"# new\n")
+        code = Path(n._F20_SRC).read_bytes()
+
+        def snapshot(stamp, real=n._f20_snapshot):
+            looks.append(stamp)
+            if len(looks) == 1:                  # a task begins while the databases are copied
+                n._f18_inflight["t"] = True
+                threading.Timer(0.5, n._f18_inflight.clear).start()
+            return real("%s-%d" % (stamp, len(looks)))
+
+        def replace(new, old):
+            self.assertTrue(n._f20_hold.is_set())
+            self.assertEqual(503, self.post("/api/chat", {"message": "hello"})[0])
+            self.assertFalse(n._ha_runs_jobs())
+            swapped.append(new)
+            raise OSError("stop here")
+
+        before = set(n._F20_BACKUPS.glob("pre-update-*"))
+        with patch.object(n, "_f20_smoke", lambda _: None), patch.object(n, "_f20_snapshot", snapshot), self.fast(), \
+                patch.object(n._f20_os, "replace", lambda a, b, real=os.replace: replace(a, b) if str(a).endswith(".f20new") else real(a, b)):
+            self.assertTrue(n._f20_auto_lock.acquire(timeout=5))
+            n._f20_auto_run()
+        self.assertEqual((2, 1), (len(looks), len(swapped)))
+        self.assertFalse(n._f20_hold.is_set())    # it failed, so everything goes on
+        self.assertEqual(1, len(set(n._F20_BACKUPS.glob("pre-update-*")) - before))
+        self.assertEqual(code, Path(n._F20_SRC).read_bytes())
+        self.assertNotEqual(503, self.post("/api/chat", {"message": ""})[0])
 
     def test_turning_security_updates_off_takes_two_minutes(self):
         status = lambda: json.loads(self.send("GET", "/api/update/status")[1])["security"]
