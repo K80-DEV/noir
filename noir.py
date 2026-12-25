@@ -23529,6 +23529,8 @@ body{padding-left:276px}
   <label class="check"><input id="updAuto" type="checkbox"> Install them automatically, always the newest version</label>
   <div class="row" id="updWaitRow"><label for="updWait">Only after it has been out for</label><select id="updWait"><option value="0">no time</option><option value="1">1 day</option><option value="3">3 days</option><option value="7">1 week</option><option value="14">2 weeks</option></select></div>
   </div>
+  <label class="check"><input id="updTogether" type="checkbox"> Update all NOIR on this machine, one after the other</label>
+  <div class="hint" id="updOthers" style="white-space:pre-line"></div>
   <div class="row"><label for="updKeep">Snapshots to keep</label><input id="updKeep" type="number" min="1" max="50" style="width:90px"></div>
   <label class="check"><input id="updLan" type="checkbox"> Allow http and private addresses (only for testing)</label>
   <div class="row"><input id="updUrl" style="flex:1;width:100%" aria-label="Address of the update list" placeholder="https://example/manifest.json" autocomplete="off">
@@ -23569,6 +23571,9 @@ body{padding-left:276px}
         $('updAuto').checked=!!d.auto;
         $('updWait').value=String(d.wait);
         $('updKeep').value=d.keep;
+        $('updTogether').checked=!!d.together;
+        $('updOthers').textContent=!d.others?'This NOIR cannot look for others here. "How updates work" explains why.':!d.others.length?'No other NOIR runs on this machine.':
+          d.others.map(function(o){return o.name+' (port '+o.port+'): '+o.version+(o.failed?', failed':!o.together?', updates only itself':o.busy?', busy with an update':'')+(o.same?', same code file':'');}).join('\\n');
         $('updProblem').textContent=d.problem||'';
         fit();
         $('updLan').checked=!!d.lan;
@@ -23614,7 +23619,7 @@ body{padding-left:276px}
       $('updWrap').style.display='';load();
     }).catch(function(){});
     $('updSave').onclick=function(){
-      post('api/update/config',{enabled:$('updEnabled').checked,auto:$('updAuto').checked,wait:Number($('updWait').value),keep:Number($('updKeep').value),lan:$('updLan').checked,url:$('updUrl').value},
+      post('api/update/config',{enabled:$('updEnabled').checked,auto:$('updAuto').checked,wait:Number($('updWait').value),keep:Number($('updKeep').value),together:$('updTogether').checked,lan:$('updLan').checked,url:$('updUrl').value},
       function(st,j){say(st===200?('saved: '+(j.fields||[]).join(',')):('save failed: '+(j.error||st)));load();});
     };
     $('updCheck').onclick=function(){say('checking...');post('api/update/check',{},function(st,j){
@@ -33622,6 +33627,15 @@ def _f20_wipe_staging():
         pass
 
 
+def _f20_own_file(f):
+    """The new code, if another NOIR with the same code file has put it there already."""
+    try:
+        code = Path(_F20_SRC).read_bytes()
+        return code if len(code) == f["bytes"] and _f20_hashlib.sha256(code).hexdigest() == f["sha256"] else None
+    except OSError:
+        return None
+
+
 def _f20_stage(force=False, man=None):
     _mout = [man]
     if man is None:
@@ -33638,7 +33652,7 @@ def _f20_stage(force=False, man=None):
         if summ["kind"] == "code":
             base = str(man["base_url"]).rstrip("/")
             for f in man["files"]:
-                got = _f20_get(base + "/" + f["path"], f["bytes"])
+                got = _f20_own_file(f) or _f20_get(base + "/" + f["path"], f["bytes"])
                 if len(got) != f["bytes"] or _f20_hashlib.sha256(got).hexdigest() != f["sha256"]:
                     _f20_wipe_staging()
                     return "staged file failed sha256/bytes - staging wiped, nothing installed", None
@@ -33677,7 +33691,7 @@ def _f20_file_owner(path):
         return "<service-user>:<service-group>"
 
 
-def _f20_snapshot(stamp):
+def _f20_snapshot(stamp, code=None):
     """Pre-update backup: code + sqlite backup-API DB snapshots + settings
     dump + SHA manifest. Databases are never auto-RESTORED from this - it is
     the human's safety net, and silent DB restore eats post-update chats.
@@ -33693,7 +33707,7 @@ def _f20_snapshot(stamp):
     _f20_os.chmod(str(d), 0o700)
     _errs = []
     try:
-        _f20_shutil.copy2(_F20_SRC, str(d / "marahome.py"))
+        (d / "marahome.py").write_bytes(code or _f20_own_code())
         _f20_os.chmod(str(d / "marahome.py"), 0o600)
     except Exception as e:
         return d, "code copy failed (" + type(e).__name__ + ") - pre-update backup incomplete"
@@ -33864,7 +33878,7 @@ def _f20_verifier(stamp):
         _f20_clog("verifier spawn failed: " + type(e).__name__)
 
 
-def _f20_prepare(man, summ, force=False):
+def _f20_prepare(man, summ, force=False, asked=False):
     """Shared danger zone for HTTP and CLI: re-hash staged files, snapshot,
     smoke, swap, stamp pending. Everything before the swap is abortable with
     live files untouched. Returns (err, info)."""
@@ -33899,8 +33913,7 @@ def _f20_prepare(man, summ, force=False):
     # only AFTER it lands. Order: journal -> fsynced temp in the target dir
     # -> os.replace -> dir fsync -> state -> pending -> journal cleared. A
     # crash anywhere in there is reconciled on boot against the live SHA.
-    with open(_F20_SRC, "rb") as fh:
-        old_sha = _f20_hashlib.sha256(fh.read()).hexdigest()
+    old_sha = _f20_hashlib.sha256((snap / "marahome.py").read_bytes()).hexdigest()
     new_sha = man["files"][0]["sha256"]
     _f20_jwrite(_F20_JOURNAL, {"stamp": stamp, "from": VERSION, "to": summ["version"],
                                "old_sha": old_sha, "new_sha": new_sha,
@@ -33940,7 +33953,8 @@ def _f20_prepare(man, summ, force=False):
         pass
     # From here on the new version is on trial: if it does not answer, the old one comes back.
     _f20_jwrite(_F20_TRIAL, {"stamp": stamp, "from": VERSION, "to": summ["version"], "starts": 0,
-                             "snap": str(snap), "old_sha": old_sha, "new_sha": new_sha})
+                             "snap": str(snap), "old_sha": old_sha, "new_sha": new_sha,
+                             "man": man, "asked": asked})
     _f20_auto_note(problem="")
     _f20_clog("swap: code replaced atomically (was sha " + old_sha[:12] + ")")
     _f20_clog("rollback (manual, code only): cp " + str(snap / "marahome.py") + " " + _F20_SRC)
@@ -34075,6 +34089,9 @@ def _f20_auto_run():
         version = summ["version"]
         if note.get("tried") == version and now - note.get("tried_at", 0) < _F20_RETRY:
             return
+        if not _f20_all_begin():
+            _f20_auto_note(last_look=now - _F20_EVERY + 600)     # another NOIR here is being updated; look again in ten minutes
+            return
         if _ha_on() and not _ha_auto_update(man, summ):
             return             # both servers, one after the other
         what = ("Security update " if summ["security"] else "Version ") + version
@@ -34103,6 +34120,7 @@ def _f20_auto_run():
     except Exception:
         log.exception("update without a click failed")
     finally:
+        _f20_all_end()
         _f20_auto_lock.release()
 
 
@@ -34160,14 +34178,7 @@ def _f20_go_back(trial, reason, databases=True):
             old = (snap / "marahome.py").read_bytes()
             if _f20_hashlib.sha256(old).hexdigest() != trial["old_sha"]:
                 raise ValueError("the saved code was changed")
-            tmp = _F20_SRC + ".f20old"
-            with open(tmp, "wb") as f:
-                f.write(old)
-                f.flush()
-                _f20_os.fsync(f.fileno())
-            _f20_os.chmod(tmp, 0o644)
-            _f20_os.replace(tmp, _F20_SRC)
-            _f20_fsync_dir(_F20_SRC)
+            _f20_put_code(old)
             _f20_jwrite(_F20_TRIAL, dict(trial, back=True, new_sha=trial["old_sha"], starts=0))
             _F20_PENDING.unlink(missing_ok=True)
             _f20_auto_note(problem="Version %s did not work here (%s). NOIR went back to %s." % (trial["to"], reason, trial["from"]))
@@ -34220,12 +34231,329 @@ def _f20_trial_watch():
         while _f20_time.monotonic() < end:
             good = good + 1 if _f20_answers() else 0
             if good >= 6:
+                _f20_all_passed(trial)
                 _F20_TRIAL.unlink(missing_ok=True)
                 _f20_clog("NOIR " + VERSION + " answers; the trial is over")
                 return
             _f20_time.sleep(5)
         _f20_go_back(trial, "it did not answer", databases=False)
     _f20_th.Thread(target=watch, daemon=True, name="update-trial").start()
+
+
+# --- All NOIR on this machine ---------------------------------------------------
+# Several NOIR can run on one machine, each with its own data, with the same code file or with copies.
+# They find each other through small files in one folder. The one that was updated leads: when its new
+# version has passed the trial, it asks the others one after the other. Each checks the signature, makes
+# its own snapshot, has its own trial and comes back by itself. An ask is only a file that the same user
+# of the system can write; it can bring nothing that is not signed and newer.
+_F20_RUNNING = STATE / "update-running.py"        # the code of this process: with a shared file, the disk may be ahead
+_F20_PASSED = STATE / "update-passed.json"        # the last trial that went well, to be able to go back once more
+_F20_LEAD = STATE / "update-lead.json"            # {"version", "man", "asked": {id: time}, "failed": {id: why}}
+_F20_ANSWER = STATE / "update-answer.json"        # {"version", "ok", "why"}: what became of an ask
+_F20_ASK_TIME = 2400
+_F20_ALL_TICK = 5
+_F20_ID = _f20_hashlib.sha256(str(STATE).encode()).hexdigest()[:16]
+_f20_all = {"folder": None, "lock": None, "busy": False, "wrote": None}
+try:
+    _F20_SHA = _f20_hashlib.sha256(Path(_F20_SRC).read_bytes()).hexdigest()
+except OSError:
+    _F20_SHA = ""
+
+
+def _f20_together():
+    return get_setting("update_together", "1", _f20_owner_name()) != "0"
+
+
+def _f20_all_folder():
+    """Where the NOIR of this machine leave their notes, or None. Test servers stay out of it."""
+    import pwd
+    import tempfile
+    chosen = _f20_os.environ.get("NOIR_SIBLINGS", "")
+    if chosen == "off" or not chosen and Path(STATE).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
+        return None
+    try:
+        home = pwd.getpwuid(_f20_os.getuid()).pw_dir
+    except KeyError:
+        home = ""
+    for folder in [chosen] if chosen else [home and home + "/.local/state/noir", str(Path(_F20_SRC).parent / ".noir-siblings")]:
+        try:
+            if folder and folder.startswith("/"):
+                _f20_os.makedirs(folder, mode=0o700, exist_ok=True)
+                if (chosen or _f20_os.stat(folder).st_uid == _f20_os.getuid()) and _f20_os.access(folder, _f20_os.W_OK):
+                    return Path(folder)
+        except OSError:
+            continue
+    return None
+
+
+def _f20_all_write(path, value):
+    tmp = path.with_name(path.name + "." + _F20_ID)
+    tmp.write_text(json.dumps(value), encoding="utf-8")
+    _f20_os.replace(tmp, path)
+
+
+def _f20_all_others():
+    """The other NOIR that run now."""
+    import fcntl
+    folder, found = _f20_all["folder"], []
+    for path in sorted(folder.glob("*.json")) if folder else []:
+        other = _f20_jread(path)
+        if path.stem == _F20_ID or not isinstance(other, dict) or other.get("id") != path.stem:
+            continue
+        try:
+            with open(path.with_suffix(".lock"), "rb") as f:
+                fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            if not Path(other["state"]).exists():       # its data was deleted
+                for end in (".json", ".lock", ".ask"):
+                    path.with_suffix(end).unlink(missing_ok=True)
+        except BlockingIOError:                         # it runs
+            found.append(other)
+        except (OSError, KeyError, TypeError):
+            continue
+    return found
+
+
+def _f20_all_pending():
+    """If this one leads: its notes, and the others that still run an older version."""
+    lead = _f20_jread(_F20_LEAD)
+    if not isinstance(lead, dict) or lead.get("version") != VERSION or not _f20_together():
+        return None, []
+    return lead, [o for o in _f20_all_others() if o.get("together") and o["id"] not in lead["failed"]
+                  and _f20_vkey(o.get("version")) and _f20_vkey(o["version"]) < _f20_vkey(VERSION)]
+
+
+def _f20_all_begin():
+    """True if no other NOIR here is being updated. Then this one counts as busy until it restarts or gives up."""
+    import fcntl
+    if not _f20_all["folder"] or not _f20_together():
+        return True
+    with open(_f20_all["folder"] / "turn", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if any(o.get("busy") and o.get("together") for o in _f20_all_others()):
+            return False
+        _f20_all["busy"] = True
+        _f20_all_tell()
+    return True
+
+
+def _f20_all_end():
+    _f20_all["busy"] = False
+
+
+def _f20_all_tell():
+    answer, (lead, pending) = _f20_jread(_F20_ANSWER), _f20_all_pending()
+    waits = any(_f20_time.time() - lead["asked"].get(o["id"], _f20_time.time()) < _F20_ASK_TIME for o in pending)
+    me = {"id": _F20_ID, "name": str(_f20_owner_name()), "port": PORT, "version": VERSION, "sha": _F20_SHA, "src": _f20_os.path.realpath(_F20_SRC),
+          "state": str(STATE), "together": _f20_together(), "busy": bool(_f20_all["busy"] or _F20_TRIAL.exists() or waits),
+          "answer": answer if isinstance(answer, dict) else None}
+    if me != _f20_all["wrote"]:
+        _f20_all_write(_f20_all["folder"] / (_F20_ID + ".json"), me)
+        _f20_all["wrote"] = me
+
+
+def _f20_all_passed(trial):
+    """The trial of this process is over. Either the new version works, or the old one is back."""
+    if trial.get("asked") or trial.get("back"):
+        _f20_jwrite(_F20_ANSWER, {"version": trial["to"], "ok": not trial.get("back"), "why": _f20_problem() or ""})
+    if trial.get("back"):
+        _f20_auto_note(tried=trial["to"], tried_at=_f20_time.time())      # so that it does not try the same one right away
+        _F20_PASSED.unlink(missing_ok=True)
+        return
+    _f20_jwrite(_F20_PASSED, {k: v for k, v in trial.items() if k != "man"})
+    if trial.get("man") and not trial.get("asked"):
+        _f20_jwrite(_F20_LEAD, {"version": trial["to"], "man": trial["man"], "asked": {}, "failed": {}})
+
+
+def _f20_all_install(man):
+    """An ask of another NOIR here. The caller holds _f20_auto_lock."""
+    try:
+        err, summ = _f20_validate(man, _f20_manifest_url())
+        if err is None and summ["kind"] != "code":
+            err = "a new key has to be accepted by hand"
+        if err is None and _ha_on() and _F20_SHA == _f20_disk_sha() and not _ha_auto_update(man, summ):
+            return             # its own second server is updated with it, one after the other
+        if err is None:
+            err = _f20_stage(man=man)[0]
+        if err is None:
+            err, pair = _f20_staged()
+        if err is None:
+            err, info = _f20_prepare(*pair, asked=True)
+        if err is None:
+            _f20_restart(info["stamp"])
+        _f20_jwrite(_F20_ANSWER, {"version": str(man.get("version")), "ok": False, "why": str(err)[:300]})
+        log_event(_f20_owner_name(), "update.auto", version=str(man.get("version"))[:40], ok=0, reason=str(err)[:100])
+    except Exception:
+        log.exception("the update that another NOIR asked for failed")
+    finally:
+        _f20_auto_lock.release()
+
+
+def _f20_disk_sha():
+    try:
+        return _f20_hashlib.sha256(Path(_F20_SRC).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _f20_all_asked():
+    """Looks for an ask of another NOIR."""
+    path = _f20_all["folder"] / (_F20_ID + ".ask")
+    ask = _f20_jread(path) if path.exists() else None
+    if ask is None:
+        return
+    passed = _f20_jread(_F20_PASSED)
+    if not isinstance(ask, dict) or not _f20_together():
+        path.unlink(missing_ok=True)
+    elif ask.get("back"):
+        # Only if the shared file already is the old one again. An ask alone cannot bring an old version.
+        path.unlink(missing_ok=True)
+        if ask["back"] == VERSION and isinstance(passed, dict) and passed.get("to") == VERSION and passed.get("old_sha") == _f20_disk_sha():
+            _f20_go_back(passed, str(ask.get("why"))[:300])
+    elif not isinstance(ask.get("man"), dict) or _f20_vkey(ask["man"].get("version")) is None \
+            or _f20_vkey(ask["man"]["version"]) <= _f20_vkey(VERSION):
+        path.unlink(missing_ok=True)
+    elif _f20_quiet() and not _F20_TRIAL.exists() and (_ha_active() or not _ha_on()) and _f20_auto_lock.acquire(blocking=False):
+        path.unlink(missing_ok=True)
+        _F20_ANSWER.unlink(missing_ok=True)
+        _f20_th.Thread(target=_f20_all_install, args=(ask["man"],), daemon=True, name="asked-update").start()
+
+
+def _f20_all_lead():
+    """The leader asks the next one, or sends everybody with the same code file back."""
+    lead, pending = _f20_all_pending()
+    now = _f20_time.time()
+    mine = _f20_os.path.realpath(_F20_SRC)
+    for other in pending:
+        asked = lead["asked"].get(other["id"])
+        answer = other.get("answer") if asked else None
+        late = asked and now - asked > _F20_ASK_TIME
+        if answer and answer.get("version") == VERSION and not answer.get("ok"):
+            why = "%s on port %s: %s" % (other["name"], other["port"], answer.get("why") or "it did not work")
+            lead["failed"][other["id"]] = why
+            _f20_jwrite(_F20_LEAD, lead)
+            _f20_auto_note(problem="Version %s could not be installed on every NOIR of this machine. %s" % (VERSION, why))
+            log_event(_f20_owner_name(), "update.auto", version=VERSION, ok=0, reason=("other: " + why)[:100])
+            if other["src"] == mine:
+                _f20_all_back(why)
+            continue
+        if asked and not late:
+            return                 # one after the other
+        if asked:
+            continue               # it is busy or does not answer; it still finds the ask when it has time
+        _f20_all_write(_f20_all["folder"] / (other["id"] + ".ask"), {"man": lead["man"]})
+        lead["asked"][other["id"]] = now
+        _f20_jwrite(_F20_LEAD, lead)
+        return
+
+
+def _f20_all_back(why):
+    """One file can only be one version. So all that share it take the old one again."""
+    passed = _f20_jread(_F20_PASSED)
+    if not isinstance(passed, dict) or passed.get("to") != VERSION:
+        return
+    old = (Path(passed["snap"]) / "marahome.py").read_bytes()
+    if _f20_hashlib.sha256(old).hexdigest() != passed["old_sha"]:
+        raise ValueError("the saved code was changed")
+    _f20_put_code(old)
+    for other in _f20_all_others():
+        if other["src"] == _f20_os.path.realpath(_F20_SRC) and other["version"] == VERSION:
+            _f20_all_write(_f20_all["folder"] / (other["id"] + ".ask"), {"back": VERSION, "why": why})
+    _f20_go_back(passed, why)
+
+
+def _f20_put_code(code):
+    tmp = _F20_SRC + ".f20old"
+    with open(tmp, "wb") as f:
+        f.write(code)
+        f.flush()
+        _f20_os.fsync(f.fileno())
+    _f20_os.chmod(tmp, 0o644)
+    _f20_os.replace(tmp, _F20_SRC)
+    _f20_fsync_dir(_F20_SRC)
+
+
+def _f20_own_code():
+    """The code that this process runs, even if the file was replaced since."""
+    code = Path(_F20_SRC).read_bytes()
+    if _F20_SHA and _f20_hashlib.sha256(code).hexdigest() != _F20_SHA:
+        with contextlib.suppress(OSError):
+            saved = _F20_RUNNING.read_bytes()
+            if _f20_hashlib.sha256(saved).hexdigest() == _F20_SHA:
+                return saved
+    return code
+
+
+def _f20_all_catch_up():
+    """At the start: another NOIR replaced the shared file and asked, but this one ended before it could
+    update properly. So it does now what an update does before the restart: a snapshot and a trial."""
+    try:
+        folder = _f20_all_folder()
+        path = folder and folder / (_F20_ID + ".ask")
+        ask = _f20_jread(path) if path and path.exists() and _F20_RUNNING.exists() and not _F20_TRIAL.exists() else None
+        if not isinstance(ask, dict) or not isinstance(ask.get("man"), dict) or ask["man"]["files"][0]["sha256"] != _F20_SHA:
+            return
+        old = _F20_RUNNING.read_bytes()
+        old_sha = _f20_hashlib.sha256(old).hexdigest()
+        if old_sha == _F20_SHA:
+            return
+        stamp = _f20_dt.now().strftime("%Y%m%dT%H%M%SZ")
+        snap, err = _f20_snapshot(stamp, old)
+        if err:
+            log.error("no snapshot before the first start of %s: %s", VERSION, err)
+            return
+        path.unlink(missing_ok=True)
+        _f20_jwrite(_F20_TRIAL, {"stamp": stamp, "from": "the version before", "to": VERSION, "starts": 0, "snap": str(snap),
+                                 "old_sha": old_sha, "new_sha": _F20_SHA, "asked": True})
+    except Exception:
+        log.exception("the check for a shared code file failed")
+
+
+def _f20_all_start():
+    import fcntl
+    try:
+        if not _F20_RUNNING.exists() or _f20_hashlib.sha256(_F20_RUNNING.read_bytes()).hexdigest() != _F20_SHA:
+            code = Path(_F20_SRC).read_bytes()
+            if _f20_hashlib.sha256(code).hexdigest() == _F20_SHA:
+                tmp = _F20_RUNNING.with_suffix(".new")
+                tmp.write_bytes(code)
+                _f20_os.replace(tmp, _F20_RUNNING)
+        folder = _f20_all_folder()
+        if folder is None:
+            return
+        lock = open(folder / (_F20_ID + ".lock"), "ab")       # stays open: it shows the others that this one runs
+        for attempt in range(20):                             # another one may be looking at it just now
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if attempt == 19:
+                    raise
+                _f20_time.sleep(0.05)
+    except Exception as err:
+        log.warning("other NOIR on this machine are not updated together with this one: %s", err)
+        return
+    _f20_all.update(folder=folder, lock=lock)
+
+    def loop():
+        while True:
+            try:
+                _f20_all_tell()
+                _f20_all_asked()
+                if not _F20_TRIAL.exists() and not (_ha_on() and _ha_rolling()):
+                    _f20_all_lead()
+            except Exception:
+                log.exception("looking after the other NOIR on this machine failed")
+            _f20_time.sleep(_F20_ALL_TICK)
+    _f20_th.Thread(target=loop, daemon=True, name="all-noir").start()
+
+
+def _f20_all_status():
+    if not _f20_all["folder"]:
+        return None
+    lead = _f20_jread(_F20_LEAD)
+    lead = lead if isinstance(lead, dict) and lead.get("version") == VERSION else {"failed": {}}
+    return [{"name": o["name"], "port": o["port"], "version": o["version"], "same": o["src"] == _f20_os.path.realpath(_F20_SRC),
+             "together": bool(o.get("together")), "busy": bool(o.get("busy")), "failed": lead["failed"].get(o["id"], "")} for o in _f20_all_others()]
 
 
 def _f20_security_off(h, u, d):
@@ -34294,6 +34622,7 @@ def _f20_route_status(h):
     h._json(200, {"enabled": _f20_enabled(), "url": _f20_manifest_url(),
                   "security": _f20_security_on(), "auto": get_setting("update_auto", "0", _f20_owner_name()) == "1",
                   "wait": _f20_number("update_wait_days", 3, 0, 365), "keep": _f20_keep(), "problem": _f20_problem(),
+                  "together": _f20_together(), "others": _f20_all_status(),
                   "lan": _f20_lan_ok(), "xorigin": _f20_xorigin_ok(),
                   "current": VERSION, "build_sha": DAEMON_BUILD_SHA[:12],
                   "key_source": ksrc, "key_fp": kfp,
@@ -34325,7 +34654,7 @@ def _f20_route_post(h, path):
     if path == "/api/update/config":
         fields = []
         for key, skey in (("enabled", "update_enabled"), ("lan", "update_allow_lan"),
-                          ("xorigin", "update_allow_xorigin")):
+                          ("xorigin", "update_allow_xorigin"), ("together", "update_together")):
             if key in d:
                 if not isinstance(d[key], bool):
                     h._json(400, {"error": key + " must be true/false"})
@@ -34422,7 +34751,11 @@ def _f20_route_post(h, path):
                 return
             h._json(200, {"ok": True, "rotation": res})
             return
+        if not _f20_all_begin():
+            h._json(409, {"error": "another NOIR on this machine is being updated right now; try again when it is done"})
+            return
         if _ha_on():
+            _f20_all_end()
             try:
                 _ha_roll_start(man, summ["version"])
             except _HaError as err2:
@@ -34432,6 +34765,7 @@ def _f20_route_post(h, path):
             return
         err2, info = _f20_prepare(man, summ)
         if err2:
+            _f20_all_end()
             h._json(400, {"error": err2})
             return
         try:
@@ -34753,6 +35087,16 @@ does not update. You choose how many snapshots stay.</li>
 you installed the new one with the button. The databases stay as they are, so nothing gets lost. Only if the old version cannot
 start with them either, NOIR also puts back the copies from just before the update. The changed databases are then kept in the
 folder of the snapshot. A line on your chat page tells you what happened.</p>
+<h2>Several NOIR on one machine</h2>
+<p>One update covers all of them. The NOIR that was updated first asks the others, one after the other, when its new version works.
+Each checks the signature itself, waits until nobody needs it, makes its own snapshot and comes back by itself if the new version
+does not work. This also happens for a NOIR that does not look for updates itself. Turn "Update all NOIR on this machine" off in
+the ones that should stay out of it; they still get their own security updates.</p>
+<p>If several use the <b>same code file</b>, they can only have one version. When the new one fails for one of them, all of them go back.</p>
+<p>They find each other in the folder <code>.local/state/noir</code> of the user they run as. If they run as different users, or may not
+write there, give all of them <code>NOIR_SIBLINGS=/some/folder</code> that they can write. <code>NOIR_SIBLINGS=off</code> turns it off.
+Put only users into that folder's group that you trust to start an update.</p>
+<p>Two servers (high availability) are updated together in any case.</p>
 <h2>What the fetch sends out</h2>
 <p>Nothing about you: one HTTPS GET of a small JSON file (plus file GETs when you press Download), with a
 plain User-Agent. No identifiers, no telemetry. While security updates or automatic updates are on, it happens every six
@@ -38373,6 +38717,7 @@ def main():
     if {"--ha-join", "--ha-status", "--ha-forget"} & set(sys.argv[1:]):
         sys.exit(_ha_cli(sys.argv[1:]))
     if not {"--update-check", "--update-install", "--reset-password", "--reset-second-step"} & set(sys.argv[1:]):
+        _f20_all_catch_up()
         _f20_trial_boot()
         _f20_trial_watch()   # before anything that could hang
         _f22_boot()
@@ -38398,6 +38743,7 @@ def main():
     _f18_start()  # F18 scheduler (daemon thread, never kills boot)
     _f20_init()     # F20 updater dirs (0700)
     _f20_boot_reconcile()  # B14 (0.6w): finish/discard an interrupted swap BEFORE any welcome stamp
+    _f20_all_start()
     _f20_boot_note()  # F20: stamp post-update boot; welcome gate reads the marker
 
     def _sighup(_s, _f):

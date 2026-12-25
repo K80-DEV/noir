@@ -263,6 +263,17 @@ downgrades unless overridden from the CLI (`--update-install --force`).
 > ferry below — that is by design; the daemon does not rename the floor it is
 > standing on.
 
+### Several NOIR on one machine
+The one that is updated first asks the others, one after the other. Each checks
+the signature, makes its own snapshot and comes back by itself on a failure. If
+they share one code file and the new version fails for one, all of them go back.
+They find each other in `~/.local/state/noir` of the user they run as. With
+different users, or a home folder they cannot write (`ProtectHome=` and similar),
+set `Environment=NOIR_SIBLINGS=/some/folder` in every unit, a folder that all of
+them can write. Settings → Updates lists who was found. A NOIR whose data is below
+the folder for temporary files (as in the tests) stays out of it, unless
+`NOIR_SIBLINGS` is set.
+
 ### Publishing a release
 
 An update brings one file, so the connectors have to be inside it:
