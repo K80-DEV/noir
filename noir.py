@@ -5345,12 +5345,15 @@ def _cs_render(r):
     err = (r.stderr or "")[:CS_ERR_CAP] if isinstance(r.stderr, str) else ""
     return "exit_code: %s\nstdout: %s\nstderr: %s" % (r.returncode, out, err)
 
+# Logins that NOIR itself uses. No tool can use or list them.
+_VAULT_OWN = ("vaultwarden-login", "backup-nextcloud")
+
 def vault_list(username):
     """Names/types/sizes of this user's vault entries. Values never leave."""
     with sqlite3.connect(DB_PATH) as db:
         rows = db.execute("SELECT name, vtype, bytes, updated FROM vault"
                           " WHERE username=? ORDER BY name", (username,)).fetchall()
-    rows = [row for row in rows if row[0] != "vaultwarden-login"]
+    rows = [row for row in rows if row[0] not in _VAULT_OWN]
     more = _vw_lines(username)
     if not rows:
         return "\n".join(["Vault is empty for this user."] + more)
@@ -5364,8 +5367,8 @@ def _cs_secret(username, name, use):
     """vault_use for a name that the AI gave: an entry here, or "vaultwarden:NAME"."""
     if name.startswith("vaultwarden:"):
         return _vw_use(username, name[12:], use)
-    if name == "vaultwarden-login":
-        raise RuntimeError("this entry opens Vaultwarden and is only for NOIR itself")
+    if name in _VAULT_OWN:
+        raise RuntimeError("this entry is only for NOIR itself")
     return vault_use(username, name, use)
 
 def _ssh_run(username, args):
@@ -6831,7 +6834,7 @@ def _cx():
         import importlib.util
         folder = _cx_folder()
         parts = []
-        for name in ("engine", "net", "mail"):
+        for name in ("engine", "net", "mail", "away"):
             path = os.path.join(folder, name + ".py")
             if not os.path.isfile(path):
                 raise RuntimeError("the folder connectors is missing next to %s" % os.path.basename(__file__))
@@ -6839,8 +6842,8 @@ def _cx():
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             parts.append(module)
-        parts[2].net = parts[1]
-        _CX_LOADED["mail"] = parts[2]
+        parts[2].net = parts[3].net = parts[1]
+        _CX_LOADED["mail"], _CX_LOADED["away"] = parts[2], parts[3]
         _CX_LOADED["all"] = (parts[0].Catalogue(folder), parts[0], parts[1])
     return _CX_LOADED["all"]
 
@@ -6848,6 +6851,11 @@ def _cx():
 def _cx_mail():
     _cx()
     return _CX_LOADED["mail"]
+
+
+def _cx_away():
+    _cx()
+    return _CX_LOADED["away"]
 
 
 def _cx_saved(username):
@@ -8691,6 +8699,10 @@ def _f18_loop():
             _f22_auto_tick()
         except Exception:
             log.exception("automatic backup tick failed (continuing)")
+        try:
+            _away_tick()
+        except Exception:
+            log.exception("backup copy tick failed (continuing)")
         try:
             _f20_auto_tick()
         except Exception:
@@ -11002,6 +11014,8 @@ def _f22_problem():
     config = _f22_auto_load()
     if config.get("enabled") and config.get("last_error"):
         return "The last automatic backup failed: " + config["last_error"]
+    if _away_waiting(config) and (config.get("away_last") or {}).get("failed", 0) >= 3:
+        return "The backups do not reach Nextcloud: " + config["away_last"]["error"]
     return None
 
 
@@ -11025,7 +11039,8 @@ def _f22_auto_status():
         same_disk=not config.get("other_disk", False), files=_f22_auto_list(config),
         next=_f22_auto_slot(config, now, True) if config.get("enabled") else None,
         zone=get_setting("timezone", "", DAEMON_OWNER) or _server_zone_name(), restore=restore,
-        staged={k: staged.get(k) for k in ("created", "src_version", "bytes")} if staged else None)
+        staged={k: staged.get(k) for k in ("created", "src_version", "bytes")} if staged else None,
+        away=_away_status(config))
     return status
 
 
@@ -11114,6 +11129,201 @@ def _f22_api_auto_file(h):
         h.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
         h.end_headers()
         _f22_shutil.copyfileobj(source, h.wfile, F22_FRAME)
+
+
+# --- Copies of the automatic backups in the owner's Nextcloud --------------------
+# The newest backup is sent when it is not there yet. That is all there is to remember: a copy that
+# broke off goes on later, and a server that was off sends what is missing. The app password is in
+# the vault. The files are encrypted with the backup password before they leave.
+_AWAY_LOGIN = "backup-nextcloud"    # vault entry; see _VAULT_OWN
+_AWAY_RETRY = 3600
+_AWAY_SIGN_IN = 1200                # Nextcloud keeps a sign-in open for 20 minutes
+_away_active = Lock()               # one copy at a time
+_away_now = {}                      # what is being sent
+_away_pending = {}                  # the sign-in that waits for the browser
+
+
+def _away_waiting(config):
+    """The newest backup if it is not in Nextcloud yet, else None."""
+    if not (config.get("away") or {}).get("on"):
+        return None
+    newest = next((x for x in _f22_auto_list(config) if x["own"]), None)
+    return newest if newest and newest["name"] != (config.get("away_last") or {}).get("name") else None
+
+
+def _away_pin(address):
+    """nc_ip_pin, when the Nextcloud is the one that it was made for."""
+    host = urllib.parse.urlsplit(address).hostname
+    for c in _cx_list(DAEMON_OWNER):
+        if c["id"] == "nextcloud" and urllib.parse.urlsplit(c["address"]).hostname == host:
+            return (get_setting("nc_ip_pin", "", DAEMON_OWNER) or "").strip()
+    return ""
+
+
+def _away_cloud(away, use):
+    return vault_use(DAEMON_OWNER, _AWAY_LOGIN, lambda password: use(_cx_away().Cloud(
+        away["address"], away["login"], password, away["uid"], away["trusted"], _away_pin(away["address"]))))
+
+
+def _away_copy(config, backup):
+    """Sends one backup, and then deletes this server's oldest ones there. Returns how many."""
+    away = config["away"]
+
+    def told(sent, size):
+        _away_now.update(name=backup["name"], sent=sent, bytes=size)
+
+    def work(cloud):
+        told(0, backup["bytes"])
+        with open(Path(config["folder"]) / backup["name"], "rb") as source:
+            cloud.send(source, away["folder"], backup["name"], told)
+        if backup["incomplete"]:
+            return 0     # the older ones have the passwords that this one lacks
+        own = sorted((n for n in cloud.files(away["folder"]) if (_F22_AUTO_NAME.fullmatch(n) or [0, 0])[1] == config["id"]), reverse=True)
+        for name in own[away["keep"]:]:
+            cloud.delete(away["folder"], name)
+        return len(own[away["keep"]:])
+    return _away_cloud(away, work)
+
+
+def _away_run(backup):
+    """The caller holds _away_active."""
+    config = _f22_auto_load()
+    last = config.get("away_last") or {}
+    try:
+        try:
+            removed = _away_copy(config, backup)
+            result = {"name": backup["name"], "ok": time.time(), "bytes": backup["bytes"]}
+            log_event(DAEMON_OWNER, "backup.copy", ok=1, bytes=backup["bytes"], removed=removed)
+        except Exception as e:
+            known = isinstance(e, (ValueError, OSError, RuntimeError, _cx_away().AwayError))
+            log.warning("the copy of a backup failed: %s", e if known else type(e).__name__)
+            reason = str(e) if known else type(e).__name__
+            result = dict(last, error=reason, error_at=time.time(), failed=last.get("failed", 0) + 1, tried=backup["name"])
+            log_event(DAEMON_OWNER, "backup.copy", ok=0, reason=reason[:100])
+        now = _f22_auto_load().get("away") or {}
+        if (now.get("address"), now.get("uid"), now.get("folder")) == tuple(config["away"][k] for k in ("address", "uid", "folder")):
+            _f22_auto_update(away_last=result)      # else another place was chosen meanwhile
+    finally:
+        _away_now.clear()
+        _away_active.release()
+
+
+def _away_start(backup):
+    if not _away_active.acquire(blocking=False):
+        return False
+    Thread(target=_away_run, args=(backup,), daemon=True, name="backup-copy").start()
+    return True
+
+
+def _away_tick():
+    config = _f22_auto_load()
+    backup = _away_waiting(config)
+    last = config.get("away_last") or {}
+    if backup and (last.get("tried") != backup["name"] or time.time() - last["error_at"] >= _AWAY_RETRY):
+        _away_start(backup)
+
+
+def _away_status(config):
+    away, last = config.get("away"), config.get("away_last") or {}
+    if not away:
+        return None
+    return dict({k: away[k] for k in ("address", "login", "folder", "keep", "on")}, now=dict(_away_now) or None,
+                waiting=_away_waiting(config) is not None, last=last)
+
+
+def _away_connect(address, trusted, login, password):
+    """Tries the login, makes the folder and saves both."""
+    cloud = _cx_away().Cloud(address, login, password, "", trusted, _away_pin(address))
+    uid, old = cloud.who(), _f22_auto_load().get("away") or {}
+    same = (old.get("address"), old.get("uid")) == (address, uid)
+    folder = old["folder"] if same else "NOIR/Server"
+    cloud.make(folder)
+    _vault_seal(DAEMON_OWNER, _AWAY_LOGIN, "login", password)
+    _f22_auto_update(away={"address": address, "trusted": trusted, "login": login, "uid": cloud.uid, "folder": folder,
+                           "keep": old.get("keep", 7), "on": True},
+                     away_last=dict(_f22_auto_load().get("away_last") or {}, failed=0, tried="") if same else {})
+    log_event(DAEMON_OWNER, "backup.copy_connected")
+
+
+def _away_api(h):
+    if _f22_guard(h) is None:
+        return
+    body = h._json_object_body(8192)
+    if body is None:
+        return
+    try:
+        cloud = _cx_away()
+        status, reply = _away_do(cloud, body)
+    except (_cx()[2].NetError, cloud.AwayError, ValueError, RuntimeError) as e:
+        status, reply = 400, {"error": str(e)}
+    h._json(status, reply)
+
+
+def _away_do(cloud, body):
+    op, config = body.get("op"), _f22_auto_load()
+    if op == "connect":
+        if "key" not in config:
+            raise ValueError("turn automatic backups on and save first")
+        if _vault_master_key() is None:
+            raise ValueError("the vault is locked, so the login cannot be saved")
+        address, net = cloud.address(body.get("address")), _cx()[2]
+        pin = _away_pin(address)
+        p = urllib.parse.urlsplit(address)
+        trusted = ""
+        if p.scheme == "http":
+            net.dial(p.hostname, p.port or 80, False, pin)
+        else:
+            trusted = _cx_certificate(net, address, pin) or ""
+            if trusted and body.get("certificate") != trusted:
+                return 409, {"certificate": trusted, "host": p.hostname}
+        login, password = str(body.get("login") or "").strip(), str(body.get("password") or "").strip()
+        if login or password:
+            _away_connect(address, trusted, login, password)
+            return 200, _f22_auto_status()
+        page, token = cloud.sign_in(address, trusted, pin)
+        _away_pending.clear()
+        _away_pending.update(address=address, trusted=trusted, token=token, until=time.time() + _AWAY_SIGN_IN)
+        return 200, {"open": page}
+    if op == "wait":
+        waiting = dict(_away_pending)
+        if not waiting or time.time() > waiting["until"]:
+            raise ValueError("the sign-in took too long. Start again")
+        found = cloud.signed_in(waiting["address"], waiting["token"], waiting["trusted"], _away_pin(waiting["address"]))
+        if found is None:
+            return 200, {"waiting": True}
+        _away_pending.clear()
+        _away_connect(waiting["address"], waiting["trusted"], *found)
+        return 200, _f22_auto_status()
+    away = config.get("away")
+    if not away:
+        raise ValueError("no Nextcloud is connected")
+    if op == "save":
+        keep, folder = body.get("keep"), cloud.folder(body.get("folder"))
+        if type(keep) is not int or not 1 <= keep <= 365:
+            raise ValueError("the number of backups to keep must be 1 to 365")
+        if folder != away["folder"]:
+            _away_cloud(away, lambda c: c.make(folder) and None)
+        _f22_auto_update(away=dict(away, keep=keep, folder=folder, on=body.get("on") is True),
+                         away_last=config.get("away_last") if folder == away["folder"] else {})
+    elif op == "send":
+        backup = _away_waiting(config)
+        if backup is None:
+            raise ValueError("the newest backup is there already" if away["on"] else "copies are turned off")
+        if not _away_start(backup):
+            return 409, {"error": "a copy is already being sent"}
+    elif op == "remove":
+        note = ""
+        try:
+            _away_cloud(away, lambda c: c.forget())
+        except (cloud.AwayError, RuntimeError) as e:
+            note = "Delete the app password in Nextcloud yourself (Settings, Security): " + str(e)
+        _cst_unseal(DAEMON_OWNER, _AWAY_LOGIN)
+        _f22_auto_update(away=None, away_last=None)
+        log_event(DAEMON_OWNER, "backup.copy_removed")
+        return 200, dict(_f22_auto_status(), note=note)
+    else:
+        raise ValueError("unknown request")
+    return 200, _f22_auto_status()
 
 
 # --- Restore from the website ----------------------------------------------------
@@ -11860,8 +12070,8 @@ HELP_BODIES = {
 <dl>
 <dt>Level 1 - Local only <span class="tag">default, what runs today</span></dt>
 <dd>Conversations, settings and vault ciphertext live in this instance's database on NOIR. The master key lives on the key server. Who can read your data: you, and whoever has root on those two machines. Full stop.</dd>
-<dt>Level 2 - Credentials + exports sync to Nextcloud <span class="tag plan">PLANNED - not shipped in this build</span></dt>
-<dd>Portable <b>copies</b>: vault ciphertext as CV1 files and export ZIPs appear in your Nextcloud. The master key never travels, so every copy is inert ciphertext. Filenames/entry names are visible unless wrapped.</dd>
+<dt>Level 2 - Encrypted backups in your Nextcloud <span class="tag">optional, the owner turns it on in Settings, Backups</span></dt>
+<dd>Every automatic backup is also sent to a folder in the owner's Nextcloud. It is encrypted with the backup password before it leaves, so whoever can read that Nextcloud sees only when it was made and how large it is. The app password for Nextcloud is sealed in the vault, and no tool of the AI can use it. Whoever takes over this server could delete the copies, but Nextcloud keeps deleted files in its trash for a while.</dd>
 <dt>Level 3 - Full data replica <span class="tag plan">PLANNED - not shipped in this build</span></dt>
 <dd>Memory files, exports and optionally settings replicate to Nextcloud. This tier gets the loud warning below, because your conversations and memory become readable by everyone who can read your Nextcloud.</dd>
 </dl>
@@ -23523,6 +23733,30 @@ body{padding-left:276px}
   <div id="abList"></div>
   </div>
   <div class="card" data-sec="owner">
+  <h2>Copy in Nextcloud</h2>
+  <p class="hint" style="margin-top:0">NOIR also sends every automatic backup to your Nextcloud, so you still have it when this server is broken or stolen. The files are encrypted before they leave, and Nextcloud cannot read them.</p>
+  <div id="awNew">
+  <div class="hint" id="awNeed">Turn automatic backups on first.</div>
+  <div class="taskField"><label for="awAddress">Address of your Nextcloud</label><input id="awAddress" type="text" placeholder="cloud.example.org" autocomplete="off" spellcheck="false"></div>
+  <details><summary>Use an app password instead of signing in</summary>
+  <div class="taskField"><label for="awLogin">User name</label><input id="awLogin" type="text" autocomplete="off" spellcheck="false"></div>
+  <div class="taskField"><label for="awPw">App password</label><input id="awPw" type="password" autocomplete="off"></div>
+  </details>
+  <div class="hint">Best is a Nextcloud user that is only for NOIR, because an app password can open everything that its user has.</div>
+  <div class="saveRow"><button class="btn" id="awConnect">Connect</button><a class="btn alt" id="awOpen" target="_blank" rel="noopener noreferrer" style="display:none">Open Nextcloud</a></div>
+  </div>
+  <div id="awSet" hidden>
+  <div class="hint" id="awWho"></div>
+  <label class="check"><input id="awOn" type="checkbox"> Send new backups</label>
+  <div class="taskField"><label for="awFolder">Folder in Nextcloud</label><input id="awFolder" type="text" autocomplete="off" spellcheck="false"></div>
+  <div class="taskField"><label for="awKeep">How many to keep there</label><input id="awKeep" type="number" min="1" max="365" style="width:6em"></div>
+  <div class="saveRow"><button class="btn" id="awSave">Save</button><button class="btn alt" id="awSend">Send now</button><button class="btn risk" id="awRemove">Disconnect</button></div>
+  <div class="hint" id="awState"></div>
+  </div>
+  <span class="status" id="awMsg" role="status"></span>
+  <div class="hint">To restore on a new server, download the file in Nextcloud and choose it below under Restore. You need the backup password.</div>
+  </div>
+  <div class="card" data-sec="owner">
   <h2>Backup to this device</h2>
   <p class="hint" style="margin-top:0">Saves all accounts, chats, memory, secrets, settings and profile pictures in one encrypted file. Not included: logs, and this server's HTTPS certificate and vault key (the vault's contents are). There is no size limit. <b>The password is the only key</b>: without it the backup is lost. Keep the file off this machine.</p>
   <div class="taskField"><label for="f22ExpPw">New backup password</label><input id="f22ExpPw" type="password" placeholder="at least 14 characters" autocomplete="new-password"></div>
@@ -23629,8 +23863,74 @@ body{padding-left:276px}
       }
       shape();
       clearTimeout(polling);
-      if (j.running) polling = setTimeout(load, 2000);
+      if (!awFilled || !j.away) awFill(j.away);
+      awShow(j);
+      if (j.running || (j.away && (j.away.now || (j.away.waiting && !j.away.last.error)))) polling = setTimeout(load, 2000);
     }
+    var awFilled = false, awTimer = null;
+    function aw(t){ el('awMsg').textContent = t; }
+    function awFill(a) {
+      awFilled = !!a;
+      el('awSet').closest('.card').classList.remove('unsaved');
+      if (!a) return;
+      el('awOn').checked = a.on; el('awFolder').value = a.folder; el('awKeep').value = a.keep;
+    }
+    function awShow(j) {
+      var a = j.away, t = [];
+      el('awNew').hidden = !!a; el('awSet').hidden = !a;
+      el('awNeed').hidden = j.has_password; el('awConnect').disabled = !j.has_password;
+      if (!a) return;
+      el('awWho').textContent = 'Connected with ' + a.address + ' as ' + a.login + '.';
+      var bad = a.waiting && a.last.error && !a.now;
+      if (a.now) t.push('Sending: ' + size(a.now.sent) + ' of ' + size(a.now.bytes) + '...');
+      else if (bad) t.push('FAILED ' + when(a.last.error_at) + ': ' + a.last.error + '. NOIR tries again every hour.');
+      else if (a.waiting) t.push('The newest backup is sent in a moment.');
+      if (a.last.ok) t.push('Last copy: ' + when(a.last.ok) + ' (' + size(a.last.bytes) + ').');
+      el('awState').textContent = t.join(' ');
+      el('awState').style.color = bad ? 'var(--red, #ff6b6b)' : '';
+      el('awSend').disabled = !a.waiting || !!a.now;
+    }
+    async function awAsk(body, fresh) {
+      aw('');
+      try { var j = await ask('away', body); if (fresh) awFilled = false; show(j); aw(j.note || (body.op === 'save' ? 'Saved' : '')); return j; }
+      catch(e) { aw(String(e)); }
+    }
+    function awWait() {
+      awTimer = setTimeout(async function(){
+        try {
+          var j = await ask('away', { op: 'wait' });
+          if (j.waiting) { awWait(); return; }
+          el('awOpen').style.display = 'none'; awFilled = false; show(j); aw('Connected');
+        } catch(e) { el('awOpen').style.display = 'none'; aw(String(e)); }
+      }, 3000);
+    }
+    el('awConnect').onclick = async function(){
+      clearTimeout(awTimer);
+      el('awOpen').style.display = 'none';
+      var body = { op: 'connect', address: el('awAddress').value, login: el('awLogin').value, password: el('awPw').value };
+      aw('Connecting...');
+      try {
+        for (;;) {
+          var r = await fetch('api/backup/away', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+          var j = await r.json().catch(function(){ return {}; });
+          if (r.status !== 409 || !j.certificate) break;
+          if (!confirm('This server does not know the certificate of ' + j.host + '. That is normal if you made it yourself.\\n\\nFingerprint (SHA-256):\\n' + j.certificate + '\\n\\nTrust exactly this certificate?')) { aw('Not connected'); return; }
+          body.certificate = j.certificate;
+        }
+        if (!r.ok) throw j.error || ('HTTP ' + r.status);
+        el('awPw').value = '';
+        if (!j.open) { awFilled = false; show(j); aw('Connected'); return; }
+        if (!/^https?:\\/\\//.test(j.open)) throw 'Nextcloud gave no page to open';
+        el('awOpen').href = j.open; el('awOpen').style.display = '';
+        aw('Open Nextcloud and allow the access there. This page notices it by itself.');
+        awWait();
+      } catch(e) { aw(String(e)); }
+    };
+    el('awSave').onclick = function(){ awAsk({ op: 'save', on: el('awOn').checked, folder: el('awFolder').value, keep: +el('awKeep').value }, true); };
+    el('awSend').onclick = function(){ awAsk({ op: 'send' }); };
+    el('awRemove').onclick = function(){
+      if (confirm('Disconnect Nextcloud? The backups that are there stay.')) awAsk({ op: 'remove' }, true);
+    };
     async function load(first) {
       try { var j = await ask('auto'); if (first === true) fill(j); show(j); } catch(e) { el('abMsg').textContent = 'Could not load: ' + e; }
     }
@@ -30128,6 +30428,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _vw_body = self._json_object_body(16384)
             if _vw_body is not None:
                 _vw_api(self, _vw_body)
+        elif path == "/api/backup/away":
+            _away_api(self)
         elif path == "/api/backup/auto/run":
             _f22_api_auto_run(self)
         elif path == "/api/backup/auto/delete":
@@ -35478,6 +35780,9 @@ LOG_CATALOG["tier1.copy_write"] = ("basic", "info", "Tier-1 copy created or save
 # invent a code, register it here, or the honesty page is lying.
 LOG_CATALOG["backup.export"] = ("basic", "info", "A backup export bundle was produced (bundle contents never logged)", "bytes, parts, uploads, vault_sealed, vault_skipped, files_skipped, via")
 LOG_CATALOG["backup.import"] = ("basic", "warning", "A staged backup import replaced live trees (snapshot kept when asked)", "snapshot, users, conversations, vault_resealed, replaced, pruned")
+LOG_CATALOG["backup.copy"] = ("basic", "info", "A backup was sent to the owner's Nextcloud, or that failed (contents never logged)", "ok, bytes, removed, reason")
+LOG_CATALOG["backup.copy_connected"] = ("basic", "info", "The owner connected a Nextcloud for copies of the backups", "")
+LOG_CATALOG["backup.copy_removed"] = ("basic", "info", "The owner disconnected the Nextcloud for copies of the backups", "")
 LOG_CATALOG["backup.auto"] = ("basic", "info", "An automatic backup was made or failed (contents never logged)", "ok, bytes, removed, reason")
 LOG_CATALOG["backup.restore"] = ("basic", "warning", "The owner started a restore from the website", "source, created, src_version")
 LOG_CATALOG["backup.stage"] = ("basic", "info", "A backup bundle was staged for review (nothing applied yet)", "bytes, parts, created, src_version, via")
