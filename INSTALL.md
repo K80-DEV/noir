@@ -288,7 +288,7 @@ Help → Two servers explains all choices. In short:
    (`NOIR_HA_PORT` and `NOIR_HA_HOST` change the port and the address it
    listens on; the default is every address of the machine).
 3. First server: make a code. Second server: enter it, or with NOIR stopped
-   `python3 cairn.py --ha-join CODE 10.0.0.2 192.168.1.12`.
+   `python3 cairn.py --ha-join CODE 192.0.2.2 192.0.2.112`.
 4. The witness on a third device: `witness/README.md`.
 5. One address for both: a proxy that asks `/health/active`, a shared address
    (`AmbientCapabilities=CAP_NET_ADMIN` in the service), or your own program.

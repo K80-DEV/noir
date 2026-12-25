@@ -23328,7 +23328,7 @@ body{padding-left:276px}
   <div id="haProblem" class="status" role="alert" style="color:var(--warn,#ff6b6b)"></div>
   <div id="haOff">
     <div class="row"><label for="haName">Name of this server</label><input id="haName" maxlength="40"></div>
-    <div class="row"><label for="haAddr">Addresses of this server, fastest first</label><input id="haAddr" placeholder="10.0.0.1 192.168.1.10"></div>
+    <div class="row"><label for="haAddr">Addresses of this server, fastest first</label><input id="haAddr" placeholder="192.0.2.1 192.0.2.20"></div>
     <div class="hint">For example the direct cable first, then the network. They use port <span id="haPort"></span>. Only for your own network or VPN.</div>
     <h3>This server has the data</h3>
     <div class="row"><button type="button" class="btn" id="haCode">Make a code for the second server</button></div>
@@ -23349,13 +23349,13 @@ body{padding-left:276px}
       <div class="row"><label for="haSafe">Saving</label><select id="haSafe"><option value="0">Fast: answer at once, copy right after</option><option value="1">Safe: answer when both servers have saved</option></select></div>
       <div class="row"><label for="haTake">If the active server fails</label><select id="haTake"><option value="manual">I press a button</option><option value="auto">The other one takes over by itself</option></select></div>
       <div class="row"><label for="haAfter">Seconds without an answer before that</label><input id="haAfter" type="number" min="5" max="600"></div>
-      <div class="row"><label for="haWitness">Witness (address:port)</label><input id="haWitness" placeholder="192.168.1.1:8472"></div>
+      <div class="row"><label for="haWitness">Witness (address:port)</label><input id="haWitness" placeholder="192.0.2.11:8472"></div>
       <div class="hint">A tiny program on a third device, for example your firewall. It prevents that both servers think the other one is gone.
         <button type="button" class="btn alt" id="haWitnessKey">Show its key</button></div>
       <pre id="haWitnessText" style="display:none;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
       <label class="check"><input type="checkbox" id="haLast"> Also take over when the witness is silent, if one of these devices still answers</label>
-      <div class="row"><input id="haDevices" placeholder="192.168.1.1 192.168.1.20:443" aria-label="Devices"></div>
-      <div class="row"><label for="haAddress">Shared address</label><input id="haAddress" placeholder="192.168.1.50/24"></div>
+      <div class="row"><input id="haDevices" placeholder="192.0.2.11 192.0.2.30:443" aria-label="Devices"></div>
+      <div class="row"><label for="haAddress">Shared address</label><input id="haAddress" placeholder="192.0.2.50/24"></div>
       <div class="hint">It always belongs to the active server. Leave it empty if a proxy or DNS does this.</div>
       <div class="row"><label for="haHook">Program to start after a change</label><input id="haHook" placeholder="/usr/local/bin/on-noir-change"></div>
       <div class="row"><label for="haPrefer">Usually active</label><select id="haPrefer"><option value="0">Whichever is active now</option><option value="1"></option><option value="2"></option></select></div>
@@ -35133,7 +35133,7 @@ _HA_SETTINGS = {
     "tell": True,           # tell the AI about the failure in those tasks
     "repair": 3,            # runs of a task that is only for failures, per failure
     "only_one": False,      # without contact, only the server that the witness names may save
-    "address": "",          # shared address, like 192.168.1.50/24
+    "address": "",          # shared address, like 192.0.2.50/24
     "hook": "",             # a program that is started with "active" or "standby"
 }
 
@@ -37323,12 +37323,12 @@ def _ha_change(values):
             raise _HaError("takeover must be manual or auto")
         if key == "witness" and value:
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,253}(:\d{1,5})?", value):
-                raise _HaError("the witness must be an address, like 192.168.1.1:8472")
+                raise _HaError("the witness must be an address, like 192.0.2.11:8472")
             value = value if ":" in value else value + ":8472"
         if key == "address" and value and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}/([12]?\d|3[0-2])", value):
-            raise _HaError("the shared address must look like 192.168.1.50/24")
+            raise _HaError("the shared address must look like 192.0.2.50/24")
         if key == "devices" and (len(value) > 10 or any(not isinstance(d, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:_-]{0,253}", d) for d in value)):
-            raise _HaError("the devices must be addresses, like 192.168.1.1 or 192.168.1.2:443")
+            raise _HaError("the devices must be addresses, like 192.0.2.11 or 192.0.2.12:443")
         if key == "hook" and value and not (os.path.isabs(value) and os.access(value, os.X_OK)):
             raise _HaError("%s is not a program that NOIR may start on this server" % value)
         out[key] = value
@@ -37489,7 +37489,7 @@ Not copied: the vault key, certificates, the log of events and the plan for auto
 <p>Choose one of these:</p>
 <ul>
 <li><b>A proxy</b>, such as Caddy or HAProxy, in front of both. <code>/health/active</code> answers 200 only on the active server.
-In Caddy: <code>reverse_proxy 10.0.0.1:8470 10.0.0.2:8470 { lb_policy first
+In Caddy: <code>reverse_proxy 192.0.2.1:8470 192.0.2.2:8470 { lb_policy first
 health_uri /health/active
 health_interval 2s }</code></li>
 <li><b>A shared address</b> that NOIR moves. It needs the right to change addresses: in the systemd service
