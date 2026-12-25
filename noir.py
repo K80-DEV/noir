@@ -1605,6 +1605,16 @@ You are reaching NOIR over plain HTTP from a non-localhost address. Session cook
 <button type="submit">__BTN__</button>
 <div class="msg" id="msg"></div>
 </form>
+<div id="si2" style="display:none;text-align:left">
+<p style="font-size:14px;line-height:1.5;margin:0" id="si2t"></p>
+<form id="si2f"><label for="si2c">Code</label>
+<input id="si2c" autocomplete="one-time-code" maxlength="30" autocapitalize="none" spellcheck="false">
+<label id="si2r" style="text-transform:none;letter-spacing:0;font-size:13px;display:flex;gap:8px;align-items:center;margin-top:16px"><input type="checkbox" id="si2k" style="width:auto"> Do not ask on this device for 30 days</label>
+<button type="submit">Continue</button></form>
+</div>
+<div id="siKeyBox" style="display:none"><button type="button" id="siKey" style="background:transparent;color:#ff5c76;border:1px solid #ff3b5c">Sign in with a passkey</button></div>
+<p id="siOpen" style="display:none"><a id="siLink" style="display:block;background:#ff3b5c;color:#000;border-radius:10px;padding:14px;font-weight:700;text-decoration:none">Open the NOIR app</a></p>
+<div class="msg" id="siMsg" role="status"></div>
 <p class="alt">__ALT__</p>
 </div>
 <script>
@@ -1626,12 +1636,13 @@ form.addEventListener("submit", async (e) => {
     const r = await fetch(MODE === "signup" ? "api/signup" : "api/login", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify(f)
+      body: JSON.stringify(siApp ? {...f, app: siApp} : f)
     });
     const d = await r.json();
+    if (d.second) { siSecond(d.second); return; }
     if (r.ok) {
       if (MODE === "signup") { show(d.message || "ok", "ok"); form.reset(); }
-      else { location.href = d.redirect || "."; }  // T-A6: server names a target it serves
+      else { siDone(d); }  // T-A6: server names a target it serves
     } else {
       show(d.error || "something went wrong", "err");
     }
@@ -1642,6 +1653,61 @@ form.addEventListener("submit", async (e) => {
     show("request failed - check connection", "err");
   }
 });
+</script>
+<script>
+/* Second step, passkeys, and signing in for the app (it opens this page with ?app=...&state=...). */
+var siApp = null, siState = "", siTicket = "";
+(function () {
+  if (MODE !== "login") return;
+  var $ = function (i) { return document.getElementById(i); }, q = new URLSearchParams(location.search);
+  if (/^[A-Za-z0-9_-]{43}$/.test(q.get("app") || "")) {
+    siApp = q.get("app"); siState = q.get("state") || "";
+    document.querySelector("h1").textContent = "Sign in to the NOIR app on this phone";
+    $("si2r").style.display = "none"; document.querySelector(".alt").style.display = "none";
+    say("Only go on if you just pressed the button in the NOIR app.", "");
+  }
+  function say(t, c) { $("siMsg").textContent = t; $("siMsg").className = "msg " + (c || ""); }
+  function dec(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+  function enc(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, ""); }
+  function post(p, b) {
+    if (siApp) b.app = siApp;
+    return fetch("api/login/" + p, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(b)})
+      .then(function (r) { return r.json().then(function (d) { d.good = r.ok; return d; }); });
+  }
+  window.siDone = function (d) {
+    if (!siApp) { location.href = d.redirect || "."; return; }
+    form.style.display = $("si2").style.display = $("siKeyBox").style.display = "none";
+    $("siLink").href = "noir://signed-in?code=" + encodeURIComponent(d.app_code) + "&state=" + encodeURIComponent(siState);
+    $("siOpen").style.display = ""; say("Signed in. This link works for two minutes.", "ok"); $("siLink").focus();
+  };
+  window.siSecond = function (s) {
+    siTicket = s.ticket; form.style.display = document.querySelector(".alt").style.display = "none"; $("si2").style.display = ""; msg.textContent = "";
+    $("si2t").textContent = s.ways.indexOf("code") >= 0 ? "Enter the code from your authenticator app, or one of your recovery codes."
+      : "Use your passkey, or enter one of your recovery codes.";
+    $("siKeyBox").style.display = s.ways.indexOf("passkey") >= 0 ? "" : "none"; say("", ""); $("si2c").focus();
+  };
+  $("si2f").addEventListener("submit", function (e) {
+    e.preventDefault(); say("working", "ok");
+    post("second", {ticket: siTicket, code: $("si2c").value, trust: $("si2k").checked}).then(function (d) {
+      if (d.good) { siDone(d); return; }
+      $("si2c").value = ""; say(d.error || "That did not work.", "err");
+      if (d.again) { $("si2").style.display = "none"; form.style.display = ""; }
+    }).catch(function () { say("request failed - check connection", "err"); });
+  });
+  if (!window.PublicKeyCredential || !window.isSecureContext || /^[0-9.]+$|:/.test(location.hostname)) return;
+  $("siKeyBox").style.display = "";
+  $("siKey").onclick = function () {
+    say("", "");
+    post("passkey-start", {}).then(function (o) {
+      if (!o.good) throw new Error(o.error);
+      return navigator.credentials.get({publicKey: {challenge: dec(o.challenge), rpId: o.rpId, userVerification: "required", timeout: 120000}});
+    }).then(function (c) {
+      return post("passkey", {id: enc(c.rawId), clientDataJSON: enc(c.response.clientDataJSON),
+        authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature)});
+    }).then(function (d) { if (d.good) siDone(d); else say(d.error, "err"); })
+      .catch(function (e) { say(e.name === "NotAllowedError" ? "No passkey was used." : (e.message || "That did not work."), "err"); });
+  };
+})();
 </script>
 <script>
 /* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
@@ -3421,6 +3487,7 @@ def init_registry():
                    " requested_by TEXT, created_at REAL NOT NULL,"
                    " decided_at REAL, decided_by TEXT)")
         # One phone per session, so that its messages end together with the session.
+        _si_tables(db)
         db.execute("CREATE TABLE IF NOT EXISTS push_devices (session TEXT PRIMARY KEY, endpoint TEXT NOT NULL,"
                    " p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at REAL NOT NULL, last_ok REAL, last_error TEXT)")
         db.execute("CREATE TRIGGER IF NOT EXISTS push_device_cleanup AFTER DELETE ON sessions"
@@ -23673,6 +23740,84 @@ body{padding-left:276px}
   </div>
 </div>
 
+<div class="card" data-sec="personal" id="siCard">
+  <h2>Signing in</h2>
+  <style>#siCard h3{font-size:15px;margin:22px 0 8px}#siCard .btn{margin:6px 8px 0 0}#siCodes{columns:200px;white-space:pre;font-size:14px;line-height:1.9;margin:10px 0}</style>
+  <h3>Second step</h3>
+  <div id="siState"></div>
+  <div class="hint">After your password, NOIR also asks for a code from an app such as Aegis, 2FAS or your password manager. A stolen password alone is then not enough.</div>
+  <div class="row"><button type="button" class="btn" data-si="app-start" id="siApp"></button><button type="button" class="btn alt" data-si="passkey-only" id="siOnly">Use only my passkeys for this</button>
+  <button type="button" class="btn alt" data-si="codes" id="siNew">New recovery codes</button><button type="button" class="btn risk" data-si="off" id="siOff">Turn off</button></div>
+  <h3>Passkeys</h3>
+  <div class="hint" id="siHost"></div>
+  <div id="siKeys"></div>
+  <div class="row"><button type="button" class="btn" data-si="passkey-start" id="siAdd">Add a passkey</button></div>
+  <form id="siAsk" style="display:none;margin-top:16px"><div class="row"><label for="siPw">Your password</label><input id="siPw" type="password" autocomplete="current-password"></div>
+    <div class="row" id="siCodeRow"><label for="siCode">Code or recovery code</label><input id="siCode" autocomplete="one-time-code" maxlength="30"></div>
+    <div class="row" id="siNameRow"><label for="siName">Name of the passkey</label><input id="siName" maxlength="60" placeholder="My phone"></div>
+    <div class="row"><button class="btn">Continue</button><button type="button" class="btn alt" id="siAskKey">Use a passkey as the code</button><button type="button" class="btn alt" id="siNo">Cancel</button></div></form>
+  <div id="siSetup" style="display:none;margin-top:16px"><div class="hint">Scan this with your authenticator app, or type the key. Then enter the code that it shows.</div>
+    <div id="siQr" style="margin:12px 0"></div><code id="siSecret" style="overflow-wrap:anywhere"></code>
+    <form id="siFirst"><div class="row"><label for="siFirstCode">Code</label><input id="siFirstCode" autocomplete="one-time-code" inputmode="numeric" maxlength="10"></div><div class="row"><button class="btn">Turn on</button></div></form></div>
+  <div id="siCodesBox" style="display:none;margin-top:16px"><b>Your recovery codes</b><div class="hint">Each one replaces a code once, for example when your phone is lost. Keep them somewhere safe, not only on the phone. NOIR shows them only now.</div>
+    <pre id="siCodes"></pre><button type="button" class="btn alt" id="siCopy">Copy</button><button type="button" class="btn" id="siKept">I have saved them</button></div>
+  <div class="status" id="siSay" role="status"></div>
+</div>
+<script>
+(function(){
+  function $(i){return document.getElementById(i);}
+  var state=null,action='',extra={};
+  function say(t){$('siSay').textContent=t||'';}
+  function dec(s){s=s.replace(/-/g,'+').replace(/_/g,'/');return Uint8Array.from(atob(s),function(c){return c.charCodeAt(0);});}
+  function enc(b){return btoa(String.fromCharCode.apply(null,new Uint8Array(b))).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'');}
+  function post(p,b){return fetch('api/account/signin/'+p,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(b||{})})
+    .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||'That did not work.');return j;});});}
+  function bad(e){say(e.name==='NotAllowedError'?'The passkey was not used.':e.name==='InvalidStateError'?'This device already has a passkey for NOIR.':e.message);}
+  function load(){return fetch('api/account/signin',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(d){state=d;show();}});}
+  function day(t){return new Date(t*1000).toLocaleDateString();}
+  function show(){
+    var d=state,can=!!(window.PublicKeyCredential&&window.isSecureContext&&d.host);
+    $('siState').textContent=!d.on?'Off':'On, with '+(d.app?'your authenticator app':'your passkeys')+'. Recovery codes left: '+d.recovery+'.';
+    $('siApp').textContent=d.app?'Change to another app or phone':'Set up an authenticator app';$('siOnly').style.display=!d.on&&d.passkeys.length?'':'none';
+    $('siNew').style.display=$('siOff').style.display=d.on?'':'none';$('siAdd').style.display=can?'':'none';
+    $('siHost').textContent=can?'Sign in with your finger, face or PIN, without the password. A passkey works only for one address, here '+d.host+'. If you use NOIR under several names, add one for each.':'Passkeys need https with a valid certificate, and a name instead of an IP address. Open NOIR that way to add one.';
+    $('siKeys').textContent='';
+    d.passkeys.forEach(function(k){var row=document.createElement('div');row.className='row';var s=document.createElement('span');
+      s.textContent=k.name+' · '+k.host+' · added '+day(k.created_at)+(k.last_used?' · used '+day(k.last_used):'');row.appendChild(s);
+      var b=document.createElement('button');b.type='button';b.className='btn alt';b.textContent='Remove';b.onclick=function(){ask('passkey-remove',{id:k.id});};row.appendChild(b);$('siKeys').appendChild(row);});
+  }
+  function ask(a,more){action=a;extra=more||{};say('');$('siSetup').style.display=$('siCodesBox').style.display='none';$('siAsk').style.display='';$('siCodeRow').style.display=state.on?'':'none';
+    $('siAskKey').style.display=state.on&&state.passkeys.some(function(k){return k.host===state.host;})?'':'none';$('siNameRow').style.display=a==='passkey-start'?'':'none';$('siPw').value=$('siCode').value='';$('siPw').focus();}
+  document.querySelectorAll('[data-si]').forEach(function(b){b.onclick=function(){ask(b.dataset.si);};});
+  function codes(l){$('siCodes').textContent=l.join('\\n');$('siCodesBox').style.display='';}
+  function go(b){
+    return post(action,Object.assign({},extra,b)).then(function(d){
+      $('siAsk').style.display='none';$('siPw').value='';
+      if(action==='app-start'){$('siQr').innerHTML=d.qr;$('siSecret').textContent=d.secret;$('siSetup').style.display='';$('siFirstCode').value='';$('siFirstCode').focus();return;}
+      if(action==='passkey-start')return add(d);
+      if(d.codes)codes(d.codes);
+      say(action==='off'?'The second step is off.':action==='passkey-remove'?'Removed. Also delete it in the settings of that device.':'Done.');return load();
+    });
+  }
+  function add(o){
+    return navigator.credentials.create({publicKey:{challenge:dec(o.challenge),rp:{id:o.rpId,name:'NOIR'},user:{id:dec(o.user),name:o.name,displayName:o.name},
+      pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-8},{type:'public-key',alg:-257}],excludeCredentials:o.have.map(function(i){return{type:'public-key',id:dec(i)};}),
+      authenticatorSelection:{residentKey:'required',userVerification:'required'},attestation:'none',timeout:180000}})
+    .then(function(c){return post('passkey-add',{name:$('siName').value,clientDataJSON:enc(c.response.clientDataJSON),attestationObject:enc(c.response.attestationObject)});})
+    .then(function(){say('The passkey works now.');return load();});
+  }
+  $('siAsk').onsubmit=function(e){e.preventDefault();go({password:$('siPw').value,code:$('siCode').value}).catch(bad);};
+  $('siAskKey').onclick=function(){post('ask').then(function(o){return navigator.credentials.get({publicKey:{challenge:dec(o.challenge),rpId:o.rpId,userVerification:'required',
+    allowCredentials:o.ids.map(function(i){return{type:'public-key',id:dec(i)};})}});}).then(function(c){return go({password:$('siPw').value,passkey:{id:enc(c.rawId),
+    clientDataJSON:enc(c.response.clientDataJSON),authenticatorData:enc(c.response.authenticatorData),signature:enc(c.response.signature)}});}).catch(bad);};
+  $('siNo').onclick=function(){$('siAsk').style.display='none';};
+  $('siFirst').onsubmit=function(e){e.preventDefault();post('app-finish',{code:$('siFirstCode').value}).then(function(d){$('siSetup').style.display='none';$('siQr').textContent=$('siSecret').textContent='';codes(d.codes);say('The second step is on.');return load();}).catch(bad);};
+  $('siCopy').onclick=function(){navigator.clipboard.writeText($('siCodes').textContent).then(function(){say('Copied.');});};
+  $('siKept').onclick=function(){$('siCodes').textContent='';$('siCodesBox').style.display='none';say('');};
+  load();
+})();
+</script>
+
 <div class="card" data-sec="personal">
   <h2>Session</h2>
   <div class="row"><label>Signed in as</label><span id="whoami" class="mono" style="color:var(--text);text-align:right">…</span></div>
@@ -25128,7 +25273,7 @@ const SEC_PAGES = [
   ["Scheduled tasks", ["Scheduled Tasks"]],
   ["Tools", ["Tools", "Web Search", "Media generation"]],
   ["Connections", ["NOIR app", "Connectors", "MCP Servers"]],
-  ["Passwords & approvals", ["Links", "Credential Approvals", "Credential Vault"]],
+  ["Passwords & approvals", ["Signing in", "Links", "Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Usage", ["Usage"]],
   ["Backup & data", ["After a merge", "Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
@@ -25680,6 +25825,13 @@ async function loadUserRoles() {
           bb.onclick = () => breakUser(p.id, p.username);
         }
         el.appendChild(bb);
+        if (p.second_step) {
+          const sb = document.createElement('button');
+          sb.className = 'btn alt';
+          sb.textContent = 'Remove second step';
+          sb.onclick = () => secondStepReset(p.id, p.username);
+          el.appendChild(sb);
+        }
       }
       div.appendChild(el);
     });
@@ -25708,6 +25860,15 @@ async function killShares(name) {
       ? (name + ': ' + (d.disabled || 0) + ' share(s) disabled, ' + (d.cancelled_runs || 0) + ' in-flight run(s) cancelled')
       : (d.error || ('kill switch failed (HTTP ' + r.status + ')')));
   } catch (e) { setStatus('userRoleStatus', 'warn', 'kill switch failed (network)'); }
+}
+async function secondStepReset(id, name) {
+  if (!confirm('Remove the second step and all passkeys of "' + name + '"? They are signed out everywhere and sign in with their password alone. Do this only if you are sure that it is really them who asked.')) return;
+  try {
+    const r = await fetch('api/users/' + id + '/second-step-reset', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+    const d = await r.json().catch(() => ({}));
+    setStatus('userRoleStatus', r.ok ? 'ok' : 'warn', r.ok ? (name + ': the password works alone now') : (d.error || 'that did not work'));
+    if (r.ok) loadUserRoles();
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'that did not work (network)'); }
 }
 async function breakUser(id, name) {
   if (!confirm('BREAK the account "' + name + '"? They are suspended, logged out of every device, and every share of theirs is disabled. Only the owner can restore them.')) return;
@@ -28062,7 +28223,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # session cookie gets redirected to their own agent's door (K80 08:29).
             u = self._auth_user()
             _door = _p1h_pub_slug(u["slug"]) if u else ""  # P1-H/N1
-            if _door:
+            if _door and "app" not in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query):   # the app wants a fresh sign-in
                 self.send_response(302)
                 self.send_header("Location", self._ui_base)  # T-A6: own door IS the base
                 self.end_headers()
@@ -28159,6 +28320,10 @@ class MaraHandler(BaseHTTPRequestHandler):
                                else "used" if d["uses"] >= d["max_uses"] else "open")
                 out_list.append(d)
             self._json(200, out_list)
+        elif path == "/api/account/signin":
+            u = self._need_user()
+            if u:
+                self._json(200, _si_state(self, u))
         elif path == "/api/ha/status":
             _ha_route_get(self)
         elif path == "/api/update/status":
@@ -28578,7 +28743,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             # S06: share principals are infrastructure, not residents -
             # they never appear in any human user list.
             rows = [r for r in rows if r["role"] != "guest"]
-            self._json(200, [dict(r) for r in rows])
+            with _reg_db() as db:
+                second = {x[0].lower() for x in db.execute("SELECT username FROM second_step WHERE enabled=1 UNION SELECT username FROM passkeys")}
+            self._json(200, [dict(r, **({"second_step": True} if u["role"] == "owner" and r["username"].lower() in second else {})) for r in rows])
         elif path == "/api/tls":
             # F29 R4: connection/TLS status. Owner-only (Q3 family: transport
             # config and cert paths are the owner's machine-level business).
@@ -29052,7 +29219,7 @@ class MaraHandler(BaseHTTPRequestHandler):
         # the landing is the login page (K80).
         door = self.headers.get("X-Cairn-Slug")  # 0.7b: X-Mara-Slug arm dropped
         p = self._clean_route()  # T-A6: exclusions must see the STRIPPED path
-        if p in ("/login", "/signup", "/api/login", "/api/signup", "/api/logout"):
+        if p in ("/login", "/signup", "/api/login", "/api/signup", "/api/logout") or p.startswith("/api/login/"):
             return False
         # B18 (audit 2026-09-25): public doors must survive instance.conf. The
         # old five-route exempt set bounced share pages, the guest share login,
@@ -30619,23 +30786,14 @@ class MaraHandler(BaseHTTPRequestHandler):
                 log_event(u["username"], "auth.login.failure", reason=u["status"])
                 self._json(403, {"error": "account is pending admin approval" if u["status"] == "pending" else "account is " + u["status"]})
                 return
-            log_event(u["username"], "auth.login.success")
-            tok = session_create(u["username"], u["slug"], u["id"])
-            # T-A6 (R9 A6): the old JS navigated to "/" + slug + "/" blind -
-            # community installs (no instance.conf) 404'd there because the
-            # daemon served no prefixes at all. "redirect" is now a target we
-            # GUARANTEE to serve: the matched request prefix, else the new
-            # session's own slug (rule: own-slug prefix always strips for
-            # that session), else "/" - all local truth, never a header.
-            _red = self._ui_base
-            if _red == "/":
-                _ownr = str(u["slug"] or "")
-                if self._ui_base_ok.fullmatch(_ownr):
-                    _red = "/" + _ownr + "/"
-            self._json(200, {"ok": True, "username": u["username"], "role": u["role"],
-                             "slug": _p1h_pub_slug(u["slug"]),  # P1-H/N1
-                             "agent_name": u["agent_name"], "redirect": _red},
-                       cookie=_login_with_device(self, tok, u))
+            if not _si_app_wish(self, body) or _si_second(self, u, body):
+                return
+            # T-A6: "redirect" in the answer is a path that this server serves for sure.
+            _si_finish(self, u, "password")
+        elif path.startswith("/api/login/"):
+            _si_login_post(self, path[len("/api/login/"):])
+        elif path.startswith("/api/account/signin/"):
+            _si_account_post(self, path[len("/api/account/signin/"):])
         elif path == "/api/signup":
             # P1-B: signup spam is how pending queues die. 6 burst, 2/min.
             if not _rate_allow("signup|" + _client_ip(self), 6, 2):
@@ -31260,6 +31418,19 @@ class MaraHandler(BaseHTTPRequestHandler):
                       shares_disabled=n, cancelled=cancelled)
             self._json(200, {"ok": True, "status": "suspended",
                              "shares_disabled": n, "cancelled_runs": cancelled})
+        elif path.startswith("/api/users/") and path.endswith("/second-step-reset"):
+            u = self._auth_user()
+            if not u or u["role"] != "owner" or u["status"] != "active":
+                self._json(403, {"error": "owner only"})
+                return
+            target = registry_get_by_id(path.split("/")[3])
+            if not target or target["role"] in ("guest", "owner"):
+                self._json(404, {"error": "not found (for the owner: --reset-second-step on the server)"})
+                return
+            _si_reset(target["username"])
+            sessions_delete_all(target["username"])
+            log_event(u["username"], "user.second.reset", target=target["username"])
+            self._json(200, {"ok": True, "username": target["username"]})
         elif path.startswith("/api/users/") and path.endswith("/password-reset"):
             # T-B15 (R9 B15): owner reset - issues a one-time temporary
             # password and wipes the target's sessions (logout-all inside
@@ -34490,6 +34661,10 @@ def _f20_boot_note():
 
 # The closed-catalog rule (F19 scar): a slice that invents event codes must
 # register them here or the paper trail it promises does not exist.
+LOG_CATALOG["auth.second"] = ("basic", "warning", "The second step for signing in was turned on or off", "on")
+LOG_CATALOG["auth.passkey"] = ("basic", "warning", "A passkey was added or removed", "action")
+LOG_CATALOG["auth.confirm.failure"] = ("basic", "warning", "A change of the sign-in settings was tried with a wrong password or code", "")
+LOG_CATALOG["user.second.reset"] = ("basic", "warning", "The owner removed the second step of an account", "target")
 LOG_CATALOG["ha.paired"] = ("basic", "warning", "This server got a second server", "name")
 LOG_CATALOG["ha.role"] = ("basic", "warning", "This server became active or stands by", "role, epoch, why")
 LOG_CATALOG["ha.contact"] = ("basic", "warning", "Contact with the second server was lost or came back", "ok")
@@ -35988,7 +36163,7 @@ def _ha_conflict(db, table, info, key, mine_ts, ts, theirs):
         return
     newer = theirs if ts > mine_ts else mine
     ask = ""
-    if table in ("sessions", "invites", "shares", "push_devices", "share_approvals"):
+    if table in ("sessions", "invites", "shares", "push_devices", "share_approvals", "passkeys", "recovery_codes"):
         # Access: taking it away on either server counts.
         if mine is None or theirs is None:
             out = None
@@ -36007,6 +36182,10 @@ def _ha_conflict(db, table, info, key, mine_ts, ts, theirs):
             order = ("guest", "user", "admin", "owner")
             out["role"] = min(mine["role"], theirs["role"], key=lambda r: order.index(r) if r in order else 0)
             out["status"] = next((s for s in (mine["status"], theirs["status"]) if s != "active"), "active")
+    elif table == "second_step":           # it stays on when it is on anywhere
+        out = max((x for x in (newer, mine, theirs) if x), key=lambda x: x["enabled"])
+        if mine and theirs:
+            out = dict(out, last_step=max(mine["last_step"], theirs["last_step"]))
     elif table == "usage_days" and mine and theirs:
         base = db.execute("SELECT v FROM ha_held WHERE tbl='usage' AND key=?", (key,)).fetchone()
         base = json.loads(base[0]) if base else {}
@@ -36870,7 +37049,7 @@ def _ha_gate(h, write):
     if path == "/health/active":        # for a proxy that has to find the active server
         h._json(200 if active and not _ha.frozen else 503, {"active": active})
         return True
-    if path.startswith("/api/ha/") or path in _HA_STANDBY_OPEN or path.startswith(("/help", "/static/")):
+    if path.startswith(("/api/ha/", "/api/login/")) or path in _HA_STANDBY_OPEN or path.startswith(("/help", "/static/")):
         return False
     alone = not active and not contact and not _ha_behind().startswith("the")
     if not active and not alone or alone and _ha_set("only_one"):
@@ -37548,6 +37727,640 @@ second server gets a complete new copy.</p>
 # HA-END
 
 
+# --- Signing in: second step and passkeys -------------------------------------
+# After the password, an account can ask for a code from an authenticator app (RFC 6238), a passkey or
+# a recovery code. A passkey (WebAuthn) signs in without the password; the device asks for the finger,
+# the face or its PIN, so it counts as both steps.
+import base64 as _si_b64  # noqa: E402
+import struct as _si_struct  # noqa: E402
+
+_SI_TRUST_AGE = 30 * 86400
+_SI_MAX_KEYS = 20
+_si_lock = Lock()
+_si_waiting = {}          # secret handed out -> {"kind", "user", "until", ...}; gone after a restart
+
+
+def _si_tables(db):
+    # The authenticator secret is as readable as this file is; backups and the disk protect it.
+    db.execute("CREATE TABLE IF NOT EXISTS second_step (username TEXT PRIMARY KEY COLLATE NOCASE, secret TEXT, pending TEXT,"
+               " enabled INTEGER NOT NULL DEFAULT 0, last_step INTEGER NOT NULL DEFAULT 0, stamp TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS recovery_codes (username TEXT NOT NULL COLLATE NOCASE, hash TEXT NOT NULL,"
+               " PRIMARY KEY(username, hash))")
+    db.execute("CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, username TEXT NOT NULL COLLATE NOCASE, name TEXT NOT NULL,"
+               " host TEXT NOT NULL, public_key TEXT NOT NULL, counter INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, last_used REAL)")
+
+
+def _si_b64e(data):
+    return _si_b64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def _si_b64d(text):
+    if not isinstance(text, str) or len(text) > 20000 or not re.fullmatch(r"[A-Za-z0-9_-]*", text):
+        raise ValueError("not base64url")
+    return _si_b64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _si_give(kind, seconds=300, **more):
+    """Hands out a secret that is good for a few minutes."""
+    name, now = _si_b64e(os.urandom(32)), time.monotonic()
+    with _si_lock:
+        for old in [k for k, v in _si_waiting.items() if v["until"] < now]:
+            del _si_waiting[old]
+        while len(_si_waiting) >= 5000:
+            del _si_waiting[next(iter(_si_waiting))]
+        _si_waiting[name] = dict(more, kind=kind, until=now + seconds)
+    return name
+
+
+def _si_take(name, kind, keep=False):
+    with _si_lock:
+        found = _si_waiting.get(name) if isinstance(name, str) else None
+        if found is None or found["kind"] != kind:
+            return None
+        if not keep or found["until"] < time.monotonic():
+            del _si_waiting[name]
+        return found if found["until"] >= time.monotonic() else None
+
+
+def _si_row(username):
+    with _reg_db() as db:
+        return db.execute("SELECT * FROM second_step WHERE username=?", (username,)).fetchone()
+
+
+def _si_on(username):
+    row = _si_row(username)
+    return bool(row and row["enabled"])
+
+
+def _si_keys(username):
+    with _reg_db() as db:
+        return [dict(r) for r in db.execute("SELECT * FROM passkeys WHERE username=? ORDER BY created_at", (username,))]
+
+
+# --- Codes ---
+
+def _si_code(secret, step):
+    mac = hmac.new(_si_b64.b32decode(secret), _si_struct.pack(">Q", step), hashlib.sha1).digest()
+    at = mac[-1] & 15
+    return "%06d" % ((_si_struct.unpack(">I", mac[at:at + 4])[0] & 0x7fffffff) % 1000000)
+
+
+def _si_step_of(secret, code):
+    """The time step of a code, with one step of tolerance for clocks. None if it is wrong."""
+    now, found = int(time.time() // 30), None
+    for step in (now - 1, now, now + 1):
+        if hmac.compare_digest(_si_code(secret, step), code):
+            found = step
+    return found
+
+
+def _si_check(username, text):
+    """A code or a recovery code. Each counts once."""
+    text = re.sub(r"[\s-]", "", text).lower() if isinstance(text, str) and len(text) < 100 else ""
+    if re.fullmatch(r"[0-9]{6}", text):
+        row = _si_row(username)
+        step = _si_step_of(row["secret"], text) if row and row["secret"] else None
+        if step is None:
+            return ""
+        with _reg_db() as db:
+            fresh = db.execute("UPDATE second_step SET last_step=? WHERE username=? AND last_step<?", (step, username, step)).rowcount
+        return "code" if fresh == 1 else ""
+    if re.fullmatch(r"[a-z2-7]{16}", text):
+        with _reg_db() as db:
+            if db.execute("DELETE FROM recovery_codes WHERE username=? AND hash=?", (username, _si_hash(username, text))).rowcount == 1:
+                return "recovery"
+    return ""
+
+
+def _si_hash(username, code):
+    return hashlib.sha256(("noir-recovery|%s|%s" % (username.lower(), code)).encode()).hexdigest()
+
+
+def _si_new_codes(db, username):
+    codes = [_si_b64.b32encode(os.urandom(10)).decode().lower() for _ in range(10)]
+    db.execute("DELETE FROM recovery_codes WHERE username=?", (username,))
+    db.executemany("INSERT INTO recovery_codes(username,hash) VALUES(?,?)", [(username, _si_hash(username, c)) for c in codes])
+    return ["-".join(c[i:i + 4] for i in range(0, 16, 4)) for c in codes]
+
+
+# --- Passkeys ---
+
+def _si_cbor(data, at=0, depth=0):
+    """Reads one CBOR value. Only what passkeys need."""
+    if depth > 8:
+        raise ValueError("too deep")
+    first = data[at]
+    kind, size, at = first >> 5, first & 31, at + 1
+    if size >= 24:
+        if size > 27:
+            raise ValueError("unsupported CBOR")
+        length = 1 << (size - 24)
+        if at + length > len(data):
+            raise ValueError("cut off")
+        size, at = int.from_bytes(data[at:at + length], "big"), at + length
+    if kind == 0:
+        return size, at
+    if kind == 1:
+        return -1 - size, at
+    if kind in (2, 3):
+        if at + size > len(data):
+            raise ValueError("cut off")
+        part = data[at:at + size]
+        return (part if kind == 2 else part.decode()), at + size
+    if kind in (4, 5):
+        if size > 1000:
+            raise ValueError("too long")
+        out = []
+        for _ in range(size * (kind - 3)):
+            item, at = _si_cbor(data, at, depth + 1)
+            out.append(item)
+        return (out if kind == 4 else dict(zip(out[::2], out[1::2]))), at
+    if kind == 7 and first & 31 in (20, 21, 22):
+        return {20: False, 21: True, 22: None}[first & 31], at
+    raise ValueError("unsupported CBOR")
+
+
+def _si_public(raw):
+    """The public key of a passkey (COSE). ES256, EdDSA or RS256."""
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+    key, _ = _si_cbor(raw)
+    kind = key.get(1), key.get(3), key.get(-1)
+    if kind == (2, -7, 1):
+        return ec.EllipticCurvePublicNumbers(int.from_bytes(key[-2], "big"), int.from_bytes(key[-3], "big"), ec.SECP256R1()).public_key()
+    if kind == (1, -8, 6):
+        return ed25519.Ed25519PublicKey.from_public_bytes(key[-2])
+    if kind[:2] == (3, -257) and len(key[-1]) >= 256:
+        return rsa.RSAPublicNumbers(int.from_bytes(key[-2], "big"), int.from_bytes(key[-1], "big")).public_key()
+    raise ValueError("unsupported kind of key")
+
+
+def _si_verify(public, signature, data):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding
+    if isinstance(public, ed25519.Ed25519PublicKey):
+        public.verify(signature, data)
+    elif isinstance(public, ec.EllipticCurvePublicKey):
+        public.verify(signature, data, ec.ECDSA(hashes.SHA256()))
+    else:
+        public.verify(signature, data, padding.PKCS1v15(), hashes.SHA256())
+
+
+def _si_client(raw, kind, host):
+    """Checks what the browser signed, and returns the challenge. The browser names the page, so a copied sign-in page fails."""
+    data = json.loads(raw)
+    origin = urllib.parse.urlsplit(data["origin"])
+    if data["type"] != kind or data.get("crossOrigin") is True or (origin.hostname or "") != host \
+            or origin.scheme != "https" and not (origin.scheme == "http" and host == "localhost"):
+        raise ValueError("wrong page")
+    return data["challenge"]
+
+
+def _si_authenticator(raw, host):
+    if len(raw) < 37 or raw[:32] != hashlib.sha256(host.encode()).digest():
+        raise ValueError("wrong server")
+    if raw[32] & 5 != 5:
+        raise ValueError("the device did not ask for finger, face or PIN")
+    return raw[32], int.from_bytes(raw[33:37], "big")
+
+
+def _si_host(h):
+    """The name in the address bar. A passkey belongs to exactly one name; an IP address cannot have one."""
+    host = (h.headers.get("X-Forwarded-Host") or h.headers.get("Host") or "").split(",")[0].strip().lower()
+    host = re.sub(r":\d+$", "", host)
+    ok = re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?", host) and not re.fullmatch(r"[0-9.]+", host)
+    return host if ok and VAULT_CRYPTO_OK and (h._cookie_secure() or host == "localhost") else ""
+
+
+def _si_add_key(username, host, answer, name):
+    client = _si_b64d(answer["clientDataJSON"])
+    given = _si_take(_si_client(client, "webauthn.create", host), "add")
+    if not given or given["user"] != username or given["host"] != host:
+        raise ValueError("this took too long; please start again")
+    auth = _si_cbor(_si_b64d(answer["attestationObject"]))[0]["authData"]
+    flags, counter = _si_authenticator(auth, host)
+    if not flags & 64 or len(auth) < 55:
+        raise ValueError("no key")
+    size = int.from_bytes(auth[53:55], "big")
+    if not 1 <= size <= 1023 or len(auth) < 55 + size:
+        raise ValueError("no key")
+    kid, rest = auth[55:55 + size], auth[55 + size:]
+    end = _si_cbor(rest)[1]
+    _si_public(rest[:end])
+    with _reg_db() as db:
+        if db.execute("SELECT count(*) FROM passkeys WHERE username=?", (username,)).fetchone()[0] >= _SI_MAX_KEYS:
+            raise ValueError("%d passkeys at most" % _SI_MAX_KEYS)
+        db.execute("INSERT INTO passkeys(id,username,name,host,public_key,counter,created_at) VALUES(?,?,?,?,?,?,?)",
+                   (_si_b64e(kid), username, name, host, _si_b64e(rest[:end]), counter, time.time()))
+
+
+def _si_use_key(answer, kind, username=None):
+    """Checks a passkey. Returns the username it belongs to, or None."""
+    try:
+        with _reg_db() as db:
+            key = db.execute("SELECT * FROM passkeys WHERE id=?", (_si_b64e(_si_b64d(answer["id"])),)).fetchone()
+        if key is None or username is not None and key["username"].lower() != username.lower():
+            return None
+        client, auth = _si_b64d(answer["clientDataJSON"]), _si_b64d(answer["authenticatorData"])
+        given = _si_take(_si_client(client, "webauthn.get", key["host"]), kind)
+        if not given or given.get("user") not in (None, key["username"]):
+            return None
+        _, counter = _si_authenticator(auth, key["host"])
+        _si_verify(_si_public(_si_b64d(key["public_key"])), _si_b64d(answer["signature"]), auth + hashlib.sha256(client).digest())
+        with _reg_db() as db:
+            # Most passkeys always send 0. One that counts must go up, otherwise somebody has a copy of it.
+            fresh = db.execute("UPDATE passkeys SET counter=?, last_used=? WHERE id=? AND (counter<? OR (counter=0 AND ?=0))",
+                               (counter, time.time(), key["id"], counter, counter)).rowcount
+        if fresh != 1:
+            log_event(key["username"], "auth.login.failure", reason="passkey_copied")
+            return None
+        return key["username"]
+    except Exception as err:       # whatever a stranger sends: it is no passkey
+        log.info("a passkey was refused: %s", type(err).__name__)
+        return None
+
+
+# --- Signing in ---
+
+def _si_trust(user, row, nonce, until):
+    return hmac.new(bytes.fromhex(user["pw_hash"]), ("noir-trusted|%s|%s|%s|%s" % (user["username"], row["stamp"], nonce, until)).encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def _si_trusted(h, user, row):
+    found = re.search(r"(?:^|;\s*)noir-trusted=([0-9a-f]{32})\.(\d{1,12})\.([0-9a-f]{64})", h.headers.get("Cookie", ""))
+    return bool(found) and int(found[2]) > time.time() and hmac.compare_digest(_si_trust(user, row, found[1], found[2]), found[3])
+
+
+def _si_second(h, u, body):
+    """After a correct password. True when the account asks for a second step; the answer is sent then."""
+    row = _si_row(u["username"])
+    if not row or not row["enabled"] or _si_trusted(h, u, row):
+        return False
+    ways = (["code"] if row["secret"] else []) + (["passkey"] if any(k["host"] == _si_host(h) for k in _si_keys(u["username"])) else [])
+    ticket = _si_give("second", user=u["username"], hash=u["pw_hash"], tries=0)
+    h._json(401, {"error": "This account also asks for a code. If you see no place to enter it, update the NOIR app.",
+                  "second": {"ticket": ticket, "ways": ways + ["recovery"]}})
+    return True
+
+
+def _si_finish(h, u, how, cookies=()):
+    """The session. For the app, a code that only the app that asked can change into one."""
+    u = registry_get_user(u["username"])
+    if u is None or u["status"] != "active" or (u["role"] or "") == "guest" or str(u["slug"] or "").startswith("share-"):
+        h._json(403, {"error": "this account cannot sign in"})
+        return
+    log_event(u["username"], "auth.login.success", way=how)
+    app = getattr(h, "_si_app", "")
+    if app:
+        h._json(200, {"ok": True, "app_code": _si_give("app", 120, user=u["username"], hash=u["pw_hash"], challenge=app)})
+        return
+    base = h._ui_base
+    if base == "/" and h._ui_base_ok.fullmatch(str(u["slug"] or "")):
+        base = "/" + u["slug"] + "/"
+    tok = session_create(u["username"], u["slug"], u["id"])
+    h._json(200, {"ok": True, "username": u["username"], "role": u["role"], "slug": _p1h_pub_slug(u["slug"]),
+                  "agent_name": u["agent_name"], "redirect": base}, cookie=[*_login_with_device(h, tok, u), *cookies])
+
+
+def _si_app_wish(h, body):
+    """The app opened the browser. False if what it sent is broken."""
+    wish = body.get("app")
+    if wish is None:
+        return True
+    if not isinstance(wish, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", wish):
+        h._json(400, {"error": "please start again in the app"})
+        return False
+    h._si_app = wish
+    return True
+
+
+def _si_login_post(h, action):
+    """/api/login/...: everything after or instead of the password."""
+    if not _rate_allow("login|" + _client_ip(h), 20, 12):
+        h._json(429, {"error": "too many login attempts - slow down"})
+        return
+    body = h._json_object_body()
+    if body is None or not _si_app_wish(h, body):
+        return
+    if action == "passkey-start":
+        host = _si_host(h)
+        if not host:
+            h._json(409, {"error": "Passkeys need https and a name, not an IP address."})
+            return
+        h._json(200, {"challenge": _si_give("login"), "rpId": host})
+    elif action == "passkey":
+        username = _si_use_key(body, "login")
+        if username is None:
+            h._json(401, {"error": "This passkey was not accepted."})
+            return
+        _si_finish(h, {"username": username}, "passkey")
+    elif action == "second":
+        given = _si_take(body.get("ticket"), "second", keep=True)
+        u = given and registry_get_user(given["user"])
+        if not u or u["pw_hash"] != given["hash"]:
+            h._json(401, {"error": "That took too long. Please enter your password again.", "again": True})
+            return
+        limit = ("second|" + u["username"].lower(), 10, 1 / 3)
+        with _si_lock:
+            given["tries"] += 1
+        if given["tries"] > 5 or not _rate_allow(*limit, peek=True):
+            _si_take(body.get("ticket"), "second")
+            h._json(429, {"error": "Too many wrong codes. Wait a few minutes, then enter your password again.", "again": True})
+            return
+        how = _si_check(u["username"], body.get("code"))
+        if not how:
+            _rate_allow(*limit)
+            log_event(u["username"], "auth.login.failure", reason="wrong_code")
+            h._json(401, {"error": "This code is not right. Each code works only once."})
+            return
+        _si_take(body.get("ticket"), "second")
+        cookies = []
+        if body.get("trust") is True and not getattr(h, "_si_app", ""):
+            nonce, until, row = os.urandom(16).hex(), str(int(time.time()) + _SI_TRUST_AGE), _si_row(u["username"])
+            cookies = ["noir-trusted=%s.%s.%s; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=%d" % (
+                nonce, until, _si_trust(u, row, nonce, until), " Secure;" if h._cookie_secure() else "", _SI_TRUST_AGE)]
+        _si_finish(h, u, how, cookies)
+    elif action == "app":
+        given, proof = _si_take(body.get("code"), "app"), body.get("verifier")
+        if not given or not isinstance(proof, str) or not hmac.compare_digest(
+                _si_b64e(hashlib.sha256(proof.encode()).digest()), given["challenge"]):
+            h._json(401, {"error": "Signing in took too long. Please try again."})
+            return
+        u = registry_get_user(given["user"])
+        if not u or u["pw_hash"] != given["hash"]:
+            h._json(401, {"error": "The password was changed meanwhile. Please try again."})
+            return
+        _si_finish(h, u, "app")
+    else:
+        h._json(404, {"error": "not found"})
+
+
+# --- Settings of the account ---
+
+def _si_state(h, u):
+    row = _si_row(u["username"])
+    with _reg_db() as db:
+        left = db.execute("SELECT count(*) FROM recovery_codes WHERE username=?", (u["username"],)).fetchone()[0]
+    return {"on": bool(row and row["enabled"]), "app": bool(row and row["enabled"] and row["secret"]), "recovery": left, "host": _si_host(h),
+            "passkeys": [{k: x[k] for k in ("id", "name", "host", "created_at", "last_used")} for x in _si_keys(u["username"])]}
+
+
+def _si_confirm(h, u, body):
+    """The user again, before anything about signing in changes. A stolen session alone must not be enough."""
+    limit = ("confirm|" + str(u["username"]).lower(), 5, 1)
+    if not _rate_allow(*limit, peek=True):
+        h._json(429, {"error": "too many attempts - wait a few minutes"})
+        return False
+    password = body.get("password")
+    ok = isinstance(password, str) and len(password) <= 1000 and hmac.compare_digest(_hash_pw(password, u["salt"]), u["pw_hash"])
+    if ok and _si_on(u["username"]):
+        given = body.get("passkey")
+        ok = bool(_si_use_key(given, "confirm", u["username"]) if isinstance(given, dict) else _si_check(u["username"], body.get("code")))
+    if not ok:
+        _rate_allow(*limit)
+        log_event(u["username"], "auth.confirm.failure")
+        h._json(403, {"error": "The password or the code is not right."})
+    return ok
+
+
+def _si_account_post(h, action):
+    u = h._need_user()
+    if not u:
+        return
+    if (u["role"] or "") == "guest" or str(u["slug"] or "").startswith("share-"):
+        h._json(403, {"error": "not for shared access"})
+        return
+    body, name = h._json_object_body(), u["username"]
+    if body is None:
+        return
+    out = {"ok": True}
+    if action == "ask":           # a passkey as the confirmation of a change
+        h._json(200, {"challenge": _si_give("confirm", user=name), "rpId": _si_host(h),
+                      "ids": [k["id"] for k in _si_keys(name) if k["host"] == _si_host(h)]})
+        return
+    if action == "passkey-add":   # was confirmed when it began
+        host = _si_host(h)
+        label = " ".join(str(body.get("name") or "").split())[:60] or "Passkey"
+        try:
+            _si_add_key(name, host, body, label)
+        except sqlite3.IntegrityError:
+            h._json(409, {"error": "This passkey is already there."})
+            return
+        except Exception as err:
+            h._json(400, {"error": "The passkey was not added: %s." % (err if type(err) is ValueError else "the device sent something unexpected")})
+            return
+        log_event(name, "auth.passkey", action="added")
+        h._json(200, out)
+        return
+    if action == "app-finish":    # the first code shows that the authenticator app works; the start was confirmed
+        row = _si_row(name)
+        code = re.sub(r"\s", "", str(body.get("code") or ""))
+        if not _rate_allow("confirm|" + name.lower(), 5, 1):
+            h._json(429, {"error": "too many attempts - wait a few minutes"})
+            return
+        step = _si_step_of(row["pending"], code) if row and row["pending"] and re.fullmatch(r"[0-9]{6}", code) else None
+        if step is None:
+            h._json(400, {"error": "This code is not right. Is the clock of your phone correct?"})
+            return
+        with _reg_db() as db:
+            db.execute("UPDATE second_step SET secret=pending, pending=NULL, enabled=1, last_step=?, stamp=? WHERE username=?",
+                       (step, os.urandom(8).hex(), name))
+            out["codes"] = _si_new_codes(db, name)
+        log_event(name, "auth.second", on=1)
+        h._json(200, out)
+        return
+    if action not in ("app-start", "passkey-start", "passkey-only", "off", "codes", "passkey-remove"):
+        h._json(404, {"error": "not found"})
+        return
+    if not _si_confirm(h, u, body):
+        return
+    if action == "app-start":
+        secret = _si_b64.b32encode(os.urandom(20)).decode()
+        with _reg_db() as db:
+            db.execute("INSERT INTO second_step(username,pending,stamp) VALUES(?,?,?) ON CONFLICT(username) DO UPDATE SET pending=excluded.pending",
+                       (name, secret, os.urandom(8).hex()))
+        issuer = "NOIR (%s)" % (_si_host(h) or "server")
+        link = "otpauth://totp/%s?secret=%s&issuer=%s" % (urllib.parse.quote("%s:%s" % (issuer, name)), secret, urllib.parse.quote(issuer))
+        out.update(secret=" ".join(secret[i:i + 4] for i in range(0, 32, 4)), link=link, qr=_si_qr_svg(link))
+    elif action == "passkey-start":
+        host = _si_host(h)
+        if not host:
+            h._json(409, {"error": "Passkeys need https and a name in the address bar, not an IP address."})
+            return
+        out.update(challenge=_si_give("add", user=name, host=host), rpId=host, user=_si_b64e(hashlib.sha256(("noir|" + name.lower()).encode()).digest()),
+                   name=name, have=[k["id"] for k in _si_keys(name) if k["host"] == host])
+    elif action == "passkey-only":
+        if not _si_keys(name):
+            h._json(409, {"error": "Add a passkey first."})
+            return
+        with _reg_db() as db:
+            db.execute("INSERT INTO second_step(username,enabled,stamp) VALUES(?,1,?) ON CONFLICT(username) DO UPDATE SET enabled=1, stamp=excluded.stamp",
+                       (name, os.urandom(8).hex()))
+            out["codes"] = _si_new_codes(db, name)
+        log_event(name, "auth.second", on=1)
+    elif action == "codes":
+        with _reg_db() as db:
+            out["codes"] = _si_new_codes(db, name)
+    elif action == "off":
+        _si_reset(name, passkeys=False)
+        log_event(name, "auth.second", on=0)
+    else:
+        row, keys = _si_row(name), _si_keys(name)
+        if row and row["enabled"] and not row["secret"] and len(keys) <= 1:
+            h._json(409, {"error": "This is your only second step. Turn the second step off first."})
+            return
+        with _reg_db() as db:
+            db.execute("DELETE FROM passkeys WHERE id=? AND username=?", (str(body.get("id") or ""), name))
+        log_event(name, "auth.passkey", action="removed")
+    h._json(200, out)
+
+
+def _si_reset(username, passkeys=True):
+    with _reg_db() as db:
+        db.execute("DELETE FROM second_step WHERE username=?", (username,))
+        db.execute("DELETE FROM recovery_codes WHERE username=?", (username,))
+        if passkeys:
+            db.execute("DELETE FROM passkeys WHERE username=?", (username,))
+
+
+def _si_cli(argv):
+    """--reset-second-step NAME: for someone who lost the phone and the recovery codes."""
+    at = argv.index("--reset-second-step") + 1
+    user = registry_get_user(argv[at]) if at < len(argv) else None
+    if user is None:
+        print("usage: " + SELF_NAME + " --reset-second-step <username>", file=sys.stderr)
+        return 2
+    _si_reset(user["username"])
+    sessions_delete_all(user["username"])
+    print("The second step and all passkeys of '%s' are gone. The password works alone now. All devices were signed out." % user["username"])
+    return 0
+
+
+# --- QR code (ISO/IEC 18004, bytes, level L, versions 1 to 9) ---
+
+_SI_QR = {1: (19, 7, 1), 2: (34, 10, 1), 3: (55, 15, 1), 4: (80, 20, 1), 5: (108, 26, 1), 6: (68, 18, 2), 7: (78, 20, 2), 8: (97, 24, 2), 9: (116, 30, 2)}
+_SI_QR_MARKS = {2: (6, 18), 3: (6, 22), 4: (6, 26), 5: (6, 30), 6: (6, 34), 7: (6, 22, 38), 8: (6, 24, 42), 9: (6, 26, 46)}
+
+
+def _si_qr_check(data, count):
+    """Reed-Solomon over GF(256)."""
+    def times(x, y):
+        z = 0
+        for i in range(7, -1, -1):
+            z = (z << 1) ^ ((z >> 7) * 0x11d) ^ (((y >> i) & 1) * x)
+        return z
+    poly, root = [0] * (count - 1) + [1], 1
+    for _ in range(count):
+        for j in range(count):
+            poly[j] = times(poly[j], root) ^ (poly[j + 1] if j + 1 < count else 0)
+        root = times(root, 2)
+    rest = [0] * count
+    for byte in data:
+        factor = byte ^ rest.pop(0)
+        rest.append(0)
+        rest = [r ^ times(p, factor) for r, p in zip(rest, poly)]
+    return rest
+
+
+def _si_qr(text):
+    data = text.encode()
+    version = next(v for v, (size, _, blocks) in _SI_QR.items() if len(data) + 2 <= size * blocks)
+    size, checks, blocks = _SI_QR[version]
+    bits = "0100" + format(len(data), "08b") + "".join(format(b, "08b") for b in data) + "0000"
+    raw = [int(bits[i:i + 8], 2) for i in range(0, len(bits), 8)]
+    raw += [(0xEC, 0x11)[i % 2] for i in range(size * blocks - len(raw))]
+    parts = [raw[i * size:(i + 1) * size] for i in range(blocks)]
+    ends = [_si_qr_check(p, checks) for p in parts]
+    stream = "".join(format(b, "08b") for group in (parts, ends) for row in zip(*group) for b in row)
+    n = 17 + 4 * version
+    grid = [[None] * n for _ in range(n)]
+    for i in range(n):
+        grid[6][i] = grid[i][6] = i % 2 == 0
+    for cx, cy in ((3, 3), (n - 4, 3), (3, n - 4)):
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                if 0 <= cx + dx < n and 0 <= cy + dy < n:
+                    grid[cy + dy][cx + dx] = max(abs(dx), abs(dy)) not in (2, 4)
+    marks = _SI_QR_MARKS.get(version, ())
+    for y in marks:
+        for x in marks:
+            if (x, y) not in ((6, 6), (marks[-1], 6), (6, marks[-1])):
+                for dy in range(-2, 3):
+                    for dx in range(-2, 3):
+                        grid[y + dy][x + dx] = max(abs(dx), abs(dy)) != 1
+    code = 0b01000 << 10                 # level L, mask 0
+    for i in range(14, 9, -1):
+        if code >> i & 1:
+            code ^= 0x537 << (i - 10)
+    code = (0b01000 << 10 | code) ^ 0x5412
+    bit = lambda i: code >> i & 1 == 1
+    for i in range(8):
+        grid[8][n - 1 - i] = bit(i)
+        grid[i if i < 6 else i + 1][8] = bit(i)
+    for i in range(7):
+        grid[n - 7 + i][8] = bit(8 + i)
+        grid[8][(7, 5, 4, 3, 2, 1, 0)[i]] = bit(8 + i)
+    grid[n - 8][8] = True
+    if version >= 7:
+        rest = version
+        for _ in range(12):
+            rest = rest << 1 ^ (rest >> 11) * 0x1F25
+        info = version << 12 | rest
+        for i in range(18):
+            grid[i // 3][n - 11 + i % 3] = grid[n - 11 + i % 3][i // 3] = info >> i & 1 == 1
+    at, up = 0, True
+    for right in (x if x > 6 else x - 1 for x in range(n - 1, 0, -2)):
+        for y in range(n - 1, -1, -1) if up else range(n):
+            for x in (right, right - 1):
+                if grid[y][x] is None:
+                    dark = at < len(stream) and stream[at] == "1"
+                    grid[y][x] = dark != ((x + y) % 2 == 0)
+                    at += 1
+        up = not up
+    return grid
+
+
+def _si_qr_svg(text):
+    grid = _si_qr(text)
+    n = len(grid) + 8
+    dots = "".join("M%d %dh1v1h-1z" % (x + 4, y + 4) for y, row in enumerate(grid) for x, dark in enumerate(row) if dark)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="220" height="220" role="img" aria-label="QR code">'
+            '<path fill="#fff" d="M0 0h%dv%dH0z"/><path d="%s"/></svg>' % (n, n, n, n, dots))
+# --- end of signing in ---
+
+
+HELP_INDEX.append(("signin", "Signing in: second step and passkeys", "codes from an app, recovery codes, passkeys and what to do when a phone is lost"))
+_HELP_TITLE.update({"signin": "Signing in: second step and passkeys"})
+HELP_BODIES["signin"] = """
+<h2>Second step</h2>
+<p>Settings, Passwords &amp; approvals, Signing in. After your password, NOIR then asks for a six-digit code from an authenticator app,
+for example Aegis, 2FAS, Google Authenticator or a password manager. Each code works once. On your own device you can
+choose not to be asked for 30 days; a new password ends that.</p>
+<p>You also get ten <b>recovery codes</b>. Each replaces a code once. Keep them where you can reach them without your phone.</p>
+<h2>Passkeys</h2>
+<p>A passkey signs you in with your finger, your face or the PIN of the device, without the password. It cannot be guessed and does not
+work on a copied page, because the browser checks the address. It needs <b>https with a certificate that the browser trusts, and a
+name</b>, not an IP address. It belongs to one name: if you use NOIR under several, add a passkey for each.</p>
+<p>Your password keeps working next to a passkey. "Use only my passkeys for this" makes the passkey the second step after the password.</p>
+<h2>The NOIR app</h2>
+<p>The app asks for the code by itself. For a passkey it opens this server in the browser of the phone and comes back.</p>
+<h2>The phone is gone</h2>
+<ul>
+<li>Sign in with a recovery code, then set up the new phone and remove the old passkey.</li>
+<li>No recovery code: the owner opens Settings, People, and presses "Remove second step" at your account.</li>
+<li>The owner without a recovery code: on the server, <code>cairn.py --reset-second-step NAME</code>. It removes the second step and all
+passkeys and signs out all devices. The password stays.</li>
+</ul>
+<h2>Honest limits</h2>
+<ul>
+<li>Devices that are signed in stay signed in when you turn this on. "Log out all devices" ends them.</li>
+<li>Shared links and the token for other apps do not ask for a second step.</li>
+<li>Whoever can read the files of the server can read the secret of the codes. It protects against stolen passwords, not against
+someone inside the server.</li>
+</ul>
+"""
+
+
 def main():
     global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
     if "--pack-release" in sys.argv[1:]:
@@ -37559,7 +38372,7 @@ def main():
         sys.exit(_f22_cli_main(sys.argv[1:]))
     if {"--ha-join", "--ha-status", "--ha-forget"} & set(sys.argv[1:]):
         sys.exit(_ha_cli(sys.argv[1:]))
-    if not {"--update-check", "--update-install", "--reset-password"} & set(sys.argv[1:]):
+    if not {"--update-check", "--update-install", "--reset-password", "--reset-second-step"} & set(sys.argv[1:]):
         _f20_trial_boot()
         _f20_trial_watch()   # before anything that could hang
         _f22_boot()
@@ -37569,6 +38382,8 @@ def main():
         sys.exit(_f20_cli_check())
     if "--update-install" in sys.argv[1:]:
         sys.exit(_f20_cli_install(force=("--force" in sys.argv[1:])))
+    if "--reset-second-step" in sys.argv[1:]:
+        sys.exit(_si_cli(sys.argv[1:]))
     if "--reset-password" in sys.argv[1:]:  # T-B15 (R9 B15): locked-out recovery
         sys.exit(_cli_reset_password(sys.argv[1:]))
     _p1i_file_mode_sweep()   # P1-I/S09/S20: state 0700, DBs 0600, uploads 0600

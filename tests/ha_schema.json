@@ -19,6 +19,21 @@
     "id"
    ]
   ],
+  "passkeys": [
+   [
+    "counter",
+    "created_at",
+    "host",
+    "id",
+    "last_used",
+    "name",
+    "public_key",
+    "username"
+   ],
+   [
+    "id"
+   ]
+  ],
   "push_devices": [
    [
     "auth",
@@ -31,6 +46,29 @@
    ],
    [
     "session"
+   ]
+  ],
+  "recovery_codes": [
+   [
+    "hash",
+    "username"
+   ],
+   [
+    "username",
+    "hash"
+   ]
+  ],
+  "second_step": [
+   [
+    "enabled",
+    "last_step",
+    "pending",
+    "secret",
+    "stamp",
+    "username"
+   ],
+   [
+    "username"
    ]
   ],
   "sessions": [
