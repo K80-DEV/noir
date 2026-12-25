@@ -1,0 +1,264 @@
+"""Turns that go on by themselves, and long tasks, with a model server that answers from a list."""
+import contextlib
+import http.server
+import json
+import sqlite3
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import test_mobile_sync
+import test_tasks
+
+SHELL = {"index": 0, "id": "c1", "function": {"name": "run_shell", "arguments": "{}"}}
+
+
+def says(text, end="stop"):
+    return [{"content": text}, end]
+
+
+def calls(name, end="tool_calls", **arguments):
+    return [{"tool_calls": [{"index": 0, "id": "c1", "function": {"name": name, "arguments": json.dumps(arguments)}}]}, end]
+
+
+class LongTasksTest(unittest.TestCase):
+    setUpClass = classmethod(test_tasks.TasksTest.setUpClass.__func__)
+    request = classmethod(test_mobile_sync.MobileSyncTest.request.__func__)
+    login = classmethod(test_mobile_sync.MobileSyncTest.login.__func__)
+
+    def setUp(self):
+        case, noir = self, self.noir
+        self.asked, self.plan, self.ran = [], [], []
+
+        class Models(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                case.asked.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                step = case.plan.pop(0) if case.plan else says("Nothing planned")
+                if callable(step):
+                    step = step()
+                self.send_response(step if isinstance(step, int) else 200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                if isinstance(step, int):
+                    return
+                for delta in step:
+                    choice = {"index": 0, "delta": {}, "finish_reason": delta} if isinstance(delta, str) else {"index": 0, "delta": delta}
+                    self.wfile.write(b"data: " + json.dumps({"choices": [choice]}).encode() + b"\n\n")
+                self.wfile.write(b"data: [DONE]\n\n")
+
+        self.models = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Models)
+        self.models.daemon_threads = True
+        threading.Thread(target=self.models.serve_forever, daemon=True).start()
+        self.addCleanup(self.models.server_close)
+        self.addCleanup(self.models.shutdown)
+        for key, value in (("model_provider", "custom"), ("model", "main"), ("model_custom", "http://127.0.0.1:%d/v1" % self.models.server_port),
+                           ("keep_going", "on"), ("context_budget", "")):
+            noir.set_setting(key, value, "owner")
+        self.chat = "chat-%f" % time.time()
+        real = noir.execute_tool
+        for name, value in (("effective_tool_names", lambda *_: frozenset(["execute_shell", "long_task"])),
+                            ("_command_gate", lambda *a, **k: None), ("_b19_still_allowed", lambda *a: True), ("_u44_pool", None),
+                            ("execute_tool", lambda name, args, *a, **k: real(name, args, *a, **k) if name == "long_task" else self.ran.append(name) or "files")):
+            change = patch.object(noir, name, value)
+            change.start()
+            self.addCleanup(change.stop)
+        with contextlib.closing(sqlite3.connect(noir.DB_PATH)) as db, db:
+            noir._u44_ensure(db)
+            db.execute("DELETE FROM loops")
+            db.execute("INSERT INTO conversations (id, user_id, title, created_at, updated_at) VALUES (?,?,?,?,?)",
+                       (self.chat, "owner", "Files", time.time(), time.time()))
+
+    # one turn
+
+    def turn(self, *plan, messages=None, tools=True):
+        self.plan, events = list(plan), []
+        cfg, err = self.noir.model_config("owner")
+        self.assertIsNone(err)
+        text, _, _ = self.noir.agent_loop(messages or [{"role": "user", "content": "Do it"}], cfg, lambda kind, data: events.append((kind, data)),
+                                          username="owner", allow_tools=tools, tool_names=frozenset(["execute_shell"]), conv_id=self.chat)
+        self.assertEqual([], self.plan)
+        self.streamed = "".join(d["content"] for kind, d in events if kind == "message")
+        return text
+
+    def test_the_output_limit_does_not_end_an_answer(self):
+        self.assertEqual("One two three four", self.turn(says("One tw", "length"), says("o three", "length"), says(" four")))
+        self.assertEqual("One two three four", self.streamed)
+        self.assertEqual(["user", "assistant", "user", "assistant", "user"], [m["role"] for m in self.asked[-1]["messages"]])
+        self.assertIn("Go on exactly where you stopped", self.asked[-1]["messages"][-1]["content"])
+
+    def test_a_tool_call_that_was_cut_off_is_not_run_but_asked_for_again(self):
+        self.assertEqual("Saved", self.turn(calls("execute_shell", "length", command="cat > x"), calls("execute_shell", command="ls"), says("Saved")))
+        self.assertEqual(["execute_shell"], self.ran)
+        self.assertIn("smaller pieces", self.asked[1]["messages"][-1]["content"])
+
+    def test_an_endless_answer_ends(self):
+        most = self.noir.KEEP_GOING_CUT
+        self.assertEqual("a" * (most + 1), self.turn(*[says("a", "length")] * (most + 1)))
+
+    def test_a_failure_after_the_limit_keeps_what_is_there(self):
+        self.assertEqual("Half", self.turn(says("Half", "length"), 401))
+
+    def test_an_announcement_without_a_tool_call_is_not_the_end(self):
+        text = self.turn(calls("execute_shell"), says("The first file is fine. Now let me check the second one."), calls("execute_shell"), says("Both are fine."))
+        self.assertEqual("Both are fine.", text)
+        self.assertEqual(2, len(self.ran))
+
+    def test_the_reminder_leaves_no_trace_if_nothing_was_left(self):
+        said = "I'll keep the old name."
+        self.assertEqual(said, self.turn(says(said), [{"content": "[do"}, {"content": "ne]"}, "stop"]))
+        self.assertEqual(said, self.streamed)
+        self.assertEqual("Let me look:\n\n[draft] is there", self.turn(says("Let me look:"), says("[draft] is there")))
+        self.assertEqual("Let me look:" * 1 + "\n\nI'll look now." * 2, self.turn(says("Let me look:"), says("I'll look now."), says("I'll look now.")))
+
+    def test_an_empty_answer_after_tools(self):
+        self.assertEqual("Here", self.turn(calls("execute_shell"), says(""), says("Here")))
+
+    def test_without_tools_or_turned_off_nothing_is_added(self):
+        self.assertEqual("Let me think:", self.turn(says("Let me think:"), tools=False))
+        self.noir.set_setting("keep_going", "off", "owner")
+        self.assertEqual("One", self.turn(says("One", "length")))
+        self.assertEqual("Let me look:", self.turn(says("Let me look:")))
+
+    def test_what_counts_as_an_announcement(self):
+        for text in ("Let me check the logs.", "Found it.\n\nNow I'll fix the test.", "Next, I will run the build…", "I'm going to look at the config",
+                     "Okay, let's start with the first file.", "The steps are:", "Jetzt schaue ich mir das an:", "Ich werde die Datei prüfen.",
+                     "Voy a revisar el archivo.", "Je vais vérifier le fichier.", "**Let me run it.**"):
+            self.assertTrue(self.noir._only_announced(text), text)
+        for text in ("Done.", "", "Let me know if you need more.", "I'll wait for your answer.", "Should I go on?", "Shall I fix it, or let me check first?",
+                     "If you want, I will add a test.", "Everything works.\n\n```\nlet me:\n```", "The file is fixed. It will run tonight.",
+                     "I'll do that as soon as you send the file.", "Ich werde es tun, sobald du die Datei schickst.", "I'll remember that."):
+            self.assertFalse(self.noir._only_announced(text), text)
+
+    def test_a_full_context_makes_room_and_goes_on(self):
+        self.noir.set_setting("context_budget", "20000", "owner")
+        big = lambda name, *a, **k: self.ran.append(name) or "x" * 20000
+        with patch.object(self.noir, "execute_tool", big):
+            text = self.turn(*[calls("execute_shell")] * 14, says("Finished"), messages=[{"role": "user", "content": "Do it"}])
+        self.assertEqual("Finished", text)
+        self.assertIn("NOIR shortened this older result", json.dumps(self.asked[-1]["messages"]))
+        self.assertEqual("x" * 20000, self.asked[-1]["messages"][-1]["content"])
+
+    # long tasks
+
+    def post(self, **body):
+        status, said = self.request("/api/loops/start", cookie=self.owner, body={"conv_id": self.chat, **body})[:2]
+        return status, said
+
+    def start(self, goal="Sort all files", **more):
+        status, said = self.post(action="long", goal=goal, **more)
+        self.assertEqual(200, status, said)
+
+    def row(self):
+        return self.request("/api/loops?conv=" + self.chat, cookie=self.owner)[1]["loops"][0]
+
+    def step(self, *plan):
+        self.plan = list(plan)
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db, db:
+            db.execute("UPDATE loops SET next_fire=0 WHERE status='active'")
+        fired = self.noir._u44_tick()
+        self.assertEqual([], self.plan)
+        return len(fired)
+
+    def test_it_goes_on_from_its_notes_until_the_ai_is_done(self):
+        told = []
+        with patch.object(self.noir, "_push_long", lambda *a: told.append(a)):
+            self.start()
+            self.assertEqual(1, self.step(calls("execute_shell"), calls("long_task", status="working", notes="A to K are sorted"), says("More to come")))
+            asked = self.asked[0]["messages"][-1]["content"]
+            self.assertIn("Sort all files", asked)
+            self.assertIn("(none yet)", asked)
+            self.assertEqual(("active", 1, "A to K are sorted"), (self.row()["status"], self.row()["cycles_done"], self.row()["notes"]))
+            self.assertLess(self.row()["next_fire"], time.time() + 1)
+            self.asked.clear()
+            self.step(calls("long_task", status="done", notes="All 90 files are sorted"), says("All done."))
+            self.assertIn("A to K are sorted", self.asked[0]["messages"][-1]["content"])
+        self.assertEqual(("done", "All 90 files are sorted"), (self.row()["status"], self.row()["why"]))
+        self.assertEqual([("owner", self.chat, "done", "All 90 files are sorted")], told)
+        self.assertEqual(0, self.step())
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db:
+            texts = [r[0] for r in db.execute("SELECT content FROM messages WHERE conv_id=? ORDER BY ts, rowid", (self.chat,))]
+        self.assertEqual(["[Long task · step 1]\n\nSort all files", "More to come", "[Long task · step 2]\n\nGo on.", "All done."], texts)
+
+    def test_it_waits_for_the_user_and_goes_on_afterwards(self):
+        self.start(max_steps=2)
+        self.step(calls("long_task", status="blocked", notes="Which folder?"), says("Which folder?"))
+        self.assertEqual(("paused", "Which folder?"), (self.row()["status"], self.row()["why"]))
+        self.assertEqual(200, self.post(action="long", again=True, max_steps=1)[0])
+        self.step(calls("execute_shell"), says("Went on"))
+        self.assertEqual(("paused", "2 steps are used up."), (self.row()["status"], self.row()["why"]))
+        self.assertEqual(200, self.post(action="stop")[0])
+        self.assertEqual(404, self.post(action="long", again=True)[0])
+
+    def test_failures_are_tried_again_and_doing_nothing_ends(self):
+        self.start()
+        for number, pause in enumerate(self.noir._LONG_RETRY):
+            self.step(401)
+            self.assertAlmostEqual(pause, self.row()["next_fire"] - time.time(), delta=5)
+        self.step(401)
+        self.assertEqual("paused", self.row()["status"])
+        self.assertIn("did not answer 6 times", self.row()["why"])
+        self.post(action="long", again=True)
+        for _ in range(3):
+            self.assertEqual("active", self.row()["status"])
+            self.step(says("Hm."))
+        self.assertEqual("Nothing happened in the last 3 steps.", self.row()["why"])
+
+    def test_waiting_time_and_a_chat_in_between(self):
+        self.start()
+        self.step(calls("long_task", status="working", notes="Upload runs", wait_minutes=30), says("Later"))
+        self.assertAlmostEqual(1800, self.row()["next_fire"] - time.time(), delta=5)
+        with patch.dict(self.noir._CANCEL_EVENTS, {self.chat: threading.Event()}):
+            self.assertEqual(0, self.step())       # the user talks to the AI
+        self.assertEqual("Noted.", self.noir._long_tool({"status": "done", "notes": "Not needed any more"}, "owner", self.chat)[:6])
+        self.assertEqual("done", self.row()["status"])
+
+    def test_stop_ends_the_step_that_runs(self):
+        self.start()
+
+        def stopped():
+            self.assertTrue(self.row()["running"])
+            self.assertEqual(200, self.post(action="stop")[0])
+            return calls("execute_shell")
+        self.step(stopped)
+        self.assertEqual([], self.ran)
+        self.assertEqual("stopped", self.row()["status"])
+
+    def test_the_ai_can_start_one_and_nobody_else(self):
+        tool = lambda who="owner", **args: self.noir._long_tool(args, who, self.chat)
+        self.assertIn("Started", tool(status="start", goal="Read everything", max_steps=3))
+        self.assertIn("already", tool(status="start", goal="More"))
+        self.assertIn("no long task", tool("somebody", status="done"))
+        self.assertIn("too long", tool(status="working", notes="x" * 20000))
+        self.assertEqual(404, self.noir._long_start("somebody", {"conv_id": self.chat, "goal": "x"})[0])
+        for bad in ({"max_steps": 0}, {"max_steps": 5000}, {"hours": "x"}, {"goal": " "}):
+            self.assertEqual(400, self.noir._long_start("owner", {"conv_id": self.chat, "goal": "x", **bad})[0], bad)
+
+    def test_an_update_waits_for_a_long_task_but_not_for_weeks(self):
+        noir = self.noir
+        self.start()
+        self.assertEqual(["a long task"], noir._f20_waits_for())
+        with contextlib.closing(sqlite3.connect(noir.DB_PATH)) as db, db:
+            db.execute("UPDATE loops SET created_at=?", (time.time() - 90000,))
+        self.assertEqual([], noir._f20_waits_for())
+        noir._f20_wants.set()
+        self.addCleanup(noir._f20_wants.clear)
+        self.assertEqual(0, self.step())
+        noir._f20_wants.clear()
+        self.assertEqual(1, self.step(calls("execute_shell"), says("Went on")))
+
+    def test_after_a_restart_it_goes_on_at_once(self):
+        self.start()
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db, db:
+            db.execute("UPDATE loops SET lease_until=?, next_fire=?", (time.time() + 1800, time.time() + 10))
+        self.noir._long_boot()
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db:
+            self.assertIsNone(db.execute("SELECT lease_until FROM loops").fetchone()[0])
+        self.assertEqual(1, self.step(says("Here again")))
+
+
+if __name__ == "__main__":
+    unittest.main()
