@@ -250,7 +250,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7t"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
+VERSION = "0.7u"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
                    # published, so this release takes 0.7g and nonce 24 rather than colliding with it:
                    # installs accept either order, and anti-rollback makes a later 0.7f a no-op instead
                    # of a downgrade error. BUILD_SERIES/BUILD_NAME stay BASALT/GHOSTLIGHT by ruling -
