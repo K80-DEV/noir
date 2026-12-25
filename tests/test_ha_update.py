@@ -124,6 +124,7 @@ class SchemaTest(unittest.TestCase):
         b.sql("UPDATE conversations SET mood='happy', title='One!' WHERE id='one'")
         b.sql("INSERT INTO pets VALUES('p', 'Mo')")
         pair.until(lambda: a.sql("SELECT title FROM conversations WHERE id='one'") == [("One!",)])
+        pair.until(lambda: a.ha()["contact"])          # it starts again after handing over
         a.ha("takeover")                              # the older one becomes active again and changes the same row
         pair.until(lambda: (a.role, b.role) == ("active", "standby"))
         a.sql("UPDATE conversations SET title='One?' WHERE id='one'")
