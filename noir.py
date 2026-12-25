@@ -11534,12 +11534,16 @@ HELP_BODIES = {
 <h2>3. Backups</h2>
 <p>Platform backups (hypervisor snapshots) capture the disk, which means conversations and ciphertext. They do not capture the master key (different machine). The honest framing: a backup tape is your data with the vault still locked, not with it empty.</p>
 <h2>4. Your own sessions</h2>
-<p>Anyone holding your logged-in device or your session cookie <i>is</i> you as far as this instance can tell. The session here is a one-year remember-me cookie (HttpOnly, Secure on TLS, SameSite=Lax) - by design it survives a server restart. Sessions die when <i>you</i> end them: logout ends this device, sign-out-everywhere ends all of them. There is no second factor wired in yet - treat that as a current limitation, not a secret. And root on the box can read the session table outright, which is why this page says the operator is the bottom of every trust story here.</p>
+<p>Anyone holding your logged-in device or your session cookie <i>is</i> you as far as this instance can tell. The session here is a one-year remember-me cookie (HttpOnly, Secure on TLS, SameSite=Lax) - by design it survives a server restart. Sessions end after 45 days without use, or when <i>you</i> end them: logout ends this device, sign-out-everywhere ends all of them. A <a href="help/signin">second step or a passkey</a> protects the sign-in, but not a session that is already open. And root on the box can read the session table outright, which is why this page says the operator is the bottom of every trust story here.</p>
 <h2>5. The instance event log</h2>
 <p>Opt-in, metadata-only, self-only, off = purge. It records timing and outcomes, never words. The full contract, including what stays unconditional, is on the <a href="help/logs">Instance Logs</a> page.</p>
 <h2>6. <code>run_with_secret</code> and the leak guard</h2>
 <div class="card warn"><p>A secret handed to <code>run_with_secret</code> sits in the environment of a command your agent wrote. The leak guard refuses any output that <b>contains the secret verbatim</b>, which stops the obvious cases - but a command that base64s, reverses, hashes, or files it away defeats a substring check by construction. Treat a secret used this way as <b>disclosed to whatever ran</b>. That is the price of a tool that spends credentials against arbitrary targets; connector <code>vault_use</code> (fixed code, fixed endpoints) has no such gap.</p></div>
-<h2>7. What this page does NOT claim</h2>
+<h2>7. Group chats</h2>
+<p>While a <a href="help/groups">group chat</a> is open, this instance listens on one more port, on every address of the machine. It answers only somebody with a valid invite. The host can
+read and change what goes through the group. Your AI there can repeat what it knows from your system prompt. If NOIR keeps a dynamic DNS name up to date for you,
+that service learns your internet address every ten minutes, and everybody who knows the name can look it up.</p>
+<h2>8. What this page does NOT claim</h2>
 <p>No zero-trust theater: the vault pattern is the strongest thing here, and its trust anchor is <i>you</i> (see <a href="help/vault">The Vault</a>). Nothing here makes the box unreadable to its operator - it makes it unreadable to <b>everyone but the operator</b>, which is the actual threat model of a home server.</p>
 """,
 "glossary": """
@@ -11988,7 +11992,6 @@ LOG_CATALOG["vault.key_adopted"] = ("basic", "info", "Owner adopted an existing 
 
 # ---- F19 public help: two new static topics (generic, no topology) --------
 HELP_INDEX.append(("hardening", "Hardening", "the reference hardening checklist - mirror it, line by line, on your box"))
-HELP_INDEX.append(("ha", "Home Assistant", "connect NOIR to Home Assistant: a long-lived token, read-only by design"))
 _HELP_TITLE.update({"hardening": "Hardening", "ha": "Home Assistant"})
 HELP_BODIES["hardening"] = """
 <p>This page is the generic version of how the reference installation is set up. Nothing here is specific to any one network - it is written so you can mirror it line by line.</p>
@@ -11999,7 +12002,7 @@ HELP_BODIES["hardening"] = """
 <li><b>Firewall default-deny inbound.</b> Only 80/443 (or your chosen proxy ports) accept connections from outside. Everything else drops.</li>
 <li><b>Dedicated OS user.</b> The daemon runs as its own unprivileged user with no login shell. Its files are mode 0700 (directories) and 0600 (databases) - the daemon re-enforces these modes at every boot, so a stray chmod gets corrected, not trusted.</li>
 <li><b>Move the vault master key off-box.</b> With a second machine serving the key, stealing this box yields ciphertext with no key. Without one, the key file lives beside the data - the wizard told you what that means; the honesty page repeats it. This is the single biggest upgrade to the whole design.</li>
-<li><b>LAN first, tunnels second.</b> Set the instance up on the local network. If remote access is needed, an egress-only tunnel (Cloudflare Tunnel, Tailscale, or SSH) beats opening a port every single time. No port forwards for a home agent.</li>
+<li><b>LAN first, tunnels second.</b> Set the instance up on the local network. If remote access is needed, an egress-only tunnel (Cloudflare Tunnel, Tailscale, or SSH) beats opening a port every single time. No port forwards for a home agent. The one exception is a <a href="help/firewall">group chat</a> with people who cannot join your VPN: forward only its port.</li>
 <li><b>Backups are encrypted exports.</b> The built-in backup export seals everything (including secrets) with a password you type; the master key is never in the file. Store a copy somewhere the machine's death cannot reach it.</li>
 <li><b>Update from signed releases only.</b> (While pre-release: verify the published sha256 by hand.)</li>
 </ol>
