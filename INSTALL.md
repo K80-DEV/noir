@@ -426,6 +426,23 @@ to let it in, for example `sudo ufw allow PORT/tcp`. The port does not go throug
 Caddy: it has its own certificate, which is checked against the invite. The messages
 and the keys of the members are in the database of the server that hosts the group.
 
+## 8d. Logins from Vaultwarden or Bitwarden
+Only needed if your agent should use logins from there (Settings → Passwords & approvals →
+**Vaultwarden**; the help page "Vaultwarden and Bitwarden" explains the rest). NOIR uses the
+official Bitwarden command-line tool, which needs Node.js 22 or newer:
+
+```
+node --version
+sudo npm install -g --ignore-scripts @bitwarden/cli
+bw --version
+```
+
+Older Linux versions bring an older Node.js; nodejs.org has current ones. If `bw` is not in
+the `PATH` of the service, name it there: `Environment=NOIR_BW=/full/path/to/bw`.
+
+Update the tool from time to time, and always when Vaultwarden gets a new version:
+`sudo npm install -g --ignore-scripts @bitwarden/cli@latest`.
+
 ## 9. Uninstalling
 Stop the process or disable the unit. Your entire installation is the
 `cairn.py` file plus the state directory (`$CAIRN_HOME`). Delete both, or

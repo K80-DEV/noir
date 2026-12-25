@@ -5350,13 +5350,23 @@ def vault_list(username):
     with sqlite3.connect(DB_PATH) as db:
         rows = db.execute("SELECT name, vtype, bytes, updated FROM vault"
                           " WHERE username=? ORDER BY name", (username,)).fetchall()
+    rows = [row for row in rows if row[0] != "vaultwarden-login"]
+    more = _vw_lines(username)
     if not rows:
-        return "Vault is empty for this user."
+        return "\n".join(["Vault is empty for this user."] + more)
     lines = ["Vault entries for %s (names only - values are never listable):" % username]
     for name, vtype, nbytes, updated in rows:
         lines.append("  %r [%s] %s bytes, updated %s"
                      % (name, vtype, nbytes, time.strftime("%Y-%m-%d %H:%M", time.localtime(updated))))
-    return "\n".join(lines)
+    return "\n".join(lines + more)
+
+def _cs_secret(username, name, use):
+    """vault_use for a name that the AI gave: an entry here, or "vaultwarden:NAME"."""
+    if name.startswith("vaultwarden:"):
+        return _vw_use(username, name[12:], use)
+    if name == "vaultwarden-login":
+        raise RuntimeError("this entry opens Vaultwarden and is only for NOIR itself")
+    return vault_use(username, name, use)
 
 def _ssh_run(username, args):
     args = args or {}
@@ -5407,7 +5417,7 @@ def _ssh_run(username, args):
         finally:
             _cs_sh.rmtree(tmp, ignore_errors=True)
     try:
-        return vault_use(username, key_name, use)
+        return _cs_secret(username, key_name, use)
     except RuntimeError as e:
         return "Error: %s" % e
 
@@ -5450,7 +5460,7 @@ def _run_with_secret(username, args):
                 env2 = dict(env)
                 env2[var] = secret
                 return run_chain(i + 1, env2)
-            return vault_use(username, vname, got)
+            return _cs_secret(username, vname, got)
         full_env = dict(os.environ)
         full_env.update(env)
         try:
@@ -5539,6 +5549,348 @@ def execute_cred_tool(name, args, username):
         return _run_with_secret(username, args)
     return "Error: unknown credential-shell tool %r" % name
 # CREDSHELL-END
+# --- Vaultwarden and Bitwarden ------------------------------------------------
+# Entries that somebody shares with an account made for NOIR. The official command-line tool "bw" logs in
+# and decrypts, because newer accounts use a newer encryption. NOIR only ever reads. The tool keeps its
+# API key readable in its folder, so that folder is in memory only. The key that opens the entries stays in
+# this process and is forgotten after a while. What the AI gets are names; a value goes the way of vault_use.
+_VW_KEY = "vaultwarden"            # address, and the id of this "device" so that a restart is not a new one
+_VW_LOGIN = "vaultwarden-login"    # vault entry; no tool can use it
+_VW_PREFIX = "vaultwarden:"
+_VW_IDLE = 600
+_VW_SESSIONS = {}                  # account -> _VwSession
+_VW_LOCK = _g_thr.Lock()
+_VW_DIR = re.compile(r"noir-vw-(\d+)-")
+
+
+def _vw_tool():
+    return os.environ.get("NOIR_BW") or _cs_sh.which("bw")
+
+
+def _vw_problem(err):
+    """What went wrong, in words. The tool prints no secrets; still, only its first line gets out."""
+    for pattern, text in (
+            (r"rate limit|too many", "Vaultwarden refuses logins for a moment because there were too many. Try again in a minute."),
+            (r"client_id or client_secret|invalid.client|incorrect.*client", "The client_id or client_secret is wrong."),
+            (r"decryption operation failed|invalid master password", "The master password is wrong."),
+            (r"certificate|self.signed|CERT_", "The certificate of that address is not trusted by this server. See the help, Vaultwarden."),
+            (r"ECONNREFUSED|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ECONNRESET", "That address cannot be reached from this server."),
+            (r"Unable to fetch ServerConfig", "There is no Vaultwarden at that address.")):
+        if re.search(pattern, err, re.I):
+            return text
+    lines = [line.strip() for line in err.splitlines() if line.strip()]
+    return "The bw tool said: " + (lines[0][:200] if lines else "nothing")
+
+
+def _vw_run(address, folder, args, timeout=60, **extra):
+    """(exit code, output, errors) of the bw tool."""
+    tool = _vw_tool()
+    if not tool:
+        raise RuntimeError("The Bitwarden command-line tool (bw) is not installed on this server. INSTALL.md, part 8d, has the command.")
+    env = {k: v for k, v in os.environ.items() if k in ("PATH", "LD_LIBRARY_PATH", "NODE_EXTRA_CA_CERTS")}
+    if not _nc_ur.proxy_bypass_environment(_nc_up.urlsplit(address).hostname or ""):     # the tool does not know no_proxy
+        env.update((k, v) for k, v in os.environ.items() if k.lower() in ("https_proxy", "http_proxy"))
+    # The tool brings its own list of certificate authorities. An own one that the system trusts should count too.
+    if "NODE_EXTRA_CA_CERTS" not in env and os.path.isfile("/etc/ssl/certs/ca-certificates.crt"):
+        env["NODE_EXTRA_CA_CERTS"] = "/etc/ssl/certs/ca-certificates.crt"
+    env.update(extra, HOME=folder, BITWARDENCLI_APPDATA_DIR=folder, BW_NOINTERACTION="true", LANG="C.UTF-8")
+    try:
+        r = _cs_sp.run([tool] + list(args), env=env, cwd=folder, stdin=_cs_sp.DEVNULL, capture_output=True, timeout=timeout)
+    except _cs_sp.TimeoutExpired:
+        raise RuntimeError("The bw tool did not answer in time.")
+    except OSError as e:
+        raise RuntimeError("The bw tool does not start (%s)." % type(e).__name__)
+    return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
+
+
+class _VwSession:
+    """One login. [login] has id, secret and password."""
+
+    def __init__(self, address, app, login):
+        self.address, self.app, self.login = address, app, login
+        self.lock = _g_thr.RLock()
+        self.folder = self.key = self.timer = None
+        self.wait, self.why = 0, ""
+
+    def close(self):
+        with self.lock:
+            self.lock_again()
+            if self.folder:
+                _cs_sh.rmtree(self.folder, ignore_errors=True)
+            self.folder = None
+
+    def lock_again(self):
+        with self.lock:
+            self.key = None
+            if self.timer:
+                self.timer.cancel()
+            self.timer = None
+
+    def _open(self):
+        if not self.key:
+            if time.time() < self.wait:      # the server blocks accounts that try too often
+                raise RuntimeError(self.why)
+            try:
+                login = self.login()
+                if not self.folder:
+                    folder = _cs_tf.mkdtemp(prefix="noir-vw-%d-" % os.getpid(), dir="/dev/shm")
+                    try:
+                        with open(os.path.join(folder, "data.json"), "w") as f:
+                            json.dump({"stateVersion": 87, "global_applicationId_appId": self.app, "global_environment_environment":
+                                       {"region": "Self-hosted", "urls": {"base": self.address}}}, f)
+                        code, _, err = _vw_run(self.address, folder, ("login", "--apikey"), BW_CLIENTID=login["id"], BW_CLIENTSECRET=login["secret"])
+                        if code:
+                            raise RuntimeError(_vw_problem(err))
+                    except BaseException:
+                        _cs_sh.rmtree(folder, ignore_errors=True)
+                        raise
+                    self.folder = folder
+                code, key, err = _vw_run(self.address, self.folder, ("unlock", "--passwordenv", "BW_PASSWORD", "--raw"), BW_PASSWORD=login["password"])
+                if code or not key.strip():
+                    raise RuntimeError(_vw_problem(err))
+                self.key = key.strip()
+            except OSError:
+                raise RuntimeError("There is no room in memory (/dev/shm) for the login.")
+            except RuntimeError as e:
+                self.wait, self.why = time.time() + 20, str(e)
+                raise
+        if self.timer:
+            self.timer.cancel()
+        self.timer = _g_thr.Timer(_VW_IDLE, self.lock_again)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def items(self):
+        """Everything that this account may see, freshly fetched. Holds the values: never hand it on."""
+        with self.lock:
+            for last in (False, True):
+                self._open()
+                code, _, err = _vw_run(self.address, self.folder, ("sync",), BW_SESSION=self.key)
+                gone = re.search("not logged in|is locked", err, re.I)
+                if code and not gone:
+                    # Vaultwarden may be what has to be repaired, so what was fetched before still counts.
+                    log.warning("  Vaultwarden: no fresh copy (%s)", _vw_problem(err))
+                if not gone:
+                    code, out, err = _vw_run(self.address, self.folder, ("list", "items"), BW_SESSION=self.key)
+                    if not code:
+                        try:
+                            return [i for i in json.loads(out) if isinstance(i, dict) and str(i.get("name") or "").strip()]
+                        except (ValueError, TypeError):
+                            raise RuntimeError("The bw tool answered something unexpected.")
+                    gone = re.search("not logged in|is locked", err, re.I)
+                if last or not gone:
+                    raise RuntimeError(_vw_problem(err))
+                self.close()
+
+
+def _vw_config(username):
+    try:
+        config = json.loads(get_setting(_VW_KEY, "", username) or "{}")
+        return config if config.get("address") and config.get("app") else None
+    except (ValueError, AttributeError):
+        return None
+
+
+def _vw_session(username, tried=None):
+    """The login of this account. [tried]: one that has just worked, to go on with."""
+    config = _vw_config(username)
+    if not config or not _vault_peek_exists(username, _VW_LOGIN):
+        raise RuntimeError("Vaultwarden is not connected (Settings, Passwords & approvals)")
+
+    with sqlite3.connect(DB_PATH) as db:
+        made = db.execute("SELECT updated FROM vault WHERE username=? AND name=?", (username, _VW_LOGIN)).fetchone()
+    with _VW_LOCK:
+        old = _VW_SESSIONS.get(username)
+        if tried:
+            session = tried
+        elif old and (old.address, old.app, old.made) == (config["address"], config["app"], made):
+            return old
+        else:
+            session = _VwSession(config["address"], config["app"], None)
+
+        def login():
+            box = []
+            vault_use(username, _VW_LOGIN, lambda text: box.append(json.loads(text)))
+            return box[0]
+        if old:
+            old.close()
+        session.login, session.made = login, made
+        _VW_SESSIONS[username] = session
+        return session
+
+
+def _vw_names(items):
+    """[(the name to use, entry)]. Where two have the same name, the user name tells them apart."""
+    count = {}
+    for item in items:
+        name = item["name"].strip()
+        count[name] = count.get(name, 0) + 1
+    result = []
+    for item in sorted(items, key=lambda i: i["name"].strip().lower()):
+        name = item["name"].strip()
+        user = str((item.get("login") or {}).get("username") or "")
+        result.append(("%s (%s)" % (name, user) if count[name] > 1 and user else name, item))
+    return result
+
+
+def _vw_value(items, wanted):
+    """The value for "NAME" or "NAME#FIELD"."""
+    names = _vw_names(items)
+    hits, field = [i for n, i in names if n == wanted.strip()], ""
+    if not hits and "#" in wanted:
+        base, field = (part.strip() for part in wanted.rsplit("#", 1))
+        hits = [i for n, i in names if n == base]
+    if not hits:
+        raise RuntimeError("there is no such entry in Vaultwarden. vault_list shows the names")
+    if len(hits) > 1:
+        raise RuntimeError("several entries in Vaultwarden have this name. The user has to rename one")
+    item = hits[0]
+    if item.get("reprompt"):
+        raise RuntimeError("this entry asks for the master password each time, so it is only for people")
+    own = [f for f in item.get("fields") or [] if isinstance(f, dict) and f.get("name") == field and f.get("type") in (0, 1)]
+    login, kind = item.get("login") or {}, item.get("type")
+    if field.lower() in ("totp", "otp", "code"):
+        raise RuntimeError("NOIR does not use one-time codes from Vaultwarden. Ask the user for the code")
+    if own:
+        value = own[0].get("value")
+    elif field.lower() == "notes" or not field and kind == 2:
+        value = item.get("notes")
+    elif field.lower() == "password" or not field and kind == 1:
+        value = login.get("password")
+    elif field.lower() == "username":
+        raise RuntimeError("the user name is no secret: vault_list shows it, so write it into the command")
+    elif not field and kind == 5:
+        value = (item.get("sshKey") or {}).get("privateKey")
+    else:
+        raise RuntimeError("this entry has no such field" if field else "say which field, as in NAME#FIELD")
+    if not isinstance(value, str) or not value:
+        raise RuntimeError("this is empty, or it was shared with hidden passwords")
+    return value
+
+
+def _vw_use(username, wanted, use_fn):
+    """vault_use for an entry in Vaultwarden, with the same leak guard."""
+    try:
+        value = _vw_value(_vw_session(username).items(), wanted)
+    except RuntimeError as e:
+        raise RuntimeError("%s%s: %s" % (_VW_PREFIX, wanted, e))
+    result = use_fn(value)
+    if isinstance(result, str) and value in result:
+        raise RuntimeError("refused: use_fn result contained the vault secret (leak-guard)")
+    return result
+
+
+def _vw_shown(username):
+    """What anybody may know: names, user names, addresses, names of own fields. No values, no notes."""
+    kinds = {1: "login", 2: "note", 3: "card", 4: "identity", 5: "SSH key"}
+    shown = []
+    for name, item in _vw_names(_vw_session(username).items()):
+        login = item.get("login") or {}
+        shown.append({
+            "name": name[:200], "kind": kinds.get(item.get("type"), "entry"), "user": str(login.get("username") or "")[:200],
+            "address": str(next((u.get("uri") for u in login.get("uris") or [] if isinstance(u, dict) and u.get("uri")), ""))[:200],
+            "fields": [str(f["name"])[:80] for f in item.get("fields") or [] if isinstance(f, dict) and f.get("name") and f.get("type") in (0, 1)][:20],
+            "people_only": bool(item.get("reprompt"))})
+    return shown
+
+
+def _vw_lines(username):
+    """For vault_list."""
+    if not _vw_config(username):
+        return []
+    try:
+        shown = _vw_shown(username)
+    except RuntimeError as e:
+        return ["Vaultwarden: " + str(e)]
+    lines = ["From Vaultwarden (use the quoted name in the same places; #FIELD at its end takes another field):"]
+    for s in shown[:300]:
+        if s["people_only"]:
+            continue
+        lines.append("  %r [%s]%s%s%s" % (_VW_PREFIX + s["name"], s["kind"], " user name %r" % s["user"] if s["user"] else "",
+                                          " for %s" % s["address"] if s["address"] else "",
+                                          " fields: " + ", ".join("%r" % f for f in s["fields"]) if s["fields"] else ""))
+    return lines if len(lines) > 1 else ["Vaultwarden: nothing is shared with NOIR yet."]
+
+
+def _vw_clean():
+    """At the start: folders of a NOIR that ended without tidying up."""
+    try:
+        names = os.listdir("/dev/shm")
+    except OSError:
+        return
+    for name in names:
+        hit = _VW_DIR.match(name)
+        path = os.path.join("/dev/shm", name)
+        try:
+            if hit and os.lstat(path).st_uid == os.getuid() and (int(hit[1]) == os.getpid() or not os.path.exists("/proc/" + hit[1])):
+                _cs_sh.rmtree(path, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def _vw_address(text):
+    text = str(text or "").strip().rstrip("/")
+    try:
+        parts = _nc_up.urlsplit(text if "://" in text else "https://" + text)
+        near = parts.hostname in ("localhost", "127.0.0.1", "::1")
+        if parts.hostname and not parts.username and not parts.query and not parts.fragment and (parts.scheme == "https" or parts.scheme == "http" and near):
+            parts.port
+            return parts.geturl()
+    except ValueError:
+        pass
+    raise RuntimeError("The address has to look like https://vault.example.com")
+
+
+def _vw_api(h, body=None):
+    """GET and POST /api/vaultwarden. Only for the owner, like the tools that use secrets."""
+    u = h._auth_user()
+    if not u or u["status"] != "active" or u["role"] != "owner":
+        h._json(403 if u else 401, {"error": "only for the owner"})
+        return
+    name, reply = u["username"], {}
+    try:
+        action = (body or {}).get("action")
+        if action == "connect":
+            old, address = _vw_config(name), _vw_address(body.get("address"))
+            login = {k: str(body.get(k) or "") for k in ("id", "secret", "password")}
+            login["id"], login["secret"] = login["id"].strip(), login["secret"].strip()
+            if not all(login.values()):
+                raise RuntimeError("client_id, client_secret and the master password are needed.")
+            if not re.fullmatch(r"user\.[0-9a-fA-F-]{36}", login["id"]):
+                raise RuntimeError("The client_id starts with user. and comes from Settings, Security, Keys, View API key.")
+            app = old["app"] if old and old["address"] == address else str(uuid.uuid4())
+            trial = _VwSession(address, app, lambda: login)
+            try:
+                trial.items()                       # nothing is saved that does not work
+                _vault_seal(name, _VW_LOGIN, "secret", json.dumps(login))
+                set_setting(_VW_KEY, json.dumps({"address": address, "app": app}), name)
+                _vw_session(name, trial)
+            except BaseException:
+                trial.close()
+                raise
+            log_event(name, "vaultwarden.connected")
+        elif action == "disconnect":
+            with _VW_LOCK:
+                session = _VW_SESSIONS.pop(name, None)
+            if session:
+                session.close()
+            with sqlite3.connect(DB_PATH) as db:
+                db.execute("DELETE FROM vault WHERE username=? AND name=?", (name, _VW_LOGIN))
+                db.commit()
+            set_setting(_VW_KEY, "", name)
+            log_event(name, "vaultwarden.disconnected")
+        elif body is not None and action != "look":
+            raise RuntimeError("unknown action")
+        config = _vw_config(name)
+        reply = {"tool": bool(_vw_tool()), "connected": bool(config and _vault_peek_exists(name, _VW_LOGIN)), "address": (config or {}).get("address", "")}
+        if reply["connected"] and action in ("connect", "look"):
+            reply["entries"] = _vw_shown(name)
+    except RuntimeError as e:
+        h._json(400, {"error": str(e)})
+        return
+    h._json(200, reply)
+
+
 # P1I-BEGIN  (Round-9 audit slice P1-I: S01-gate S03 S04 S05 S08 S09 S14 S15 S17 S21 + B02 B03 B04 B05 B08 B11; S20 ships its file-mode hardening ONLY - settings vault-seal DEFERRED, see CHANGES-P1I.md)
 # ---------------------------------------------------------------------------
 # P1-I (K80 rulings 2026-09-23): the round-8+round-9 consolidated hardening
@@ -11497,7 +11849,7 @@ HELP_BODIES = {
 <li>Connections belong to one account. They are for the owner and admins, and nobody sees or approves those of somebody else.</li>
 <li>Your NOIR app can sync the keys (not those of Google and Microsoft). What your agent may do is set separately in the app and here.</li>
 <li>Some services change their web API over time. If an action answers that something does not exist, your agent can look up the current address in the documentation of the service and call it with <code>request</code>; the same permissions apply.</li>
-<li><b>Credential shell</b> (owner/admin): <code>vault_list</code> lists entry names, types and sizes, never values; <code>ssh_run</code> runs a command with an SSH key from the vault; <code>run_with_secret</code> hands a value to one program. There is deliberately no tool that reads a secret out.</li>
+<li><b>Credential shell</b> (owner/admin): <code>vault_list</code> lists entry names, types and sizes, never values; <code>ssh_run</code> runs a command with an SSH key from the vault; <code>run_with_secret</code> hands a value to one program. There is deliberately no tool that reads a secret out. Logins can also come from <a href="vaultwarden">Vaultwarden</a>.</li>
 </ul>
 <h2>OPNsense</h2>
 <p>Create a user for your agent, give it the rights it should have, and create an API key for it. Firewall rules can lock you out. Ask your agent to use a <b>savepoint</b>: the firewall then goes back to the old rules after 60 seconds unless the change is confirmed.</p>
@@ -14491,7 +14843,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "vault_list",
-            "description": "List the user's vault entries (names, types, sizes, dates only). There is no tool that shows secret VALUES; values flow from the vault into ssh_run/run_with_secret and the leak guard refuses command output that contains a secret. Do not attempt to transform output past that guard - the guard line is the line.",
+            "description": "List the user's vault entries (names, types, sizes, dates only) and the entries shared from Vaultwarden, if it is connected. There is no tool that shows secret VALUES; values flow from the vault into ssh_run/run_with_secret and the leak guard refuses command output that contains a secret. Do not attempt to transform output past that guard - the guard line is the line.",
             "parameters": {"type": "object", "properties": {}}
         }
     },
@@ -23893,6 +24245,66 @@ body{padding-left:276px}
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveVaultEntry()">Save</button></div>
   <div class="hint" id="vaultStatus">Saved passwords are encrypted and never shown again: not here, not in an export and not to your agent. To change one, save it again under the same name. The key that opens them is kept outside this database, best on a second machine.</div>
 </div>
+<div class="card" data-sec="owner">
+  <h2>Vaultwarden</h2>
+  <p class="hint" style="margin-top:0">Lets your agent use logins from Vaultwarden or Bitwarden without seeing the passwords. Make an account there only for NOIR and share just the entries with it that your agent may use. NOIR only reads, and each use still asks you. Your agent sees the names of the entries, their user names and addresses. <a href="help/vaultwarden">How to set it up</a></p>
+  <div id="vwTool" class="warn" style="display:none">The Bitwarden command-line tool (bw) is not installed on this server yet. INSTALL.md, part 8d, has the command.</div>
+  <div id="vwOn" style="display:none">
+    <div class="row"><label>Connected to</label><span id="vwWhere" class="mono"></span></div>
+    <div class="saveRow"><button class="btn alt" id="vwLook">Show shared entries</button><button class="btn risk" id="vwOff">Disconnect</button></div>
+    <div id="vwList"></div>
+  </div>
+  <form id="vwForm" autocomplete="off" style="display:none">
+    <div class="taskField"><label for="vwAddress">Address</label><input id="vwAddress" type="url" placeholder="https://vault.example.com" spellcheck="false"></div>
+    <div class="taskField"><label for="vwId">client_id</label><input id="vwId" class="mono" placeholder="user.…" spellcheck="false" autocomplete="off"></div>
+    <div class="taskField"><label for="vwSecret">client_secret</label><input id="vwSecret" type="password" autocomplete="new-password"></div>
+    <div class="taskField"><label for="vwPass">Master password of the NOIR account, not your own</label><input id="vwPass" type="password" autocomplete="new-password"></div>
+    <div class="saveRow"><button class="btn" id="vwSave">Connect</button></div>
+  </form>
+  <span class="status" id="vwMsg" role="status"></span>
+</div>
+<script>
+(function(){
+  var $ = function(id){ return document.getElementById(id); };
+  function show(j) {
+    $('vwTool').style.display = j.tool ? 'none' : '';
+    $('vwOn').style.display = j.connected ? '' : 'none';
+    $('vwForm').style.display = j.connected ? 'none' : '';
+    $('vwWhere').textContent = j.address;
+    var list = $('vwList'); list.textContent = '';
+    (j.entries || []).forEach(function(e) {
+      var row = document.createElement('div'); row.className = 'memory-file';
+      var name = document.createElement('span'); name.textContent = e.name;
+      var more = document.createElement('span'); more.className = 'sz';
+      more.textContent = [e.kind, e.user, e.address, e.people_only ? 'asks for the master password, so not for your agent' : ''].filter(Boolean).join(' \u00b7 ');
+      row.append(name, more); list.append(row);
+    });
+    if (j.entries && !j.entries.length) $('vwMsg').textContent = 'Connected, but nothing is shared with this account yet.';
+  }
+  async function call(body, say) {
+    if (body) $('vwMsg').textContent = say;
+    var r = await fetch('api/vaultwarden', body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    var j = await r.json();
+    if (!r.ok) throw j.error || ('HTTP ' + r.status);
+    if (body) $('vwMsg').textContent = '';
+    show(j);
+  }
+  function fail(e) { $('vwMsg').textContent = '\u2717 ' + e; }
+  $('vwForm').onsubmit = async function(ev) {
+    ev.preventDefault(); $('vwSave').disabled = true;
+    try {
+      await call({ action: 'connect', address: $('vwAddress').value, id: $('vwId').value, secret: $('vwSecret').value, password: $('vwPass').value }, 'Connecting. This takes a few seconds.');
+      $('vwForm').reset();
+    } catch (e) { fail(e); }
+    $('vwSave').disabled = false;
+  };
+  $('vwLook').onclick = function() { call({ action: 'look' }, 'Fetching…').catch(fail); };
+  $('vwOff').onclick = function() {
+    if (confirm('Disconnect Vaultwarden? NOIR deletes the saved login. Nothing changes in Vaultwarden.')) call({ action: 'disconnect' }, 'Disconnecting…').catch(fail);
+  };
+  call().catch(function(){});
+})();
+</script>
 <div class="card" data-sec="personal">
   <h2>Instance Logs</h2>
   <div class="hint">Off by default, and only about your own account. Logs hold times and results, never what you or your agent wrote. Switching them off deletes them. The operating system still records crashes of NOIR.</div>
@@ -25296,7 +25708,7 @@ const SEC_PAGES = [
   ["Scheduled tasks", ["Scheduled Tasks"]],
   ["Tools", ["Tools", "Web Search", "Media generation"]],
   ["Connections", ["NOIR app", "Connectors", "MCP Servers"]],
-  ["Passwords & approvals", ["Signing in", "Links", "Credential Approvals", "Credential Vault"]],
+  ["Passwords & approvals", ["Signing in", "Links", "Credential Approvals", "Credential Vault", "Vaultwarden"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Usage", ["Usage"]],
   ["Backup & data", ["After a merge", "Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
@@ -28996,6 +29408,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             _f22_api_auto(self)
         elif path == "/api/links":
             _links_api(self)
+        elif path == "/api/vaultwarden":
+            _vw_api(self)
         elif path == "/api/connections" or path.startswith("/api/connections/"):
             _cx_api(self, path[17:])
         elif path == "/api/backup/auto/file":
@@ -29710,6 +30124,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             _link_body = self._json_object_body(65536)
             if _link_body is not None:
                 _links_api(self, _link_body)
+        elif path == "/api/vaultwarden":
+            _vw_body = self._json_object_body(16384)
+            if _vw_body is not None:
+                _vw_api(self, _vw_body)
         elif path == "/api/backup/auto/run":
             _f22_api_auto_run(self)
         elif path == "/api/backup/auto/delete":
@@ -35063,6 +35481,8 @@ LOG_CATALOG["backup.import"] = ("basic", "warning", "A staged backup import repl
 LOG_CATALOG["backup.auto"] = ("basic", "info", "An automatic backup was made or failed (contents never logged)", "ok, bytes, removed, reason")
 LOG_CATALOG["backup.restore"] = ("basic", "warning", "The owner started a restore from the website", "source, created, src_version")
 LOG_CATALOG["backup.stage"] = ("basic", "info", "A backup bundle was staged for review (nothing applied yet)", "bytes, parts, created, src_version, via")
+LOG_CATALOG["vaultwarden.connected"] = ("basic", "warning", "The owner connected Vaultwarden", "")
+LOG_CATALOG["vaultwarden.disconnected"] = ("basic", "warning", "The owner disconnected Vaultwarden", "")
 LOG_CATALOG["credshell.approval.requested"] = ("basic", "warning", "A cred-shell tool paused for owner approval (digest recorded, never the command)", "tool, approval, digest")
 LOG_CATALOG["credshell.approval.decided"] = ("basic", "warning", "An owner decided a pending cred-shell approval", "decision, approval, tool")
 LOG_CATALOG["credshell.approval.mode"] = ("basic", "warning", "An account turned running commands without approval on or off", "allow_all")
@@ -38963,6 +39383,46 @@ computers, too. Closing a group cuts everybody off at once. What people have alr
 work there either, a firewall on the server probably blocks the port.</li></ul>
 """
 
+HELP_INDEX.append(("vaultwarden", "Vaultwarden and Bitwarden", "let your agent use shared logins without seeing the passwords"))
+_HELP_TITLE.update({"vaultwarden": "Vaultwarden and Bitwarden"})
+HELP_BODIES["vaultwarden"] = """
+<h2>What it does</h2>
+<p>Your agent can use a login from Vaultwarden, for example in a command or for SSH, without ever seeing the password. NOIR fetches it at that
+moment, hands it to the one program, and never writes it to the disk. If you change a password there, the next use has the new one. NOIR only reads:
+it never changes or deletes anything in Vaultwarden. This is for the owner of the server, like all tools that use passwords.</p>
+<h2>Set it up</h2>
+<ol><li>Install the official Bitwarden command-line tool on this server: INSTALL.md, part 8d.</li>
+<li>Make a <b>new account</b> in Vaultwarden only for NOIR, with a long master password of its own. Never use your own account: NOIR could then
+reach everything in it.</li>
+<li>In your own account, make an organization with a <b>collection</b> for NOIR. Invite the new account, give it only that collection, with
+<b>View items</b> (not "hidden passwords"), and confirm it after it has accepted.</li>
+<li>Put the logins that your agent may use into that collection.</li>
+<li>Sign in once as the new account: Settings, Security, Keys, <b>View API key</b>.</li>
+<li>Here: Settings, Passwords &amp; approvals, Vaultwarden. Enter the address, the client_id, the client_secret and the master password
+of the new account. NOIR tries it before it saves anything.</li></ol>
+<p>Then ask your agent something like "Restart the router with the login from Vaultwarden". It looks up the names with <code>vault_list</code>.</p>
+<h2>What your agent sees</h2>
+<ul><li>The names of the entries, their user names and addresses, and the names of own fields. This goes to your model provider like the rest of the chat.</li>
+<li>Never passwords, notes or the values of fields.</li>
+<li>One-time codes are not used: the code would then be no second step any more.</li>
+<li>Entries that ask for the master password each time ("master password re-prompt") are left out.</li></ul>
+<h2>What protects you, and what does not</h2>
+<ul><li><b>Each use asks you</b> and shows the whole command, with the name of the entry. Read it: a command that you allow gets the password and
+could send it anywhere. If an output contains the password as it is, NOIR holds the output back.</li>
+<li>The login of the NOIR account is encrypted in the vault of NOIR. The Bitwarden tool works in memory only, and the key that opens the entries is forgotten
+after ten minutes without use.</li>
+<li>Somebody who takes over this server completely can get everything that is shared with the NOIR account, but nothing else of yours. Then remove that
+account from the organization and change those passwords.</li></ul>
+<h2>If it does not work</h2>
+<ul><li><b>The certificate is not trusted</b>: this server has to know who signed it. For an authority of your own, put its certificate into
+<code>/usr/local/share/ca-certificates/</code> (ending in .crt) and run <code>sudo update-ca-certificates</code>, then restart NOIR.</li>
+<li><b>Too many logins</b>: Vaultwarden limits them. Wait a minute.</li>
+<li><b>Nothing is shared yet</b>: the invitation has to be accepted by the new account and then confirmed by you.</li>
+<li><b>It stopped after an update of Vaultwarden</b>: update the Bitwarden tool, too: <code>sudo npm install -g @bitwarden/cli@latest</code>.</li>
+<li><b>Two servers</b>: install the tool on both. The connection itself is copied.</li></ul>
+<p>Bitwarden's own service (https://vault.bitwarden.com) uses the same way, but it was not tested.</p>
+"""
+
 HELP_INDEX.append(("signin", "Signing in: second step and passkeys", "codes from an app, recovery codes, passkeys and what to do when a phone is lost"))
 _HELP_TITLE.update({"signin": "Signing in: second step and passkeys"})
 HELP_BODIES["signin"] = """
@@ -40632,6 +41092,7 @@ def main():
     _ha_install_gate()
     _p1c_install_dispatch_safety()  # P1-C/F9: no handler bug may leave a client dangling
     _gr_start()
+    _vw_clean()
     _f18_start()  # F18 scheduler (daemon thread, never kills boot)
     _f20_init()     # F20 updater dirs (0700)
     _f20_boot_reconcile()  # B14 (0.6w): finish/discard an interrupted swap BEFORE any welcome stamp
