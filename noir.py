@@ -7735,7 +7735,7 @@ def _f18_ensure_tasks(db):
         # Tasks shared with the app, each with its own model and backups. The defaults keep an older task as it was.
         for _col, _type in (("model", "TEXT"), ("backups", "TEXT"), ("runs_on", "TEXT NOT NULL DEFAULT 'server'"),
                             ("run_at", "REAL"), ("wait_minutes", "INTEGER NOT NULL DEFAULT 15"), ("device", "TEXT"),
-                            ("last_model", "TEXT"), ("updated_at", "REAL")):
+                            ("last_model", "TEXT"), ("updated_at", "REAL"), ("ha", "TEXT")):
             _add_col(db, "tasks", _col, _type)
         db.execute("CREATE TABLE IF NOT EXISTS task_runs (task TEXT NOT NULL, due REAL NOT NULL, by TEXT NOT NULL,"
                    " state TEXT NOT NULL, tools INTEGER NOT NULL DEFAULT 0, started REAL, finished REAL, result TEXT,"
@@ -8012,7 +8012,7 @@ def _f18_task_turn(t, between=None):
                 db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                            (conv_id, "Task: " + name[:40], now, now, owner))
             label = "[Scheduled \u00b7 %s \u00b7 %s]\n\n%s" % (
-                name, _f18_local(_f18_dt.now(), owner).strftime("%Y-%m-%d %H:%M"), t["prompt"])
+                name, _f18_local(_f18_dt.now(), owner).strftime("%Y-%m-%d %H:%M"), t["prompt"] + _ha_task_note(t))
             db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
                        (str(uuid.uuid4()), conv_id, "user", label, now))
             db.row_factory = sqlite3.Row
@@ -8161,7 +8161,7 @@ def _f18_tick(now=None):
     _cols = ("id", "owner", "name", "cron", "prompt", "enabled", "conv_id",
              "last_fire", "last_result", "last_ts", "created_at",
              "last_fire_utc", "lease_until", "lease_token", "dst_missing", "dst_repeat",
-             "model", "backups", "runs_on", "run_at", "wait_minutes")
+             "model", "backups", "runs_on", "run_at", "wait_minutes", "ha")
     with sqlite3.connect(DB_PATH) as db:
         _f18_ensure_tasks(db)
         # V16 fairness under the 8-per-minute claim cap: oldest latch first,
@@ -8171,7 +8171,7 @@ def _f18_tick(now=None):
             "SELECT id, owner, name, cron, prompt, enabled, conv_id,"
             " last_fire, last_result, last_ts, created_at,"
             " last_fire_utc, lease_until, lease_token, dst_missing, dst_repeat,"
-            " model, backups, runs_on, run_at, wait_minutes"
+            " model, backups, runs_on, run_at, wait_minutes, ha"
             " FROM tasks WHERE enabled=1 AND runs_on!='phone' ORDER BY last_fire_utc ASC").fetchall()]
         if db.execute("UPDATE tasks SET enabled=0, last_result='missed: NOIR was off at that time' WHERE enabled=1"
                       " AND runs_on!='phone' AND run_at<? AND last_fire_utc IS NULL",
@@ -8200,7 +8200,11 @@ def _f18_tick(now=None):
                 continue       # a worker (or a recently-crashed one) still holds the lease
             lm = _f18_eligible(t, m)
             if lm is None:
-                continue       # cron silent, or the DST policy holds this instant
+                if not _ha_was_missed(t["id"]):
+                    continue   # cron silent, or the DST policy holds this instant
+                lm = _f18_local(m, t["owner"])
+            elif not _ha_task_now(t):
+                continue       # after a failure of the other server, or only meant for one
             due.append((t, lm))
         if not due:
             continue
@@ -8252,7 +8256,9 @@ def _f18_loop():
     while True:
         time.sleep(F18_TICK_SECONDS)
         try:
-            _f18_tick()
+            _ha_standby_tasks()
+            if _ha_runs_jobs():
+                _f18_tick()
         except Exception:
             log.exception("F18 scheduler tick failed (continuing)")
         try:
@@ -8263,6 +8269,8 @@ def _f18_loop():
             _f20_auto_tick()
         except Exception:
             log.exception("update tick failed (continuing)")
+        if not _ha_runs_jobs():
+            continue
         try:
             _u44_tick()  # PATCH61/U44: conversation loops (own fence, same thread)
         except Exception:
@@ -8367,6 +8375,7 @@ def _u46_list_core(u):
             d["running"] = d["id"] in _f18_inflight
         d["model"] = (_task_saved_refs("[%s]" % d["model"]) or [None])[0] if d["model"] else None
         d["next_run"] = _task_next_run(d)
+        d["ha"] = _ha_options(d)
         d["backups"] = None if d["backups"] is None else _task_saved_refs(d["backups"])
         out.append(d)
     zn = (get_setting("timezone", "", u["username"]) or "").strip()
@@ -8374,7 +8383,7 @@ def _u46_list_core(u):
     nowl = _f18_dt.now(z) if z else _f18_dt.now()
     tz_disp = ((zn + " (" + nowl.strftime("%Z") + ")") if z
                else "system-local (" + (time.strftime("%Z") or "?") + ")")
-    return 200, {"tasks": out, "tz": zn, "tz_display": tz_disp, "zone": zn or _server_zone_name(),
+    return 200, {"tasks": out, "ha": _ha_on(), "tz": zn, "tz_display": tz_disp, "zone": zn or _server_zone_name(),
                  "backups": _task_saved_refs(get_setting("task_backups", "", u["username"])),
                  "providers": [{"id": p[0], "name": p[1]} for p in MODEL_PROVIDERS],
                  "now_local": nowl.strftime("%Y-%m-%d %H:%M %Z").strip()}
@@ -8468,6 +8477,8 @@ def _task_fields(body):
         if body["runs_on"] not in TASK_RUNS_ON:
             raise ValueError("runs_on must be server, phone or server_phone")
         out["runs_on"] = body["runs_on"]
+    if "ha" in body:
+        out["ha"] = _ha_check_options(body["ha"])
     if "device" in body:
         out["device"] = " ".join(str(body["device"] or "").split())[:60] or None
     if "wait_minutes" in body:
@@ -8499,7 +8510,7 @@ def _task_defaults_core(u, body):
         return ask
     set_setting("task_backups", json.dumps(refs), u["username"])
     return 200, {"ok": True}
-def _task_run_now(u, tid):
+def _task_run_now(u, tid, ha_test=False):
     """Runs a task once, outside its schedule."""
     cols = "id, owner, name, prompt, conv_id, model, backups, runs_on, run_at"
     with sqlite3.connect(DB_PATH) as db:
@@ -8507,7 +8518,7 @@ def _task_run_now(u, tid):
         row = db.execute("SELECT %s FROM tasks WHERE id=? AND owner=?" % cols, (str(tid or ""), u["username"])).fetchone()
     if row is None:
         return 404, {"error": "task not found"}
-    t = dict(zip(cols.split(", "), row))
+    t = dict(zip(cols.split(", "), row), ha_test=ha_test)
     if t["runs_on"] == "phone":
         return 409, {"error": "this task runs only on the phone"}
     with _f18_inflight_lock:
@@ -10019,6 +10030,8 @@ def _f22_apply(path, password, allow_legacy):
             if dest.exists():
                 # Other NOIR instances may share the user list, so it keeps its permissions.
                 _f22_os.chmod(str(dest) + ".f22tmp", dest.stat().st_mode & 0o777)
+            if dest in (DB_PATH, REGISTRY_PATH):
+                _ha_forget(str(dest) + ".f22tmp")      # a second server then gets a complete copy of what was restored
             _f22_os.replace(str(dest) + ".f22tmp", str(dest))
             _f22_fsync_dir(_f22_os.path.dirname(str(dest)))
         for prefix, dest in F22_TREES:
@@ -23033,6 +23046,9 @@ body{padding-left:276px}
     <div class="taskWhen" id="taskWords"></div></div>
   <div class="taskField"><label for="taskRunsOn">Runs on</label><select id="taskRunsOn"><option value="server">Server</option><option value="server_phone">Server, then phone</option></select>
     <div class="hint" id="taskWaitRow" hidden>The phone steps in when it cannot reach the server or the server did not run the task, after <input id="taskWait" type="number" min="1" max="720" value="15" style="max-width:5em" aria-label="Minutes to wait"> minutes. If the server is running and only the phone's connection to it is down, both can run the task.</div></div>
+  <div class="taskField" id="taskHaRow" hidden><label for="taskHa">With two servers</label><select id="taskHa"><option value="one">Run on the active server</option><option value="both">Run on both servers</option><option value="failure">Run only while the second server does not answer (repair)</option></select>
+    <label class="check"><input type="checkbox" id="taskHaNow"> Do not wait after a failure</label>
+    <label class="check"><input type="checkbox" id="taskHaMissed"> If it was missed while waiting, run it once afterwards</label></div>
   <div class="taskField"><span class="cap">Model (empty: the model of your account)</span><div id="taskModel"></div></div>
   <div class="taskField"><label class="check"><input type="checkbox" id="taskOwnBackups"> Own backup models for this task</label><div id="taskBackups"></div></div>
   <div class="taskActs"><button class="btn" id="taskAddBtn" style="margin-top:0">Add task</button><button id="taskCancelBtn">Cancel</button></div>
@@ -23298,6 +23314,141 @@ body{padding-left:276px}
   <div id="status"><div class="status">Loading…</div></div>
   <div class="hint" id="versionLine" style="margin-top:6px"></div>
 </div>
+  <div class="card" data-sec="personal" id="haAskCard" style="display:none">
+  <h2>After a merge</h2>
+  <div class="hint">Both servers changed these while they could not see each other. NOIR took the newer version. You can take the other one instead.</div>
+  <div id="haAsk"></div>
+  <div class="status" id="haAskSay" role="status"></div>
+</div>
+  <div class="card" data-sec="owner" id="haCard" style="display:none">
+  <h2>High availability</h2>
+  <style>#haCard h3{font-size:15px;margin:22px 0 10px}#haCard label.check{margin:10px 0}#haWitnessKey{display:block;margin-top:8px}</style>
+  <p class="hint">Two servers work as one: the active one serves everyone, the other one stands by with a complete copy and can take over.
+  <a href="help/ha" target="_blank">How it works and how to set it up</a></p>
+  <div id="haProblem" class="status" role="alert" style="color:var(--warn,#ff6b6b)"></div>
+  <div id="haOff">
+    <div class="row"><label for="haName">Name of this server</label><input id="haName" maxlength="40"></div>
+    <div class="row"><label for="haAddr">Addresses of this server, fastest first</label><input id="haAddr" placeholder="10.0.0.1 192.168.1.10"></div>
+    <div class="hint">For example the direct cable first, then the network. They use port <span id="haPort"></span>. Only for your own network or VPN.</div>
+    <h3>This server has the data</h3>
+    <div class="row"><button type="button" class="btn" id="haCode">Make a code for the second server</button></div>
+    <div id="haCodeBox" style="display:none"><textarea id="haCodeText" readonly rows="4" style="width:100%" aria-label="Code"></textarea>
+    <div class="hint">Enter it on the second server within 15 minutes. It works once. Treat it like a password.</div></div>
+    <h3>This is the second server</h3>
+    <div class="row"><input id="haJoinCode" placeholder="NOIR-HA1-..." aria-label="Code from the first server" autocomplete="off"></div>
+    <label class="check"><input type="checkbox" id="haJoinOk"> Replace everything on this server with the data of the first one</label>
+    <div class="row"><button type="button" class="btn" id="haJoin">Connect</button></div>
+  </div>
+  <div id="haOn" style="display:none">
+    <div id="haServers"></div>
+    <div class="status" id="haLine" role="status"></div>
+    <div class="row"><button type="button" class="btn" id="haMove"></button></div>
+    <div class="hint" id="haMoveHint"></div>
+    <div id="haSplits"></div>
+    <details><summary>Settings</summary>
+      <div class="row"><label for="haSafe">Saving</label><select id="haSafe"><option value="0">Fast: answer at once, copy right after</option><option value="1">Safe: answer when both servers have saved</option></select></div>
+      <div class="row"><label for="haTake">If the active server fails</label><select id="haTake"><option value="manual">I press a button</option><option value="auto">The other one takes over by itself</option></select></div>
+      <div class="row"><label for="haAfter">Seconds without an answer before that</label><input id="haAfter" type="number" min="5" max="600"></div>
+      <div class="row"><label for="haWitness">Witness (address:port)</label><input id="haWitness" placeholder="192.168.1.1:8472"></div>
+      <div class="hint">A tiny program on a third device, for example your firewall. It prevents that both servers think the other one is gone.
+        <button type="button" class="btn alt" id="haWitnessKey">Show its key</button></div>
+      <pre id="haWitnessText" style="display:none;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+      <label class="check"><input type="checkbox" id="haLast"> Also take over when the witness is silent, if one of these devices still answers</label>
+      <div class="row"><input id="haDevices" placeholder="192.168.1.1 192.168.1.20:443" aria-label="Devices"></div>
+      <div class="row"><label for="haAddress">Shared address</label><input id="haAddress" placeholder="192.168.1.50/24"></div>
+      <div class="hint">It always belongs to the active server. Leave it empty if a proxy or DNS does this.</div>
+      <div class="row"><label for="haHook">Program to start after a change</label><input id="haHook" placeholder="/usr/local/bin/on-noir-change"></div>
+      <div class="row"><label for="haPrefer">Usually active</label><select id="haPrefer"><option value="0">Whichever is active now</option><option value="1"></option><option value="2"></option></select></div>
+      <label class="check"><input type="checkbox" id="haBack"> Go back to it by itself after five good minutes</label>
+      <h3>Scheduled tasks</h3>
+      <label class="check"><input type="checkbox" id="haTasks"> Keep them running while the servers cannot see each other</label>
+      <label class="check"><input type="checkbox" id="haTell"> Tell the AI in the task that high availability has failed</label>
+      <div class="row"><label for="haDelay">Minutes before a server that took over starts them</label><input id="haDelay" type="number" min="0" max="1440"></div>
+      <div class="row"><label for="haRepair">Runs of a repair task per failure, at most</label><input id="haRepair" type="number" min="1" max="50"></div>
+      <h3>While the servers cannot see each other</h3>
+      <label class="check"><input type="checkbox" id="haOne"> Only the server that the witness names may save</label>
+      <div class="hint">Off: both go on, and NOIR merges afterwards. On: nothing to merge, but one of them stops working.</div>
+      <div class="row"><button type="button" class="btn" id="haSave">Save</button></div>
+    </details>
+    <details><summary>Snapshots and separating</summary>
+      <div class="hint">NOIR makes a snapshot when contact is lost and before every merge, and keeps the last six in <code>backups/ha-...</code> on each server.</div>
+      <div class="row"><button type="button" class="btn alt" id="haForget">Delete the snapshots here</button></div>
+      <div class="hint">Separated servers both keep all data and no longer know each other.</div>
+      <div class="row"><button type="button" class="btn alt" id="haLeave">Separate the servers</button></div>
+    </details>
+  </div>
+  <div class="status" id="haSay" role="status"></div>
+</div>
+  <script>
+  (function(){
+    function $(i){return document.getElementById(i);}
+    var last=null,opened=false,STEPS={check1:'Checking whether the second server can take over',update1:'The first server is updating',agree1:'Both servers check the updated one',update2:'The second server is updating',agree2:'Both servers check the second one',done:'Both servers are updated',failed:'Stopped'};
+    function say(t){$('haSay').textContent=t;}
+    function el(tag,text,parent){var e=document.createElement(tag);if(text!=null)e.textContent=text;if(parent)parent.appendChild(e);return e;}
+    function post(action,body,done){
+      fetch('api/ha/'+action,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})})
+      .then(function(r){return r.json().then(function(j){if(r.ok)done(j);else say(j.error||'That did not work.');});}).catch(function(){say('NOIR does not answer.');});
+    }
+    function server(s,role){
+      var row=el('div',null,$('haServers'));row.style.cssText='border:1px solid var(--line,#1c2a3d);border-radius:10px;padding:10px 12px;margin:8px 0';
+      var b=el('b',s.name,row);b.style.marginRight='8px';el('span',!s.version?'no answer':s.role==='active'?'active':'stands by',row);
+      if(s.version)el('div',role+' · '+s.version+(s.trial?' · testing its update':'')+(s.role==='standby'?' · '+(s.synced?'complete copy':s.behind):''),row).className='hint';
+      return row;
+    }
+    function show(d){
+      last=d;
+      $('haCard').style.display='';$('haOff').style.display=d.on?'none':'';$('haOn').style.display=d.on?'':'none';
+      $('haProblem').textContent=d.error||'';
+      if(!d.on){$('haPort').textContent=d.port;if(!opened){opened=true;$('haName').value=d.names[0];$('haAddr').value=d.addresses.join(' ');}return;}
+      $('haServers').textContent='';server(d.me,'this server');var p=server(d.peer,'the other server');
+      el('div',d.links.map(function(l){return l.address+(l.ok?' answers':' does not answer');}).join(' · '),p).className='hint';
+      var lines=[];
+      if(d.failure)lines.push('No contact since '+new Date(d.failure.since*1000).toLocaleString()+'.');
+      if(d.busy)lines.push('Now: '+d.busy+'.');
+      if(d.waiting)lines.push(d.waiting+' changes are on their way.');
+      if(d.rolling&&(d.rolling.step!=='done'||Date.now()/1000-d.rolling.at<86400))lines.push('Update to '+d.rolling.version+': '+STEPS[d.rolling.step]+(d.rolling.note?'. '+d.rolling.note:'')+'.');
+      if(d.witness.on)lines.push(d.witness.ok?'The witness answers.':'The witness does not answer.');
+      if(d.waits)lines.push('Scheduled tasks are still waiting, because this server took over after a failure.');
+      $('haLine').textContent=lines.join(' ');
+      var active=d.me.role==='active';
+      $('haMove').textContent=active?'Make '+d.peer.name+' active':'Take over';$('haMove').disabled=active&&!d.contact;
+      $('haMoveHint').textContent=active||d.contact?'Running answers and tasks finish first. Nothing gets lost.':d.peer.name+' does not answer. If it is still running somewhere, both serve until they meet again, and NOIR merges.';
+      $('haSplits').textContent='';
+      (d.splits||[]).forEach(function(s){
+        var n=s.servers,box=el('details',null,$('haSplits'));el('summary','Merged on '+new Date(s.ended*1000).toLocaleString(),box);
+        el('div','New messages (chats) saved alone: '+n[0]+' '+s.messages[0]+' ('+s.chats[0]+'), '+n[1]+' '+s.messages[1]+' ('+s.chats[1]+'). Chats that went on on both and are two now: '+s.twice+'. Things to decide: '+s.questions+'.',box).className='hint';});
+      if((d.told||[]).length){var t=el('details',null,$('haSplits'));el('summary','Notes about merges ('+d.told.length+')',t);d.told.forEach(function(x){el('div',x,t).className='hint';});}
+      if((d.told||[]).length||d.error||d.rolling&&d.rolling.step==='failed'){var b=el('button','Mark as read',$('haSplits'));b.type='button';b.className='btn alt';b.onclick=function(){post('seen',{},load);};}
+      if(!opened){opened=true;fill(d);}
+    }
+    function fill(d){
+      var s=d.settings,me=d.me.node;
+      $('haSafe').value=s.safe?'1':'0';$('haTake').value=s.takeover;$('haAfter').value=s.after;$('haWitness').value=s.witness;$('haLast').checked=s.last;
+      $('haDevices').value=s.devices.join(' ');$('haAddress').value=s.address;$('haHook').value=s.hook;$('haBack').checked=s.back;$('haTasks').checked=s.tasks;
+      $('haTell').checked=s.tell;$('haDelay').value=s.delay;$('haRepair').value=s.repair;$('haOne').checked=s.only_one;
+      $('haPrefer').options[me].textContent=d.me.name;$('haPrefer').options[3-me].textContent=d.peer.name;$('haPrefer').value=String(s.prefer);
+    }
+    function questions(d){
+      $('haAskCard').style.display=(d.questions||[]).length?'':'none';$('haAsk').textContent='';
+      (d.questions||[]).forEach(function(q){
+        var row=el('div',null,$('haAsk'));row.style.margin='10px 0';el('div',q.label+'.',row);
+        [['Keep it',false],['Take the other version',true]].forEach(function(c){var b=el('button',c[0],row);b.type='button';b.className='btn alt';b.style.margin='6px 8px 0 0';
+          b.onclick=function(){fetch('api/ha/choose',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:q.id,swap:c[1]})})
+            .then(function(r){return r.json();}).then(function(j){$('haAskSay').textContent=j.error||'';load();});};});
+      });
+    }
+    function load(){fetch('api/ha/status',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!d)return;var was=$('haCard').style.display+$('haAskCard').style.display;questions(d);if(d.names)show(d);
+      if(was!==$('haCard').style.display+$('haAskCard').style.display){if(location.hash==='#two-servers')secPageNow='Two servers';renderSecNav();}}).catch(function(){});}
+    $('haCode').onclick=function(){post('code',{name:$('haName').value,addresses:$('haAddr').value},function(j){$('haCodeBox').style.display='';$('haCodeText').value=j.code;$('haCodeText').select();say('');});};
+    $('haJoin').onclick=function(){say('Connecting...');post('join',{name:$('haName').value,addresses:$('haAddr').value,code:$('haJoinCode').value,confirm:$('haJoinOk').checked},function(){opened=false;say('Connected. The copy is running. This server restarts when it is complete; then sign in with your account from the first server.');load();});};
+    $('haMove').onclick=function(){var a=last.me.role==='active';if(!a&&!last.contact&&!confirm(last.peer.name+' does not answer. Take over now?'))return;post(a?'handover':'takeover',{},function(){say('Started.');load();});};
+    $('haWitnessKey').onclick=function(){post('witness',{},function(j){$('haWitnessText').style.display='';$('haWitnessText').textContent=j.key;});};
+    $('haSave').onclick=function(){post('settings',{settings:{safe:$('haSafe').value==='1',takeover:$('haTake').value,after:+$('haAfter').value,witness:$('haWitness').value.trim(),last:$('haLast').checked,devices:$('haDevices').value.trim()?$('haDevices').value.trim().split(/[ ,]+/).filter(Boolean):[],address:$('haAddress').value.trim(),hook:$('haHook').value.trim(),prefer:+$('haPrefer').value,back:$('haBack').checked,tasks:$('haTasks').checked,tell:$('haTell').checked,delay:+$('haDelay').value,repair:+$('haRepair').value,only_one:$('haOne').checked}},function(){say('Saved for both servers.');load();});};
+    $('haForget').onclick=function(){if(confirm('Delete the snapshots on this server?'))post('forget-snapshots',{},function(){say('Deleted.');});};
+    $('haLeave').onclick=function(){if(confirm('Separate the servers? Both keep all data. This server restarts.'))post('leave',{},function(){say('Separated.');});};
+    load();setInterval(function(){if(!document.hidden)load();},4000);
+  })();
+  </script>
   <div id="updWrap" style="display:none">
   <div class="card" data-sec="owner">
   <h2>Updates</h2>
@@ -23408,7 +23559,7 @@ body{padding-left:276px}
       if(!confirm('Install the staged build now? The daemon will restart. Databases are not touched.'))return;
       say('installing - watch the console (this tab may blip during restart)...');
       window.open('/update/console','_blank');
-      post('api/update/install',{confirm:true},function(st,j){say('install response: '+((j&&j.error)||st));});
+      post('api/update/install',{confirm:true},function(st,j){say(j&&j.both?'Both servers are updated one after the other. See High availability.':'install response: '+((j&&j.error)||st));});
     };
   })();
   </script>
@@ -24980,8 +25131,9 @@ const SEC_PAGES = [
   ["Passwords & approvals", ["Links", "Credential Approvals", "Credential Vault"]],
   ["Appearance", ["Agent face", "Appearance"]],
   ["Usage", ["Usage"]],
-  ["Backup & data", ["Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
+  ["Backup & data", ["After a merge", "Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
   ["People", ["Pending Access", "Invites"]],
+  ["Two servers", ["High availability"]],
   ["System", ["System", "Session", "Connection & TLS", "Updates", "Instance Logs"]]
 ];
 let secRole = 'user', secPageNow = SEC_PAGES[0][0];
@@ -25801,6 +25953,8 @@ function taskForm(t) {
   const at = t.run_at ? new Date(t.run_at * 1000) : null;
   tEl('taskOnce').value = at ? new Date(at - at.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
   tEl('taskRunsOn').value = t.runs_on || 'server'; tEl('taskWait').value = t.wait_minutes || 15;
+  const ha = t.ha || {}; tEl('taskHaRow').hidden = !taskState.haOn; tEl('taskHa').value = ha.run || 'one';
+  tEl('taskHaNow').checked = !!ha.now; tEl('taskHaMissed').checked = ha.missed !== 'skip';
   tEl('taskModel').textContent = ''; tEl('taskModel').appendChild(taskModelRow(t.model));
   tEl('taskOwnBackups').checked = !!t.backups; taskModelRows(tEl('taskBackups'), t.backups);
   taskFormShow(); tEl('taskForm').scrollIntoView({ block: 'nearest' }); tEl('taskName').focus();
@@ -25835,7 +25989,7 @@ async function loadTasks() {
     const dd = await r.json();
     const ts = dd.tasks || [];
     const first = !taskState.providers.length;
-    taskState.providers = dd.providers || [];
+    taskState.providers = dd.providers || []; taskState.haOn = !!dd.ha;
     if (first) taskModelRows(tEl('taskDefaults'), dd.backups);
     const zn = tEl('tzNow');
     if (zn && dd.tz_display) zn.textContent = 'Schedules match your zone: ' + dd.tz_display + ' \u00b7 your local time now: ' + (dd.now_local || '');
@@ -25864,6 +26018,7 @@ async function loadTasks() {
       const acts = make('div', 'taskActs'), mk = (label, cls, fn) => { const x = make('button', cls, label); x.onclick = fn; acts.appendChild(x); };
       if (!phone) {
         if (!t.running) mk('Run now', '', async () => { await taskPost('api/tasks/run', { id: t.id }, st, 'Started. Its answer appears in the chat \u201cTask: ' + t.name + '\u201d.'); loadTasks(); });
+        if (!t.running && taskState.haOn) mk('Test as if a server had failed', '', async () => { await taskPost('api/tasks/run', { id: t.id, ha_test: true }, st, 'Started. Its answer appears in the chat \u201cTask: ' + t.name + '\u201d.'); loadTasks(); });
         mk('Edit', '', () => { st.textContent = ''; taskForm(t); });
       }
       mk(phone ? 'Remove from list' : 'Delete', 'del', async () => {
@@ -25886,6 +26041,7 @@ tEl('taskAddBtn').onclick = async () => {
   const body = { name: tEl('taskName').value.trim(), cron: cron, run_at: at, prompt: tEl('taskPrompt').value.trim(), manual: manual,
                  enabled: planned ? t.enabled : 1, runs_on: tEl('taskRunsOn').value,
                  model: taskRefs(tEl('taskModel'))[0] || null, backups: tEl('taskOwnBackups').checked ? taskRefs(tEl('taskBackups')) : null };
+  if (taskState.haOn) body.ha = { run: tEl('taskHa').value, now: tEl('taskHaNow').checked, missed: tEl('taskHaMissed').checked ? 'once' : 'skip' };
   if (body.runs_on === 'server_phone') body.wait_minutes = parseInt(tEl('taskWait').value, 10) || 15;
   if (!body.name || !body.prompt) { st.textContent = 'Give it a name, and say what it should do.'; return; }
   if (!manual && !(once ? at : cron)) { st.textContent = when === 'weekly' ? 'Choose at least one day.' : 'Say when it should run.'; return; }
@@ -27653,6 +27809,8 @@ class MaraHandler(BaseHTTPRequestHandler):
         return xf == "https"
     def _json(self, code, obj, cookie=None):
         body = json.dumps(obj).encode()
+        if getattr(self, "_ha_write", False) and code < 400:
+            _ha_confirm()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -27963,7 +28121,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             if u:
                 self._json(200, {"authenticated": True, "username": u["username"], "role": u["role"],
                                  "status": u["status"], "slug": _p1h_pub_slug(u["slug"]), "agent_name": u["agent_name"],  # P1-H/N1
-                                 "notice": (_f20_problem() or _f22_problem()) if u["role"] == "owner" else None})
+                                 "notice": (_ha_problem() or _f20_problem() or _f22_problem()) if u["role"] == "owner" else None})
             else:
                 self._json(200, {"authenticated": False})
         elif path == "/api/avatar":
@@ -28001,6 +28159,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                                else "used" if d["uses"] >= d["max_uses"] else "open")
                 out_list.append(d)
             self._json(200, out_list)
+        elif path == "/api/ha/status":
+            _ha_route_get(self)
         elif path == "/api/update/status":
             _f20_route_status(self)
         elif path == "/update/console":
@@ -29229,6 +29389,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             else:
                 _lockbox_skip(self, u)
             return
+        if path.startswith("/api/ha/"):
+            _ha_route_post(self, path)
+            return
         if path.startswith("/api/update/"):
             # F20: owner-only updater API; per-route checks live in the block.
             _f20_route_post(self, path)
@@ -29325,7 +29488,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             u = _f18_guard(self)
             body = self._json_object_body() if u else None
             if body is not None:
-                self._json(*_task_run_now(u, body.get("id")))
+                self._json(*_task_run_now(u, body.get("id"), body.get("ha_test") is True))
         elif path == "/api/tasks/defaults":
             u = _f18_guard(self)
             body = self._json_object_body() if u else None
@@ -31652,6 +31815,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 _done["usage"] = usage
             if _f16_new:
                 _done["title"] = _f16_new
+            _ha_confirm()
             send_event("done", _done)
             _close_stream_rec(conv_id)
         finally:
@@ -33740,6 +33904,8 @@ def _f20_auto_run():
         version = summ["version"]
         if note.get("tried") == version and now - note.get("tried_at", 0) < _F20_RETRY:
             return
+        if _ha_on() and not _ha_auto_update(man, summ):
+            return             # both servers, one after the other
         what = ("Security update " if summ["security"] else "Version ") + version
         end = _f20_time.monotonic() + 1800
         while not _f20_quiet():
@@ -33770,7 +33936,7 @@ def _f20_auto_run():
 
 
 def _f20_auto_tick():
-    if not (_f20_security_on() or _f20_auto_on()):
+    if not (_f20_security_on() or _f20_auto_on()) or not _ha_active() or _ha_on() and _ha_rolling():
         return
     note = _f20_jread(_F20_AUTO, {})
     last = note.get("last_look", 0) if isinstance(note, dict) else 0
@@ -33810,6 +33976,7 @@ def _f20_go_back(trial, reason, databases=True):
                 tmp = path.with_name(path.name + ".f20old")
                 _f20_shutil.copyfile(snap / name, tmp)
                 _f20_os.chmod(tmp, 0o600)
+                _ha_forget(tmp)      # its log ends too early; the second server has the newer data
                 for end in ("", "-wal", "-shm"):
                     if Path(str(path) + end).exists():
                         _f20_shutil.move(str(path) + end, str(aside / (name + end)))
@@ -34084,6 +34251,14 @@ def _f20_route_post(h, path):
                 return
             h._json(200, {"ok": True, "rotation": res})
             return
+        if _ha_on():
+            try:
+                _ha_roll_start(man, summ["version"])
+            except _HaError as err2:
+                h._json(409, {"error": "cannot update both servers now: %s" % err2})
+                return
+            h._json(200, {"ok": True, "both": True})
+            return
         err2, info = _f20_prepare(man, summ)
         if err2:
             h._json(400, {"error": err2})
@@ -34315,6 +34490,11 @@ def _f20_boot_note():
 
 # The closed-catalog rule (F19 scar): a slice that invents event codes must
 # register them here or the paper trail it promises does not exist.
+LOG_CATALOG["ha.paired"] = ("basic", "warning", "This server got a second server", "name")
+LOG_CATALOG["ha.role"] = ("basic", "warning", "This server became active or stands by", "role, epoch, why")
+LOG_CATALOG["ha.contact"] = ("basic", "warning", "Contact with the second server was lost or came back", "ok")
+LOG_CATALOG["ha.merge"] = ("basic", "info", "Changes of both servers were merged", "chats, twice, questions")
+LOG_CATALOG["ha.update"] = ("basic", "warning", "An update of both servers ended", "version, ok, step")
 LOG_CATALOG["update.auto"] = ("basic", "warning", "An update without a click was installed or failed", "version, ok, reason")
 LOG_CATALOG["update.security"] = ("basic", "warning", "The owner turned security updates on or off", "on")
 LOG_CATALOG["update.staged"] = ("basic", "info", "Update staged: manifest verified, files fetched and hashed", "version, kind, bytes")
@@ -34904,6 +35084,2470 @@ def _tls_wire(server):
             % (_TLS_RUNTIME, HOST, PORT))
     log.error("TLS: mode=%s but no usable cert+key pair exists - PLAIN on LOOPBACK ONLY (maintenance door); generate the local CA or save an existing pair", _TLS_RUNTIME)
     return False
+# HA-BEGIN
+# --- Two servers as one (high availability) --------------------------------------
+# One server is active, the other one stands by with a complete copy. How it works:
+#
+# * Copying. Triggers write the key of every changed row into ha_log, in the same transaction as
+#   the change itself. The other server asks for what is new and reads the rows as they are now.
+#   Files are found by looking at size and time, and go through the same log.
+# * Roles. "epoch" counts every change of the active server. If both think they are active, the
+#   higher epoch stays, and the other one steps down and offers what it saved in the meantime.
+# * Merging. The active server takes those changes in. A row that only one side changed is copied.
+#   A chat that was continued on both sides becomes two chats. For a memory, a skill, a setting, a
+#   task or a password the newer one counts, and the other one is kept so that the user can choose.
+# * Everything between the servers, and to the witness, is signed or encrypted with a key that both
+#   got when they were connected. The clocks of the servers are used only to say which is newer.
+#
+# state/ha.json belongs to one server and is never copied. Without it nothing here runs.
+import http.client as _ha_http  # noqa: E402
+import socket as _ha_socket  # noqa: E402
+import stat as _ha_stat  # noqa: E402
+import struct as _ha_struct  # noqa: E402
+import subprocess as _ha_sp  # noqa: E402
+import threading as _ha_th  # noqa: E402
+import zlib as _ha_zlib  # noqa: E402
+
+HA_PROTO, HA_PROTO_OLDEST = 1, 1      # what this version speaks, and the oldest it still understands
+HA_FILE = STATE / "ha.json"
+HA_KEPT = STATE / "ha-kept"           # the other version of a file, until the user chooses
+HA_TMP = STATE / "ha-tmp"
+HA_PORT = _env_int("NOIR_HA_PORT", 8471, 1, 65535)
+_HA_DBS = {"u": lambda: str(REGISTRY_PATH), "c": lambda: str(DB_PATH)}
+_HA_OWN = ("ha_state", "ha_log", "ha_files", "ha_seen", "ha_held", "ha_usage")
+_HA_SKIP = _HA_OWN + ("events", "user_quota", "share_presence", "settings_new")   # kept per server, or counted anew
+_HA_CHAT = ("conversations", "messages", "attachments", "compactions", "conv_folders", "mobile_sync_archives")
+_HA_CHUNK = 4 * 1024 * 1024
+_HA_PAIR_TIME = 900
+_HA_SETTINGS = {
+    "safe": False,          # answer only when both servers have saved
+    "takeover": "manual",   # or "auto"
+    "after": 15,            # seconds of silence before the other server counts as gone
+    "witness": "",          # host:port
+    "last": False,          # take over without the witness if the network around this server still answers
+    "devices": [],          # what has to answer for that
+    "prefer": 0,            # the server that should normally be active: 1, 2 or 0 for either
+    "back": False,          # hand back to it without a click
+    "delay": 60,            # minutes before a server that took over starts scheduled tasks
+    "tasks": True,          # keep scheduled tasks running while the servers cannot see each other
+    "tell": True,           # tell the AI about the failure in those tasks
+    "repair": 3,            # runs of a task that is only for failures, per failure
+    "only_one": False,      # without contact, only the server that the witness names may save
+    "address": "",          # shared address, like 192.168.1.50/24
+    "hook": "",             # a program that is started with "active" or "standby"
+}
+
+
+class _HaError(Exception):
+    pass
+
+
+class _HA:
+    """What this process knows. Everything that must survive a restart is in cfg."""
+
+    def __init__(self):
+        self.cfg = None
+        self.lock = _ha_th.RLock()
+        self.boot = os.urandom(8).hex()
+        self.peer, self.heard, self.peer_boot = {}, {}, ""     # the last word of the other server, per path the time
+        self.number, self.numbers = time.time_ns(), []
+        self.peer_cursor, self.cursors = {}, _ha_th.Condition()
+        self.draining = self.frozen = False
+        self.posts, self.posts_free = 0, _ha_th.Condition()
+        self.files, self.files_lock, self.att_seq = None, _ha_th.RLock(), 0
+        self.schema, self.tables = {}, {}
+        self.slow_until = 0.0
+        self.pair = None               # {"key", "until"} while a code can be used
+        self.started = time.monotonic()
+        self.witness = {}              # the last answer: {"holder", "epoch", "at"}
+        self.witness_boot, self.witness_lock = b"", Lock()
+        self.missed, self.latch, self.repairs = set(), {}, {}
+        self.busy, self.error, self.moving, self.address_ok = "", "", Lock(), None
+        self.update_error, self.listener, self.steady = "", None, 0.0
+
+
+_ha = _HA()
+
+
+def _ha_on():
+    return bool(_ha.cfg and _ha.cfg.get("peer"))
+
+
+def _ha_active():
+    return not _ha_on() or _ha.cfg["role"] == "active"
+
+
+def _ha_set(name):
+    return _ha.cfg["settings"].get(name, _HA_SETTINGS[name])
+
+
+def _ha_contact():
+    now = time.monotonic()
+    return any(now - at < _ha_set("after") for at in list(_ha.heard.values()))
+
+
+def _ha_peer_name():
+    return _ha.cfg["peer"]["name"]
+
+
+def _ha_save():
+    with _ha.lock:
+        _f22_write_json(HA_FILE, _ha.cfg)
+
+
+def _ha_load():
+    try:
+        cfg = json.loads(HA_FILE.read_text(encoding="utf-8"))
+        assert cfg["key"] and cfg["role"] in ("active", "standby")
+    except FileNotFoundError:
+        return
+    except Exception:
+        # Without the file this server would run alone and nobody would notice.
+        log.exception("HA: %s cannot be read", HA_FILE)
+        _ha.error = "The file %s is damaged, so this server runs without its second server." % HA_FILE
+        return
+    _ha.cfg = cfg
+
+
+# --- Messages between the servers ---
+
+def _ha_seal(key, way, data):
+    salt = os.urandom(16)
+    packed = _ha_zlib.compress(data, 1)
+    data = b"\1" + packed if len(packed) < len(data) else b"\0" + data
+    # Every message has a key of its own, so the counter of the cipher can stay at zero.
+    return salt + _VAULT_AESGCM(hmac.new(key, b"NOIR-HA " + way + salt, hashlib.sha256).digest()).encrypt(b"\0" * 12, data, None)
+
+
+def _ha_open(key, way, sealed):
+    try:
+        salt, data = sealed[:16], sealed[16:]
+        data = _VAULT_AESGCM(hmac.new(key, b"NOIR-HA " + way + salt, hashlib.sha256).digest()).decrypt(b"\0" * 12, data, None)
+    except Exception:
+        raise _HaError("the message has another key") from None
+    return _ha_zlib.decompress(data[1:]) if data[:1] == b"\1" else data[1:]
+
+
+def _ha_pack(head, payload=b""):
+    return json.dumps(head, separators=(",", ":")).encode() + b"\n" + payload
+
+
+def _ha_unpack(data):
+    head, _, payload = data.partition(b"\n")
+    return json.loads(head), payload
+
+
+def _ha_key():
+    return base64.b64decode(_ha.cfg["key"])
+
+
+def _ha_split(address):
+    host, _, port = address.rpartition(":")
+    if not host or not port.isdigit():
+        host, port = address, str(HA_PORT)
+    return host.strip("[]"), int(port)
+
+
+def _ha_exchange(address, key, head, payload, timeout):
+    host, port = _ha_split(address)
+    question = _ha_seal(key, b"q", _ha_pack(head, payload))
+    client = _ha_http.HTTPConnection(host, port, timeout=timeout)
+    try:
+        client.request("POST", "/", question)
+        answer = client.getresponse()
+        data = answer.read()
+        if answer.status != 200:
+            raise _HaError("the other server refused the message (%d)" % answer.status)
+    except (OSError, _ha_http.HTTPException) as err:
+        raise _HaError("no answer from %s (%s)" % (address, type(err).__name__)) from None
+    finally:
+        client.close()
+    return _ha_unpack(_ha_open(key, b"a" + question[:16], data))
+
+
+def _ha_call(op, timeout=10, link=None, payload=b"", **args):
+    """Asks the other server over the first path that works. Returns (answer, bytes)."""
+    links = [link] if link else sorted(_ha.cfg["peer"]["links"], key=lambda x: time.monotonic() - _ha.heard.get(x, -1e9) > 5)
+    problem = None
+    for address in links:
+        for _ in range(2):
+            with _ha.lock:
+                _ha.number += 1
+                head = {"op": op, "to": _ha.peer_boot, "n": _ha.number, "from": _ha.boot, "args": args}
+            try:
+                answer, data = _ha_exchange(address, _ha_key(), head, payload, timeout)
+            except _HaError as err:
+                problem = err
+                break
+            if answer.get("boot"):          # it was started again since the last message
+                _ha.peer_boot = answer["boot"]
+                continue
+            if answer.get("error"):
+                raise _HaError(answer["error"])
+            return answer["ok"], data
+    raise problem or _HaError("no path to the other server")
+
+
+def _ha_receive(sealed):
+    """Answers one message. Unknown senders get None."""
+    pair = _ha.pair
+    if pair and time.monotonic() < pair["until"]:
+        with contextlib.suppress(_HaError):
+            head, _ = _ha_unpack(_ha_open(pair["key"], b"q", sealed))
+            return _ha_seal(pair["key"], b"a" + sealed[:16], _ha_pack({"ok": _ha_accept(head["args"])}))
+    if not _ha_on():
+        return None
+    try:
+        head, payload = _ha_unpack(_ha_open(_ha_key(), b"q", sealed))
+    except _HaError:
+        return None
+    data = b""
+    with _ha.lock:
+        # Only messages made for this start of NOIR count, and each only once.
+        numbers = _ha.numbers
+        fresh = head["to"] == _ha.boot
+        used = fresh and (head["n"] in numbers or len(numbers) >= 2000 and head["n"] < numbers[0])
+        if fresh and not used:
+            numbers.append(head["n"])
+            if len(numbers) > 4000:
+                numbers.sort()
+                del numbers[:2000]
+    if not fresh:
+        answer = {"boot": _ha.boot}
+    elif used:
+        return None
+    else:
+        _ha.pair = None
+        _ha.peer_boot = head["from"]
+        try:
+            answer = {"ok": None}
+            result = _HA_OPS[head["op"]](**head["args"])
+            answer["ok"], data = result if isinstance(result, tuple) else (result, b"")
+        except _HaError as err:
+            answer = {"error": str(err)}
+        except Exception as err:
+            log.exception("HA: %s failed", head["op"])
+            answer = {"error": "%s failed there: %s" % (head["op"], type(err).__name__)}
+    return _ha_seal(_ha_key(), b"a" + sealed[:16], _ha_pack(answer, data))
+
+
+class _HaHandler(BaseHTTPRequestHandler):
+    timeout = 20
+
+    def do_POST(self):
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+            answer = _ha_receive(self.rfile.read(size)) if 32 < size <= 1024 * 1024 else None
+        except (OSError, ValueError, KeyError, TypeError):
+            answer = None
+        self.send_response(200 if answer else 403)
+        self.send_header("Content-Length", str(len(answer or b"")))
+        self.end_headers()
+        self.wfile.write(answer or b"")
+        self.close_connection = True
+
+    def log_message(self, *args):
+        pass
+
+
+class _HaServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.free = _ha_th.BoundedSemaphore(32)
+
+    def process_request(self, request, address):
+        if self.free.acquire(blocking=False):
+            super().process_request(request, address)
+        else:
+            self.shutdown_request(request)
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.free.release()
+
+    def handle_error(self, request, address):
+        log.debug("HA: broken connection from %s", address, exc_info=True)
+
+
+def _ha_listen():
+    if _ha.listener is None:
+        _ha.listener = _HaServer((os.environ.get("NOIR_HA_HOST", "0.0.0.0"), HA_PORT), _HaHandler)
+        _ha_th.Thread(target=_ha.listener.serve_forever, name="ha-listener", daemon=True).start()
+
+
+# --- The log of changes ---
+
+def _ha_db(name):
+    db = sqlite3.connect(_HA_DBS[name](), timeout=60, isolation_level=None, check_same_thread=False)
+    db.execute("PRAGMA temp_store=MEMORY")
+    return contextlib.closing(db)
+
+
+@contextlib.contextmanager
+def _ha_write(name, applying=False):
+    """One transaction. With applying, the triggers write nothing into the log."""
+    with _ha_db(name) as db:
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            if applying:
+                _ha_quiet(db, True)
+            yield db
+            if applying:
+                _ha_quiet(db, False)
+            db.execute("COMMIT")
+        except BaseException:
+            db.execute("ROLLBACK")
+            raise
+
+
+def _ha_quiet(db, on):
+    if on:
+        db.execute("INSERT OR REPLACE INTO ha_state(k,v) VALUES('applying','1')")
+    else:
+        db.execute("DELETE FROM ha_state WHERE k='applying'")
+
+
+def _ha_get(db, key, default=None):
+    row = db.execute("SELECT v FROM ha_state WHERE k=?", (key,)).fetchone()
+    return default if row is None else row[0]
+
+
+def _ha_put_state(db, key, value):
+    if value is None:
+        db.execute("DELETE FROM ha_state WHERE k=?", (key,))
+    else:
+        db.execute("INSERT OR REPLACE INTO ha_state(k,v) VALUES(?,?)", (key, str(value)))
+
+
+def _ha_top(db):
+    return (db.execute("SELECT seq FROM sqlite_sequence WHERE name='ha_log'").fetchone() or (0,))[0]
+
+
+def _ha_tables(name, db):
+    """{table: (columns, key columns)} of everything that is copied."""
+    version = db.execute("PRAGMA schema_version").fetchone()[0]
+    if _ha.tables.get(name, (None,))[0] != version:
+        found = {}
+        for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                                   " AND name NOT LIKE 'messages_fts%'").fetchall():
+            info = db.execute('PRAGMA table_info("%s")' % table).fetchall()
+            key = [x[1] for x in sorted((x for x in info if x[5]), key=lambda x: x[5])]
+            if table not in _HA_SKIP and key:
+                found[table] = ([x[1] for x in info], key)
+        _ha.tables[name] = (version, found)
+    return _ha.tables[name][1]
+
+
+def _ha_keys(key, row=""):
+    return "json_array(%s)" % ",".join('%s"%s"' % (row, k) for k in key)
+
+
+def _ha_track(name):
+    """Puts the triggers on every table that has none yet, and notes all rows of such a table."""
+    with _ha_db(name) as db:
+        if _ha.schema.get(name) == db.execute("PRAGMA schema_version").fetchone()[0]:
+            return
+    with _ha_write(name) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS ha_state(k TEXT PRIMARY KEY, v TEXT)")
+        db.execute("CREATE TABLE IF NOT EXISTS ha_log(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL,"
+                   " key TEXT NOT NULL, op TEXT NOT NULL, ts REAL NOT NULL)")
+        db.execute("CREATE INDEX IF NOT EXISTS ha_log_key ON ha_log(tbl, key)")
+        db.execute("CREATE TABLE IF NOT EXISTS ha_seen(tbl TEXT, key TEXT, PRIMARY KEY(tbl, key))")
+        db.execute("CREATE TABLE IF NOT EXISTS ha_held(tbl TEXT, key TEXT, v TEXT, PRIMARY KEY(tbl, key))")
+        if name == "c":
+            db.execute("CREATE TABLE IF NOT EXISTS ha_files(path TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, sha TEXT, mode INTEGER)")
+            db.execute("CREATE TABLE IF NOT EXISTS ha_splits(id TEXT PRIMARY KEY, ended REAL, summary TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS ha_conflicts(id TEXT PRIMARY KEY, split TEXT, ts REAL, username TEXT,"
+                       " tbl TEXT, key TEXT, label TEXT, kept TEXT, other TEXT, state TEXT)")
+        if _ha_get(db, "gen") is None:
+            _ha_put_state(db, "gen", os.urandom(8).hex())
+        there = {x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
+        for table, (_, key) in _ha_tables(name, db).items():
+            if "ha_i_" + table in there:
+                continue
+            for letter, event, row in (("i", "INSERT", "NEW."), ("u", "UPDATE", "NEW."), ("d", "DELETE", "OLD.")):
+                note = ("INSERT INTO ha_log(tbl,key,op,ts) VALUES('{t}',{k},CASE WHEN '{l}'='u' AND EXISTS(SELECT 1 FROM ha_log"
+                        " WHERE tbl='{t}' AND key={k} AND op='i') THEN 'i' ELSE '{l}' END,(julianday('now')-2440587.5)*86400.0);"
+                        " DELETE FROM ha_log WHERE tbl='{t}' AND key={k} AND seq<(SELECT max(seq) FROM ha_log);")
+                body = note.format(t=table, k=_ha_keys(key, row), l=letter)
+                db.execute('CREATE TRIGGER "ha_%s_%s" AFTER %s ON "%s" WHEN NOT EXISTS(SELECT 1 FROM ha_state WHERE k=\'applying\')'
+                           " BEGIN %s END" % (letter, table, event, table, body))
+                if letter == "u":       # the key itself changed: the old one is gone
+                    db.execute('CREATE TRIGGER "ha_k_%s" AFTER UPDATE ON "%s" WHEN %s IS NOT %s AND NOT EXISTS(SELECT 1 FROM ha_state'
+                               " WHERE k='applying') BEGIN %s END" % (table, table, _ha_keys(key, "OLD."), _ha_keys(key, "NEW."),
+                                                                      note.format(t=table, k=_ha_keys(key, "OLD."), l="d")))
+            _ha_mark(db, table, key)
+        _ha.schema[name] = db.execute("PRAGMA schema_version").fetchone()[0]
+
+
+def _ha_mark(db, table, key, where="", args=(), ts=None):
+    """Notes rows as changed without touching them. With the time 0, any real change is stronger, here and there."""
+    db.execute("DELETE FROM ha_log WHERE tbl=? AND key IN (SELECT %s FROM \"%s\" %s)" % (_ha_keys(key), table, where), (table, *args))
+    db.execute("INSERT INTO ha_log(tbl,key,op,ts) SELECT ?,%s,'m',? FROM \"%s\" %s" % (_ha_keys(key), table, where),
+               (table, time.time() if ts is None else ts, *args))
+
+
+def _ha_forget(path):
+    """Takes everything of HA out of a database: after a restore, or when the servers are separated."""
+    with contextlib.closing(sqlite3.connect(str(path), timeout=60)) as db, db:
+        for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'ha~__~_%' ESCAPE '~'").fetchall():
+            db.execute('DROP TRIGGER "%s"' % name)
+        for table in _HA_OWN:
+            db.execute("DROP TABLE IF EXISTS " + table)
+
+
+def _ha_row(db, table, info, key):
+    columns, names = info
+    extra = ',rowid AS "rowid"' if table == "messages" else ""
+    row = db.execute('SELECT %s%s FROM "%s" WHERE %s' % (",".join('"%s"' % c for c in columns), extra, table,
+                                                        " AND ".join('"%s" IS ?' % k for k in names)), json.loads(key)).fetchone()
+    return None if row is None else dict(zip(columns + ["rowid"], row))
+
+
+def _ha_encode(row):
+    return row and {k: {"$": base64.b64encode(v).decode()} if isinstance(v, bytes) else v for k, v in row.items()}
+
+
+def _ha_decode(row):
+    return row and {k: base64.b64decode(v["$"]) if isinstance(v, dict) else v for k, v in row.items()}
+
+
+def _ha_changes(name, after):
+    """What was changed after a number of the log, as it is now."""
+    with _ha_db(name) as db:
+        db.execute("BEGIN")
+        tables, top = _ha_tables(name, db), _ha_top(db)
+        out = {"gen": _ha_get(db, "gen"), "top": top, "next": top, "lost": after > top, "changes": [], "data": HA_DATA}
+        size = 0
+        for seq, table, key, ts in db.execute("SELECT seq,tbl,key,ts FROM ha_log WHERE seq>? ORDER BY seq", (after,)):
+            if size > _HA_CHUNK or len(out["changes"]) >= 1000:
+                out["next"] = out["changes"][-1][0]
+                break
+            if table == "file":
+                row = db.execute("SELECT size,sha,mode FROM ha_files WHERE path=?", json.loads(key)).fetchone()
+                size += min(row[0], _HA_CHUNK) if row else 0
+            elif table in tables:
+                row = _ha_encode(_ha_row(db, table, tables[table], key))
+                size += sum(len(v) if isinstance(v, str) else len(v["$"]) if isinstance(v, dict) else 8 for v in (row or {}).values())
+            else:
+                continue
+            size += 60
+            out["changes"].append([seq, table, key, ts, row])
+        db.execute("COMMIT")
+        return out
+
+
+def _ha_op_pull(after, gens, wait):
+    """The other server asks for changes. That it asks for number N also says that it has saved everything before."""
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            gen, top = _ha_get(db, "gen"), _ha_top(db)
+        if gens[name] != gen or after[name] > top:       # it follows a log that is gone, so its number says nothing
+            return {n: {"gen": gen if n == name else gens[n], "top": top if n == name else after[n], "next": after[n],
+                        "lost": n == name, "changes": []} for n in _HA_DBS}
+    _ha_ack(after)
+    end = time.monotonic() + min(wait, 20)
+    while time.monotonic() < end:
+        with _ha_db("u") as u, _ha_db("c") as c:
+            if _ha_top(u) != after["u"] or _ha_top(c) != after["c"]:
+                break
+            while time.monotonic() < end and _ha_top(u) == after["u"] and _ha_top(c) == after["c"]:
+                time.sleep(0.03)
+        break
+    return {name: _ha_changes(name, after[name]) for name in _HA_DBS}
+
+
+def _ha_ack(after):
+    for name, number in after.items():
+        if number > 0 and _ha.peer_cursor.get(name) != number:
+            with _ha_write(name) as db:
+                db.execute("DELETE FROM ha_log WHERE seq<=?", (number,))
+    with _ha.cursors:
+        _ha.peer_cursor = dict(after)
+        _ha.cursors.notify_all()
+
+
+def _ha_tops():
+    out = {}
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            out[name] = _ha_top(db)
+    return out
+
+
+def _ha_wait_saved(seconds):
+    """True when the other server has everything that is saved here now."""
+    tops = _ha_tops()
+    with _ha.cursors:
+        return _ha.cursors.wait_for(lambda: all(_ha.peer_cursor.get(n, -1) >= t for n, t in tops.items()), seconds)
+
+
+def _ha_confirm():
+    """With "safe", an answer goes out only after both servers have saved. Alone, one has to be enough."""
+    if _ha_on() and _ha_active() and _ha_set("safe") and _ha_contact() and not _ha.peer.get("offer") \
+            and not _ha.peer.get("behind", "the").startswith("the") and time.monotonic() > _ha.slow_until:
+        if not _ha_wait_saved(5):
+            _ha.slow_until = time.monotonic() + 30        # do not make everyone wait again and again
+            _ha.error = "The second server is slow. Some answers went out before it had saved them."
+
+
+def _ha_op_mark(name):
+    """The other server wants a complete copy."""
+    _ha_track(name)
+    if name == "c":
+        _ha_scan(True)
+    with _ha_write(name) as db:
+        for table, (_, key) in _ha_tables(name, db).items():
+            _ha_mark(db, table, key)
+        if name == "c":
+            db.execute("DELETE FROM ha_log WHERE tbl='file'")
+            db.execute("INSERT INTO ha_log(tbl,key,op,ts) SELECT 'file',json_array(path),'m',? FROM ha_files", (time.time(),))
+        return _ha_top(db)
+
+
+# --- Files ---
+
+def _ha_trees():
+    return F22_TREES
+
+
+def _ha_path(path):
+    """The place of a file that the other server names, or an error if it would lie outside."""
+    tree, _, rest = path.partition("/")
+    base = dict(_ha_trees()).get(tree)
+    parts = rest.split("/")
+    if base is None or not rest or any(p in ("", ".", "..") or "\0" in p for p in parts):
+        raise _HaError("a file outside the known folders was refused")
+    target = base.joinpath(*parts)
+    for folder in list(target.parents)[:len(parts) - 1]:
+        if folder.is_symlink():
+            raise _HaError("a file behind a link was refused")
+    return target
+
+
+def _ha_hash(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for piece in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(piece)
+    return digest.hexdigest()
+
+
+def _ha_scan(everything):
+    """Finds changed files. The uploads are many, so between the full looks only chats with new uploads are read."""
+    with _ha.files_lock:
+        if _ha.files is None:
+            with _ha_db("c") as db:
+                _ha.files = {p: (s, m) for p, s, m in db.execute("SELECT path,size,mtime FROM ha_files")}
+        roots = [(n, d, n + "/") for n, d in _ha_trees() if everything or n != "uploads"]
+        if not everything:
+            with _ha_db("c") as db:
+                top = _ha_top(db)
+                for (chat,) in db.execute("SELECT DISTINCT a.conv_id FROM ha_log l JOIN attachments a ON l.key=json_array(a.id)"
+                                          " WHERE l.tbl='attachments' AND l.seq>?", (_ha.att_seq,)):
+                    if chat and "/" not in chat and chat not in (".", ".."):
+                        roots.append(("uploads", UPLOADS_DIR / chat, "uploads/%s/" % chat))
+                _ha.att_seq = top
+        changed, gone = [], []
+        for tree, folder, prefix in roots:
+            found = set()
+            for here, folders, names in os.walk(folder):
+                folders[:] = [f for f in folders if not f.startswith(".")]
+                for name in names:
+                    if name.startswith(".") or name.endswith((".tmp", ".part", ".partial", ".f22tmp")):
+                        continue
+                    full = os.path.join(here, name)
+                    path = prefix + os.path.relpath(full, folder).replace(os.sep, "/")
+                    try:
+                        path.encode()
+                        st = os.lstat(full)
+                        if not _ha_stat.S_ISREG(st.st_mode):
+                            continue
+                        found.add(path)
+                        if _ha.files.get(path) == (st.st_size, st.st_mtime_ns):
+                            continue
+                        sha = _ha_hash(full)
+                        now = os.lstat(full)
+                    except (OSError, UnicodeEncodeError):
+                        continue
+                    if (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns):   # else it is still being written
+                        changed.append((path, st.st_size, st.st_mtime_ns, sha, st.st_mode & 0o777))
+            known = [p for p in _ha.files if p.startswith(prefix)]
+            if known and not found and len(known) > 3 and prefix.count("/") == 1:
+                # A folder that is suddenly empty is more likely a disk that is missing.
+                _ha.error = "The folder %s is empty. NOIR did not empty it on the second server, too." % tree
+                continue
+            gone += [p for p in known if p not in found]
+        if changed or gone:
+            with _ha_write("c") as db:
+                for item in changed:
+                    old = db.execute("SELECT sha FROM ha_files WHERE path=?", (item[0],)).fetchone()
+                    db.execute("INSERT OR REPLACE INTO ha_files(path,size,mtime,sha,mode) VALUES(?,?,?,?,?)", item)
+                    if old is None or old[0] != item[3]:
+                        _ha_log_file(db, item[0], item[2] / 1e9)
+                for path in gone:
+                    db.execute("DELETE FROM ha_files WHERE path=?", (path,))
+                    _ha_log_file(db, path, time.time())
+            for item in changed:
+                _ha.files[item[0]] = item[1:3]
+            for path in gone:
+                _ha.files.pop(path, None)
+
+
+def _ha_log_file(db, path, ts):
+    key = json.dumps([path], ensure_ascii=False)
+    db.execute("DELETE FROM ha_log WHERE tbl='file' AND key=?", (key,))
+    db.execute("INSERT INTO ha_log(tbl,key,op,ts) VALUES('file',?,'u',?)", (key, ts))
+
+
+def _ha_op_file(path, offset):
+    with open(_ha_path(path), "rb") as f:
+        f.seek(offset)
+        return {}, f.read(_HA_CHUNK)
+
+
+def _ha_fetch(path, row):
+    """Downloads a file to a temporary place, unless the same one is here already."""
+    target = _ha_path(path)
+    try:
+        if target.stat().st_size == row[0] and _ha_hash(target) == row[1]:
+            return None
+    except OSError:
+        pass
+    HA_TMP.mkdir(mode=0o700, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=HA_TMP)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            offset = 0
+            while offset < row[0]:
+                _, data = _ha_call("file", timeout=60, path=path, offset=offset)
+                if not data:
+                    break
+                f.write(data)
+                offset += len(data)
+        os.chmod(name, row[2] & 0o777)
+        return name
+    except BaseException:
+        os.unlink(name)
+        raise
+
+
+def _ha_place(db, path, name):
+    """Puts a downloaded file into its place, or removes the file. The next look must not take it for a change of ours."""
+    target = _ha_path(path)
+    if name is None:
+        target.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            if target.parent.parent == UPLOADS_DIR:
+                target.parent.rmdir()
+        db.execute("DELETE FROM ha_files WHERE path=?", (path,))
+        _ha.files.pop(path, None)
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.replace(name, target)
+    except OSError as err:
+        if err.errno != 18:       # the folder is on another disk
+            raise
+        near = target.with_name("." + target.name + ".tmp")
+        shutil.copy2(name, near)
+        os.replace(near, target)
+        os.unlink(name)
+    _ha_know(db, path)
+
+
+def _ha_know(db, path):
+    target = _ha_path(path)
+    st = target.stat()
+    db.execute("INSERT OR REPLACE INTO ha_files(path,size,mtime,sha,mode) VALUES(?,?,?,?,?)",
+               (path, st.st_size, st.st_mtime_ns, _ha_hash(target), st.st_mode & 0o777))
+    _ha.files[path] = (st.st_size, st.st_mtime_ns)
+
+
+# --- Different versions ---
+# During an update the two servers have different databases for a while.
+#  * New columns and tables: the older server leaves out what it does not know. When it gets them, the
+#    other one notes those tables again (_ha_op_schema), so they are copied once more, complete.
+#  * Anything else (renamed, removed, another meaning): raise HA_DATA by one and add a function to
+#    _HA_UP. The newer server translates what the older one sends. The older one gets nothing until it
+#    is updated; the log keeps everything for it. tests/test_ha.py fails if this was forgotten.
+HA_DATA = 1
+_HA_UP = {}       # {old number: function(database, table, key, row) -> list of (table, key, row)}
+
+
+def _ha_translate(data, name, changes):
+    for number in range(data, HA_DATA):
+        out = []
+        for seq, table, key, ts, row in changes:
+            out += [[seq, t, k, ts, r] for t, k, r in _HA_UP[number](name, table, key, row)]
+        changes = out
+    return changes
+
+
+def _ha_again(db, table, key):
+    """Sends all rows once more, except those that are on the list with a real change already."""
+    _ha_mark(db, table, key, "WHERE %s NOT IN (SELECT key FROM ha_log WHERE tbl=?)" % _ha_keys(key), (table,), 0)
+
+
+def _ha_op_schema(name, tables, data):
+    """The other server tells what it can store. Rows with something that it could not store before go there again."""
+    if data > HA_DATA:
+        return {}
+    with _ha_db(name) as db:       # tables that the other server has not made yet: some are made at their first use
+        lacking = {t: db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()[0]
+                   for t in _ha_tables(name, db) if t not in tables} if data == HA_DATA else {}
+    with _ha_write(name) as db:
+        before = json.loads(_ha_get(db, "peer_tables") or "null")
+        if data == HA_DATA:
+            for table, (columns, key) in _ha_tables(name, db).items():
+                if before is not None and set(tables.get(table, ())) & set(columns) - set(before["tables"].get(table, ())):
+                    _ha_again(db, table, key)
+            if before is not None and before.get("older"):     # it got nothing from here until its update
+                for table, (_, key) in _ha_tables(name, db).items():
+                    _ha_again(db, table, key)
+            _ha_put_state(db, "peer_tables", json.dumps({"tables": tables, "data": data}))
+        else:
+            _ha_put_state(db, "peer_tables", json.dumps({"tables": tables, "data": data, "older": True}))
+    return lacking
+
+
+def _ha_tell_schema():
+    """Runs on both servers after every start and after every change of a table, before they ask for rows."""
+    build = lambda: [_ha.boot, _ha.peer_boot, *(_ha.tables[n][0] for n in _HA_DBS), _ha.peer.get("schema")]
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            _ha_tables(name, db)
+    if _ha.schema.get("told") == build():
+        return
+    for name in _HA_DBS:
+        for _ in range(2):
+            with _ha_db(name) as db:
+                tables = {t: c for t, (c, _) in _ha_tables(name, db).items()}
+            lacking = _ha_call("schema", timeout=60, name=name, tables=tables, data=HA_DATA)[0]
+            if not lacking:
+                break
+            with _ha_write(name) as db:
+                for table, text in lacking.items():
+                    if re.match(r"CREATE TABLE\b", text) and table not in _ha_tables(name, db):
+                        db.execute(text)
+            _ha_track(name)
+    if _ha.peer.get("data") == HA_DATA and _ha.cfg.get("mixed") and _ha.peer.get("version") == VERSION:
+        # Rows that came from the older version missed the steps that a start does for old rows.
+        init_db()
+        init_registry()
+        _ha.cfg["mixed"] = False
+        _ha_save()
+    elif _ha.peer.get("version") not in (None, VERSION) and not _ha.cfg.get("mixed"):
+        _ha.cfg["mixed"] = True
+        _ha_save()
+    _ha.schema["told"] = build()
+
+
+# --- Taking changes in ---
+
+def _ha_store(db, table, info, key, row, force):
+    """Writes one row as the other server has it. With force, a row in its way (a name that must be unique) goes."""
+    columns, names = info
+    ident = json.loads(key)
+    where = " AND ".join('"%s" IS ?' % k for k in names)
+    if row is None:
+        db.execute('DELETE FROM "%s" WHERE %s' % (table, where), ident)
+        return
+    use = {c: row[c] for c in columns if c in row}
+    old = _ha_row(db, table, info, key)
+    kind = "OR REPLACE " if force else ""
+    if table == "messages" and (old is None or any(old[c] != use.get(c, old[c]) for c in ("conv_id", "role", "content"))):
+        # The search index follows only new and deleted messages. The order of messages with the same time is their rowid.
+        if old:
+            db.execute("DELETE FROM messages WHERE id=?", ident)
+            use = {**{c: old[c] for c in columns}, **use}
+        rowid = old["rowid"] if old else row.get("rowid")
+        if rowid is not None and db.execute("SELECT 1 FROM messages WHERE rowid=?", (rowid,)).fetchone():
+            rowid = None
+        use = {**use, "rowid": rowid}
+        old = None
+    if old is None:
+        db.execute('INSERT %sINTO "%s"(%s) VALUES(%s)' % (kind, table, ",".join('"%s"' % c for c in use), ",".join("?" * len(use))),
+                   list(use.values()))
+    else:
+        change = {c: v for c, v in use.items() if old[c] != v}
+        if change:
+            db.execute('UPDATE %s"%s" SET %s WHERE %s' % (kind, table, ",".join('"%s"=?' % c for c in change), where),
+                       [*change.values(), *ident])
+
+
+def _ha_apply(name, part, lead):
+    """Takes in what the other server sent, together with the number up to which it is now known here."""
+    changes = _ha_translate(part.get("data", HA_DATA), name, part["changes"])
+    files, place = {}, []
+    if name == "c":
+        with _ha_db("c") as db:
+            for _, table, key, _, row in changes:
+                if table != "file":
+                    continue
+                path = json.loads(key)[0]
+                skip = db.execute("SELECT 1 FROM ha_log WHERE tbl='file' AND key=?", (key,)).fetchone() if not lead else None
+                if row is not None and not skip:
+                    files[path] = _ha_fetch(path, row)
+    identity = False
+    try:
+        with _ha.files_lock, _ha_write(name, applying=True) as db:
+            if _ha.files is None and name == "c":
+                _ha.files = {p: (s, m) for p, s, m in db.execute("SELECT path,size,mtime FROM ha_files")}
+            tables, full = _ha_tables(name, db), _ha_get(db, "full") is not None
+            for _, table, key, ts, row in changes:
+                if table != "file" and table not in tables:
+                    continue
+                if full:
+                    db.execute("INSERT OR IGNORE INTO ha_seen(tbl,key) VALUES(?,?)", (table, key))
+                own = db.execute("SELECT ts FROM ha_log WHERE tbl=? AND key=?", (table, key)).fetchone()
+                if own and not ts and own[0]:
+                    continue           # only sent once more, and this one here is a real change
+                if own and not own[0]:
+                    own = None         # the other way round
+                held = lead and db.execute("SELECT v FROM ha_held WHERE tbl=? AND key=?", (table, key)).fetchone()
+                if table == "file":
+                    path = json.loads(key)[0]
+                    if held and held[0] and path in files:      # it belongs to the second chat that was made of this one
+                        _ha_quiet(db, False)
+                        if files[path] or _ha_path(path).exists():
+                            source = files.pop(path) or _ha_path(path)
+                            goal = _ha_path(held[0])
+                            goal.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(source, goal)
+                            _ha_know(db, held[0])
+                            _ha_log_file(db, held[0], ts)
+                            _ha_log_file(db, path, ts)       # the other server must not keep it in the first chat
+                        _ha_quiet(db, True)
+                    elif held or own and not lead:
+                        pass
+                    elif own:
+                        identity |= _ha_file_conflict(db, path, own[0], ts, row, files)
+                    elif row is None or files.get(path):
+                        _ha_place(db, path, files.pop(path, None))
+                        identity |= path.startswith("identity/")
+                    else:
+                        _ha_know(db, path)
+                    continue
+                if held or own and not lead:
+                    continue
+                row = _ha_decode(row)
+                if own:
+                    _ha_conflict(db, table, tables[table], key, own[0], ts, row)
+                    continue
+                try:
+                    _ha_store(db, table, tables[table], key, row, not lead)
+                except sqlite3.IntegrityError:
+                    _ha_note(db, table, key, row, "Left out, because something here has the same name", "active", row)
+            _ha_put_state(db, "cursor", part["next"])
+    finally:
+        for left in files.values():
+            if left:
+                with contextlib.suppress(OSError):
+                    os.unlink(left)
+    if identity:
+        reload_identity()
+
+
+# --- When both servers changed the same thing ---
+
+_HA_LABEL = {"settings": "Setting", "prompts": "Saved prompt", "vault": "Secret", "tasks": "Scheduled task"}
+_HA_NOISE = ("last_fire", "last_result", "last_ts", "last_fire_utc", "lease_until", "lease_token", "last_model", "updated_at")
+
+
+def _ha_who(db, table, row):
+    row = row or {}
+    if row.get("username") or row.get("owner") or row.get("user_id"):
+        return row.get("username") or row.get("owner") or row.get("user_id")
+    if row.get("conv_id"):
+        found = db.execute("SELECT user_id FROM conversations WHERE id=?", (row["conv_id"],)).fetchone()
+        return found[0] if found else ""
+    return ""
+
+
+def _ha_note(db, table, key, row, label, kept, other):
+    """A line in the report. [other] is the version that did not count, so the user can still choose it."""
+    note = str(uuid.uuid4())
+    who = _ha_who(db, table, row) if table != "users" else ""
+    _ha_quiet(db, False)
+    db.execute("INSERT INTO ha_conflicts(id,split,ts,username,tbl,key,label,kept,other,state) VALUES(?,?,?,?,?,?,?,?,?,?)",
+               (note, _ha_get(db, "split") or "", time.time(), who or "", table, key, label[:200], kept,
+                json.dumps(_ha_encode(other)), "open" if kept in ("mine", "theirs") else "told"))
+    _ha_quiet(db, True)
+    return note
+
+
+def _ha_conflict(db, table, info, key, mine_ts, ts, theirs):
+    mine = _ha_row(db, table, info, key)
+    plain = lambda row, leave=(): row and {k: v for k, v in row.items() if k not in leave and k != "rowid"}
+    if plain(mine) == plain(theirs):
+        return
+    newer = theirs if ts > mine_ts else mine
+    ask = ""
+    if table in ("sessions", "invites", "shares", "push_devices", "share_approvals"):
+        # Access: taking it away on either server counts.
+        if mine is None or theirs is None:
+            out = None
+        else:
+            out = dict(newer)
+            for name, pick in (("enabled", min), ("revoked", max), ("uses", max), ("expires_at", min), ("allow_tools", min),
+                               ("allow_memory", min), ("allow_history", min)):
+                values = [x[name] for x in (mine, theirs) if x.get(name) is not None]
+                if values:
+                    out[name] = pick(values)
+    elif table == "users":
+        if mine is None or theirs is None:
+            out = None
+        else:
+            out = dict(newer)
+            order = ("guest", "user", "admin", "owner")
+            out["role"] = min(mine["role"], theirs["role"], key=lambda r: order.index(r) if r in order else 0)
+            out["status"] = next((s for s in (mine["status"], theirs["status"]) if s != "active"), "active")
+    elif table == "usage_days" and mine and theirs:
+        base = db.execute("SELECT v FROM ha_held WHERE tbl='usage' AND key=?", (key,)).fetchone()
+        base = json.loads(base[0]) if base else {}
+        out = {k: mine[k] + v - base.get(k, 0) if isinstance(v, int) else v for k, v in theirs.items()}
+    elif table == "mobile_sync_archives":
+        out = mine
+    elif table == "conversations" and mine and theirs:
+        out = dict(newer, updated_at=max(mine["updated_at"] or 0, theirs["updated_at"] or 0))
+    elif mine is None or theirs is None:
+        out = mine or theirs              # deleted on one side, changed on the other: it stays
+        ask = " was deleted on one server and changed on the other"
+    else:
+        out = newer
+        if plain(mine, _HA_NOISE) != plain(theirs, _HA_NOISE):
+            ask = " was changed on both servers"
+    if ask and table in _HA_LABEL:
+        name = (out.get("name") or out.get("key") or "")[:80]
+        _ha_note(db, table, key, out, "%s “%s”%s" % (_HA_LABEL[table], name, ask), "theirs" if out is theirs else "mine",
+                 mine if out is theirs else theirs)
+    if out is not mine:
+        _ha_quiet(db, False)      # the result goes to the other server as well
+        try:
+            _ha_store(db, table, info, key, out, False)
+        except sqlite3.IntegrityError:
+            log.warning("HA: a row of %s could not be merged", table)
+        _ha_quiet(db, True)
+
+
+def _ha_file_conflict(db, path, mine_ts, ts, row, files):
+    """Both servers changed one file. Returns True when the file here changed."""
+    target, theirs = _ha_path(path), files.get(path)
+    if row is None and not target.exists() or row is not None and theirs is None:
+        return False          # the same on both
+    who = path.split("/")[2] if path.startswith("identity/") and path.count("/") > 2 else ""
+    label = "The file “%s”" % path.partition("/")[2]
+    with contextlib.suppress(ValueError, OSError, UnicodeDecodeError):
+        if path.endswith(".json") and theirs and target.exists():
+            pair = [json.loads(target.read_text(encoding="utf-8")), json.loads(Path(theirs).read_text(encoding="utf-8"))]
+            if all(isinstance(x, dict) for x in pair):       # notes of NOIR about files, one entry for each
+                pair = pair if ts > mine_ts else pair[::-1]
+                Path(theirs).write_text(json.dumps({**pair[0], **pair[1]}, sort_keys=True), encoding="utf-8")
+                _ha_place(db, path, files.pop(path))
+                _ha_log_file(db, path, max(ts, mine_ts))
+                return True
+    other, use = None, False
+    if row is None:
+        label += " was deleted on one server and changed on the other"
+    elif not target.exists():
+        label, use = label + " was deleted on one server and changed on the other", True
+    else:
+        label, use = label + " was changed on both servers", ts > mine_ts
+        HA_KEPT.mkdir(mode=0o700, exist_ok=True)
+        other = str(uuid.uuid4())
+        shutil.copyfile(target if use else theirs, HA_KEPT / other)
+        os.chmod(HA_KEPT / other, 0o600)
+    if use:
+        _ha_place(db, path, files.pop(path))
+        _ha_log_file(db, path, ts)
+    key = json.dumps([path], ensure_ascii=False)
+    _ha_note(db, "file", key, {"username": who}, label, "theirs" if use else "mine", {"kept": other})
+    return use
+
+
+def _ha_choose(note, username, owner, swap):
+    """The user's decision about one line of the report: keep it as it is, or take the other version."""
+    with _ha.files_lock, _ha_write("c") as db:
+        row = db.execute("SELECT username,tbl,key,other FROM ha_conflicts WHERE id=? AND state='open'", (note,)).fetchone()
+        if row is None or row[0] != username and not (owner and not row[0]):
+            raise _HaError("this was decided already")
+        _, table, key, other = row
+        other = _ha_decode(json.loads(other))
+        if swap and table == "file":
+            path = json.loads(key)[0]
+            if _ha.files is None:
+                raise _HaError("NOIR is still starting")
+            if other and other["kept"]:
+                kept = HA_KEPT / Path(other["kept"]).name
+                if not kept.exists():
+                    raise _HaError("the other version is on the other server; decide there")
+                HA_TMP.mkdir(mode=0o700, exist_ok=True)
+                part = HA_TMP / other["kept"]
+                shutil.copyfile(kept, part)
+                _ha_place(db, path, str(part))
+            else:
+                _ha_place(db, path, None)
+            _ha_log_file(db, path, time.time())
+        elif swap:
+            _ha_store(db, table, _ha_tables("c", db)[table], key, other, False)
+        db.execute("UPDATE ha_conflicts SET state='done' WHERE id=?", (note,))
+    reload_identity()
+
+
+# --- Merging after both servers were active, or after one failed before it had sent everything ---
+
+def _ha_digest():
+    """Which chats were changed here: {chat: [still there, [new messages]]}."""
+    chats = {}
+    with _ha_db("c") as db:
+        db.execute("BEGIN")
+        for key, chat in db.execute("SELECT l.key, c.id FROM ha_log l LEFT JOIN conversations c ON l.key=json_array(c.id)"
+                                    " WHERE l.tbl='conversations'"):
+            chats[json.loads(key)[0]] = [chat is not None, []]
+        for op, mid, chat in db.execute("SELECT l.op, m.id, m.conv_id FROM ha_log l JOIN messages m ON l.key=json_array(m.id)"
+                                        " WHERE l.tbl='messages'"):
+            entry = chats.setdefault(chat, [True, []])
+            if op == "i":
+                entry[1].append(mid)
+        counts = dict(db.execute("SELECT tbl, count(*) FROM ha_log GROUP BY tbl").fetchall())
+        db.execute("COMMIT")
+    return {"tops": _ha_tops(), "chats": chats, "counts": counts}
+
+
+def _ha_op_chat(chat):
+    """Everything of one chat."""
+    out = []
+    with _ha_db("c") as db:
+        db.execute("BEGIN")
+        tables = _ha_tables("c", db)
+        for table in _HA_CHAT:
+            where = "id" if table == "conversations" else "conv_id"
+            order = " ORDER BY ts, rowid" if table == "messages" else ""
+            for (key,) in db.execute('SELECT %s FROM "%s" WHERE %s=?%s' % (_ha_keys(tables[table][1]), table, where, order), (chat,)).fetchall():
+                out.append([table, key, _ha_encode(_ha_row(db, table, tables[table], key))])
+        db.execute("COMMIT")
+    return {"data": HA_DATA, "rows": out}
+
+
+def _ha_chat_there(chat):
+    answer = _ha_call("chat", timeout=60, chat=chat)[0]
+    rows = _ha_translate(answer["data"], "c", [[0, t, k, 0, r] for t, k, r in answer["rows"]])
+    return [(t, k, _ha_decode(r)) for _, t, k, _, r in rows]
+
+
+def _ha_merge():
+    """Runs on the active server while the other one waits with what it saved alone."""
+    _ha.busy = "merging"
+    _ha_snapshot("before-merge")
+    _ha_scan(True)
+    theirs = _ha_call("digest", timeout=60)[0]
+    mine = _ha_digest()
+    split = hashlib.sha256(json.dumps([theirs["tops"], _ha.cfg["peer"]["id"]]).encode()).hexdigest()[:16]
+    twice, restored, fetch = 0, 0, []
+    for chat in set(mine["chats"]) & set(theirs["chats"]):
+        here, new_here = mine["chats"][chat]
+        there, new_there = theirs["chats"][chat]
+        if not here and not there:
+            continue
+        rows = _ha_chat_there(chat) if there else []
+        with _ha.files_lock, _ha_write("c") as db:
+            tables = _ha_tables("c", db)
+            _ha_put_state(db, "split", split)
+            hold = lambda t, k, v="": db.execute("INSERT OR REPLACE INTO ha_held(tbl,key,v) VALUES(?,?,?)", (t, k, v))
+            title = next((r["title"] for t, _, r in rows if t == "conversations"), None)
+            if here and not there:
+                for table in _HA_CHAT:
+                    where = "WHERE id=?" if table == "conversations" else "WHERE conv_id=?"
+                    _ha_mark(db, table, tables[table][1], where, (chat,))
+                    for (key,) in db.execute("SELECT %s FROM \"%s\" %s" % (_ha_keys(tables[table][1]), table, where), (chat,)).fetchall():
+                        hold(table, key)
+                for (path,) in db.execute("SELECT path FROM ha_files WHERE substr(path,1,?)=?",
+                                          (len(chat) + 9, "uploads/%s/" % chat)).fetchall():
+                    _ha_log_file(db, path, time.time())
+                    hold("file", json.dumps([path], ensure_ascii=False))
+                title = db.execute("SELECT title FROM conversations WHERE id=?", (chat,)).fetchone()[0]
+            elif there and not here:
+                for table, key, row in rows:
+                    _ha_store(db, table, tables[table], key, row, False)
+                    if table == "attachments":
+                        fetch.append("uploads/%s/%s" % (chat, row["stored_name"]))
+            elif new_here and new_there:
+                twice += _ha_two_chats(db, tables, chat, rows, hold, title)
+                continue
+            else:
+                continue
+            restored += 1
+            _ha_quiet(db, True)
+            _ha_note(db, "conversations", json.dumps([chat]), {"conv_id": chat},
+                     "The chat “%s” was deleted on one server and continued on the other. It was kept." % (title or ""), "both", None)
+            _ha_quiet(db, False)
+    for path in fetch:
+        with contextlib.suppress(_HaError):
+            row = _ha_call("stat", path=path)[0]
+            name = row and _ha_fetch(path, row)
+            if name:
+                with _ha.files_lock, _ha_write("c") as db:
+                    _ha_place(db, path, name)
+                    _ha_log_file(db, path, time.time())
+    for name in _HA_DBS:
+        while True:
+            with _ha_db(name) as db:
+                cursor = int(_ha_get(db, "cursor", 0))
+            if cursor >= theirs["tops"][name]:
+                break
+            part = _ha_call("changes", timeout=120, name=name, after=cursor)[0]
+            _ha_apply(name, part, True)
+    summary = {"servers": [_ha.cfg["name"], _ha_peer_name()], "twice": twice, "restored": restored,
+               "chats": [len(mine["chats"]), len(theirs["chats"])],
+               "messages": [sum(len(c[1]) for c in x["chats"].values()) for x in (mine, theirs)],
+               "signins": [x["counts"].get("sessions", 0) for x in (mine, theirs)], "tasks": [x["counts"].get("task_runs", 0) for x in (mine, theirs)]}
+    with _ha_write("c") as db:
+        summary["questions"] = db.execute("SELECT count(*) FROM ha_conflicts WHERE split=? AND state='open'", (split,)).fetchone()[0]
+        if any(summary["messages"]) or summary["questions"] or summary["chats"][1]:
+            db.execute("INSERT OR REPLACE INTO ha_splits(id,ended,summary) VALUES(?,?,?)", (split, time.time(), json.dumps(summary)))
+        db.execute("DELETE FROM ha_held")
+        _ha_put_state(db, "split", None)
+        _ha_count_uploads(db)
+    _ha_call("merged", timeout=30, tops=theirs["tops"])
+    log.info("HA: merged %s", summary)
+    log_event(_f20_owner_name(), "ha.merge", chats=summary["chats"][1], twice=twice, questions=summary["questions"])
+    _ha.busy = ""
+
+
+def _ha_two_chats(db, tables, chat, rows, hold, title):
+    """A chat that went on in both places: what the other server added becomes a chat of its own, with the shared part before it."""
+    space = uuid.uuid5(uuid.NAMESPACE_OID, "noir-ha:%s:%s" % (_ha.cfg["peer"]["id"], chat))
+    other = str(space)
+    new = {(t, k) for t, k, _ in rows if t in ("messages", "attachments", "compactions")
+           and _ha_row(db, t, tables[t], k) is None}
+    for table, key in new:
+        hold(table, key)
+    if not new or db.execute("SELECT 1 FROM conversations WHERE id=?", (other,)).fetchone():
+        return 0              # a merge that broke off has done it
+    names, folder = {}, UPLOADS_DIR / chat
+    for table, key, row in rows:
+        if table != "attachments":
+            continue
+        fresh = (table, key) in new
+        names[row["id"]] = row["id"] if fresh else str(uuid.uuid5(space, row["id"]))
+        path = "uploads/%s/%s" % (chat, row["stored_name"])
+        goal = "uploads/%s/%s" % (other, row["stored_name"])
+        if fresh:
+            hold("file", json.dumps([path], ensure_ascii=False), goal)
+        elif (folder / row["stored_name"]).is_file():
+            _ha_path(goal).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(folder / row["stored_name"], _ha_path(goal))
+            _ha_know(db, goal)
+            _ha_log_file(db, goal, time.time())
+        _ha_store(db, table, tables[table], json.dumps([names[row["id"]]]), dict(row, id=names[row["id"]], conv_id=other), False)
+    for table, key, row in rows:
+        if table == "conversations":
+            row = dict(row, id=other, title="%s (%s)" % ((title or "Chat")[:80], _ha_peer_name()))
+        elif table in ("messages", "compactions"):
+            row = dict(row, conv_id=other, id=row["id"] if (table, key) in new else str(uuid.uuid5(space, row["id"])))
+            row.pop("rowid", None)
+            if row.get("attachments"):
+                with contextlib.suppress(ValueError, TypeError, AttributeError):
+                    row["attachments"] = json.dumps([dict(a, id=names.get(a.get("id"), a.get("id"))) for a in json.loads(row["attachments"])])
+        else:
+            continue
+        _ha_store(db, table, tables[table], json.dumps([row["id"]]), row, False)
+    _ha_quiet(db, True)
+    _ha_note(db, "conversations", json.dumps([other]), {"conv_id": other},
+             "The chat “%s” went on on both servers. What %s added is now a chat of its own." % (title or "", _ha_peer_name()), "both", None)
+    _ha_quiet(db, False)
+    return 1
+
+
+def _ha_count_uploads(db):
+    """The used space per account is counted anew, because it is not copied."""
+    db.execute("DELETE FROM user_quota")
+    db.execute("INSERT INTO user_quota(username, used_bytes) SELECT COALESCE(a.user_id, c.user_id), SUM(a.size) FROM attachments a"
+               " LEFT JOIN conversations c ON c.id=a.conv_id WHERE COALESCE(a.user_id, c.user_id) IS NOT NULL"
+               " AND COALESCE(a.source,'')!='sync' GROUP BY COALESCE(a.user_id, c.user_id)")
+    db.execute("INSERT OR REPLACE INTO user_quota(username, used_bytes) SELECT ?, COALESCE(SUM(size),0) FROM attachments"
+               " WHERE COALESCE(source,'')!='sync'", (_QUOTA_GLOBAL,))
+
+
+def _ha_snapshot(why):
+    """A copy of both databases and of the memories, before anything can go wrong with them."""
+    folder = _F20_BACKUPS / ("ha-%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), why))
+    try:
+        need = sum(os.path.getsize(path()) for path in _HA_DBS.values()) + 64 * 1024 * 1024
+        if shutil.disk_usage(BASE).free < 2 * need:
+            raise OSError("not enough free disk space")
+        folder.mkdir(parents=True, mode=0o700, exist_ok=True)
+        for name, file in (("u", "users.db"), ("c", "conversations.db")):
+            with _ha_db(name) as db, contextlib.closing(sqlite3.connect(str(folder / file))) as copy:
+                db.backup(copy)
+            os.chmod(folder / file, 0o600)
+            _ha_forget(folder / file)
+        shutil.copytree(IDENTITY, folder / "identity", dirs_exist_ok=True, symlinks=True)
+        old = sorted(_F20_BACKUPS.glob("ha-*"), key=lambda p: p.stat().st_mtime)[:-6]
+        for path in old:
+            shutil.rmtree(path, ignore_errors=True)
+    except (OSError, sqlite3.Error) as err:
+        log.warning("HA: no snapshot (%s)", err)
+        _ha.error = "The snapshot “%s” could not be made: %s" % (why, err)
+
+
+# --- Asking for changes, all the time and in both directions ---
+
+def _ha_sync_step():
+    """One round. Returns seconds to wait before the next one."""
+    if not _ha_on() or not _ha_contact() or not _ha.peer:
+        return 0.5
+    for name in _HA_DBS:
+        _ha_track(name)
+    lead, peer = _ha_active(), _ha.peer
+    if not lead and _ha.cfg.get("offer"):
+        if _ha.cfg["offer"] == "wait" and _f20_quiet():      # answers that are still being written belong to it as well
+            _ha_snapshot("before-merge")
+            _ha_scan(True)
+            _ha.cfg["offer"] = "ready"
+            _ha_save()
+        return 1
+    if peer["role"] == ("active" if lead else "standby"):
+        return 1               # who is active is not settled yet
+    if peer["data"] > HA_DATA:
+        return 2               # this server waits for its update; the other one keeps everything for it
+    if lead and peer.get("offer"):
+        if peer["offer"] == "ready":
+            _ha_tell_schema()
+            _ha_merge()
+        return 1
+    _ha_tell_schema()
+    known, after = {}, {}
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            known[name], after[name] = _ha_get(db, "peer_gen"), int(_ha_get(db, "cursor", 0))
+    parts = _ha_call("pull", timeout=25, after=after, gens=known, wait=8)[0]
+    if _ha_active() != lead or _ha.cfg.get("offer"):
+        return 0
+    for name in ("u", "c"):
+        part = parts[name]
+        if part["gen"] != known[name] or part["lost"]:
+            if lead:           # a new second server: what it had before does not count
+                with _ha_write(name) as db:
+                    _ha_put_state(db, "peer_gen", part["gen"])
+                    _ha_put_state(db, "cursor", part["top"])
+            else:
+                _ha_full(name, part["gen"])
+            continue
+        if part["changes"] or part["next"] != after[name]:
+            _ha_apply(name, part, lead)
+        with _ha_db(name) as db:
+            full, cursor = _ha_get(db, "full"), int(_ha_get(db, "cursor", 0))
+        if full is not None and cursor >= int(full):
+            _ha_full_end(name)
+    return 0
+
+
+def _ha_op_changes(name, after):
+    return _ha_changes(name, after)
+
+
+def _ha_full(name, gen):
+    """Starts a complete copy. What is here and not there goes away at the end."""
+    if not _ha.cfg.get("copied"):
+        _ha_snapshot("before-copy")
+        _ha.cfg["copied"] = True
+        _ha_save()
+    top = _ha_call("mark", timeout=600, name=name)[0]
+    with _ha_write(name) as db:
+        db.execute("DELETE FROM ha_log")
+        db.execute("DELETE FROM ha_seen")
+        for key, value in (("full", top), ("peer_gen", gen), ("cursor", 0)):
+            _ha_put_state(db, key, value)
+    log.info("HA: a complete copy starts (%s)", name)
+
+
+def _ha_full_end(name):
+    with _ha.files_lock, _ha_write(name, applying=True) as db:
+        for table, (_, key) in _ha_tables(name, db).items():
+            db.execute('DELETE FROM "%s" WHERE NOT EXISTS(SELECT 1 FROM ha_seen WHERE tbl=? AND key=%s)'
+                       % (table, _ha_keys(key, '"%s".' % table)), (table,))
+        if name == "c":
+            seen = {json.loads(k)[0] for (k,) in db.execute("SELECT key FROM ha_seen WHERE tbl='file'")}
+            for path in [p for p in _ha.files or () if p not in seen]:
+                _ha_place(db, path, None)
+            _VAULT_KCV_PATH.unlink(missing_ok=True)      # the copied secrets were sealed with the key of the other server
+            _VAULT_KCV_NEG.clear()
+        db.execute("DELETE FROM ha_seen")
+        _ha_put_state(db, "full", None)
+        left = name == "u"
+    if name == "u":
+        with _ha_db("c") as db:
+            left = _ha_get(db, "full") is not None or _ha_get(db, "peer_gen") is None
+    else:
+        with _ha_db("u") as db:
+            left = _ha_get(db, "full") is not None or _ha_get(db, "peer_gen") is None
+    log.info("HA: the complete copy is done (%s)", name)
+    if not left:               # who the owner is, and much more, is read only at the start
+        _ha_restart()
+
+
+def _ha_restart():
+    log.info("HA: restarting with the copied data")
+    _f22_reexec()
+
+
+# --- What the servers tell each other every second ---
+
+def _ha_behind():
+    """What is still missing here: "" for nothing, or a short text."""
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ha_state'").fetchone() or _ha_get(db, "peer_gen") is None:
+                return "the first copy has not started"
+            if _ha_get(db, "full") is not None:
+                return "the complete copy is still running"
+            if int(_ha_get(db, "cursor", 0)) < _ha.peer.get("tops", {}).get(name, 0):
+                return "some changes are still on their way"
+    return ""
+
+
+def _ha_state():
+    cfg = _ha.cfg
+    for name in _HA_DBS:
+        _ha_track(name)
+    return {"id": cfg["id"], "node": cfg["node"], "name": cfg["name"], "role": cfg["role"], "epoch": cfg["epoch"],
+            "version": VERSION, "proto": HA_PROTO, "oldest": HA_PROTO_OLDEST, "data": HA_DATA, "boot": _ha.boot,
+            "up": int(time.monotonic() - _ha.started), "tops": _ha_tops(), "synced": not _ha_behind(), "behind": _ha_behind(),
+            "schema": [_ha.schema.get(name) for name in _HA_DBS], "offer": cfg.get("offer") or "", "trial": _F20_TRIAL.exists(), "update_error": _ha.update_error, "busy": _ha.busy,
+            "error": _ha.error, "settings": cfg["settings"], "rev": cfg["rev"], "rolling": cfg.get("rolling")}
+
+
+def _ha_op_beat(state):
+    _ha_heard(state)
+    return _ha_state()
+
+
+def _ha_heard(state):
+    """The other server's word. If both are active, exactly one of them steps down."""
+    with _ha.lock:
+        cfg = _ha.cfg
+        if not cfg or not cfg.get("peer") or state["id"] != cfg["peer"]["id"]:
+            return
+        _ha.peer = state
+        changed = False
+        if state["rev"] > cfg["rev"]:
+            cfg["settings"] = {k: v for k, v in state["settings"].items() if k in _HA_SETTINGS}
+            cfg["rev"], changed = state["rev"], True
+        if (state.get("rolling") or {}).get("n", 0) > (cfg.get("rolling") or {}).get("n", 0):
+            cfg["rolling"], changed = state["rolling"], True
+        if state["name"] != cfg["peer"]["name"]:
+            cfg["peer"]["name"], changed = state["name"], True
+        if changed:
+            _ha_save()
+        if cfg["role"] == state["role"] == "active" and (state["epoch"], state["node"]) > (cfg["epoch"], cfg["node"]):
+            _ha_become("standby", state["epoch"], offer="wait", why="the other server took over in the meantime")
+
+
+def _ha_beat_loop(link):
+    while _ha_on() and link in _ha.cfg["peer"]["links"]:
+        start = time.monotonic()
+        try:
+            state = _ha_call("beat", timeout=4, link=link, state=_ha_state())[0]
+            _ha.heard[link] = time.monotonic()
+            _ha_heard(state)
+        except _HaError as err:
+            log.debug("HA: %s", err)
+        except Exception:
+            log.exception("HA: the beat over %s failed", link)
+        time.sleep(max(0.1, start + 1 - time.monotonic()))
+
+
+# --- The witness (witness/noir_witness.c) ---
+
+def _ha_witness_key(key=None):
+    return hmac.new(key or _ha_key(), b"NOIR-HA witness", hashlib.sha256).digest()
+
+
+def _ha_witness(kind, epoch=0):
+    """1 looks who is active, 2 claims or keeps, 3 releases. Returns {"yours", "holder", "epoch"} or None if it is silent."""
+    if not _ha_set("witness"):
+        return None
+    key = _ha_witness_key()
+    with _ha.witness_lock, contextlib.suppress(OSError):
+        target = _ha_socket.getaddrinfo(*_ha_split(_ha_set("witness")), _ha_socket.AF_INET, _ha_socket.SOCK_DGRAM)[0][4]
+        with _ha_socket.socket(_ha_socket.AF_INET, _ha_socket.SOCK_DGRAM) as s:
+            s.settimeout(1)
+            for _ in range(4):
+                nonce = os.urandom(16)
+                _ha.witness_number = max(getattr(_ha, "witness_number", 0) + 1, time.time_ns() // 1000)
+                text = _ha_struct.pack(">6sBBQQ16s16sQ", b"NOIRW1", kind, _ha.cfg["node"], epoch, _ha.witness_number,
+                                       _ha.witness_boot or b"\0" * 16, nonce, 0)
+                try:
+                    s.sendto(text + hmac.new(key, text, hashlib.sha256).digest(), target)
+                    end = time.monotonic() + 1
+                    while time.monotonic() < end:
+                        data = s.recv(200)
+                        if len(data) == 96 and hmac.compare_digest(hmac.new(key, data[:64], hashlib.sha256).digest(), data[64:]) \
+                                and data[:6] == b"NOIRW2" and data[40:56] == nonce:
+                            break
+                    else:
+                        continue
+                except OSError:
+                    continue
+                _, answer, holder, number, more, boot, _, _ = _ha_struct.unpack(">6sBBQQ16s16sQ", data[:64])
+                if answer == 0x84:
+                    _ha.witness_boot = boot
+                elif answer == 0x85:
+                    _ha.witness_number = more
+                else:
+                    _ha.witness = {"yours": answer == 0x82, "holder": holder, "epoch": number, "at": time.monotonic()}
+                    return _ha.witness
+    return None
+
+
+def _ha_reachable(device):
+    """Does something in the network around this server still answer? A refused connection is an answer, too."""
+    host, _, port = device.rpartition(":")
+    if host and port.isdigit():
+        try:
+            _ha_socket.create_connection((host, int(port)), 2).close()
+            return True
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+    try:
+        return _ha_sp.run(["ping", "-c", "1", "-W", "2", "--", device], capture_output=True, timeout=5).returncode == 0
+    except (OSError, _ha_sp.SubprocessError):
+        return False
+
+
+# --- The shared address ---
+
+def _ha_ip(*args):
+    for start in ([], ["sudo", "-n"]):
+        with contextlib.suppress(OSError, _ha_sp.SubprocessError):
+            done = _ha_sp.run([*start, "ip", *args], capture_output=True, text=True, timeout=10)
+            if done.returncode == 0:
+                return done.stdout
+    return None
+
+
+def _ha_address(up, announce=False):
+    """Takes the shared address or gives it back, and starts the owner's program after a change."""
+    address, hook = _ha_set("address"), _ha_set("hook")
+    if address:
+        plain = address.split("/")[0]
+        here = " %s/" % plain in (_ha_ip("-o", "-4", "addr", "show") or "")
+        if here != up:
+            route = re.search(r" dev (\S+)", _ha_ip("-o", "-4", "route", "get", plain) or "") if up else \
+                re.search(r"\d+: (\S+) +inet %s/" % re.escape(plain), _ha_ip("-o", "-4", "addr", "show") or "")
+            done = route and _ha_ip("addr", "add" if up else "del", address if "/" in address else address + "/32", "dev", route.group(1))
+            _ha.address_ok = done is not None and bool(route)
+            if up and _ha.address_ok:
+                # Tells the switch and the phones that the address lives here now.
+                for start in ([], ["sudo", "-n"]):
+                    with contextlib.suppress(OSError, _ha_sp.SubprocessError):
+                        if _ha_sp.run([*start, "arping", "-c", "3", "-U", "-I", route.group(1), plain], capture_output=True, timeout=8).returncode == 0:
+                            break
+            if not _ha.address_ok:
+                _ha.error = "The address %s could not be %s. NOIR needs the right to change addresses (see the help)." % (
+                    plain, "taken" if up else "given back")
+        else:
+            _ha.address_ok = True
+    if hook and announce:
+        try:
+            _ha_sp.Popen([hook, "active" if up else "standby"], stdin=_ha_sp.DEVNULL, stdout=_ha_sp.DEVNULL, stderr=_ha_sp.DEVNULL)
+        except OSError as err:
+            _ha.error = "The program %s did not start: %s" % (hook, err.strerror)
+
+
+# --- Who is active ---
+
+def _ha_become(role, epoch, planned=False, offer=None, why=""):
+    with _ha.lock:
+        cfg = _ha.cfg
+        cfg.update(role=role, epoch=epoch, since=time.time(), planned=planned)
+        if offer:
+            cfg["offer"] = offer
+        _ha_save()
+    log.warning("HA: this server is now %s (epoch %d): %s", role, epoch, why)
+    _ha.steady = 0.0
+    if role == "active":
+        with contextlib.suppress(sqlite3.Error):
+            with _ha_db("c") as db:
+                _ha_count_uploads(db)
+            if not planned:      # numbers that the other server may be giving out right now
+                with _ha_db("u") as db:
+                    db.execute("UPDATE sqlite_sequence SET seq=seq+1000000 WHERE name='share_approvals'")
+        reload_identity()
+    _ha_address(role == "active", announce=True)
+    log_event(_f20_owner_name(), "ha.role", role=role, epoch=epoch, why=why)
+
+
+def _ha_problems(deep=False):
+    """Why the other server cannot take over right now. An empty list means that it can."""
+    if not _ha_contact() or not _ha.peer:
+        return ["%s does not answer" % _ha_peer_name()]
+    end = time.monotonic() + 10       # while people write, it is always a moment behind
+    while not _ha.peer["synced"] and _ha.peer["behind"].startswith("some") and time.monotonic() < end:
+        time.sleep(0.5)
+    peer = _ha.peer
+    out = []
+    if peer["proto"] < HA_PROTO_OLDEST or HA_PROTO < peer["oldest"]:
+        out.append("the two versions do not understand each other")
+    if peer["data"] < HA_DATA:
+        out.append("%s has an older database and gets no copy until it is updated" % peer["name"])
+    if peer["offer"]:
+        out.append("changes from %s still have to be merged" % peer["name"])
+    if not peer["synced"]:
+        out.append("%s is not up to date: %s" % (peer["name"], peer["behind"]))
+    if out:
+        return out
+    key = _vault_master_key() if VAULT_CRYPTO_OK else None
+    return _ha_call("can", timeout=300, kcv=_vault_kcv(key) if key else None, deep=deep)[0]
+
+
+def _ha_op_can(kcv, deep):
+    """This server looks at itself: could it take over?"""
+    out, name = [], _ha.cfg["name"]
+    if _F20_TRIAL.exists():
+        out.append("%s is still testing its update" % name)
+    if kcv:
+        key = _vault_master_key()
+        if key is None or _vault_kcv(key) != kcv:
+            out.append("%s does not have the vault key, so saved passwords would not open" % name)
+    if shutil.disk_usage(STATE).free < 512 * 1024 * 1024:
+        out.append("%s has less than 512 MB of free disk space" % name)
+    if not _f20_answers():
+        out.append("the website of %s does not answer" % name)
+    if deep:
+        for path in _HA_DBS.values():
+            with contextlib.closing(sqlite3.connect(path(), timeout=60)) as db:
+                if db.execute("PRAGMA quick_check(1)").fetchone()[0] != "ok":
+                    out.append("a database of %s is damaged" % name)
+    return out
+
+
+def _ha_handover(limit, deep=False, rolling=None):
+    """Gives the active role to the other server without losing anything. Raises _HaError and stays active if that is not possible."""
+    if not _ha.moving.acquire(blocking=False):
+        raise _HaError("a change is running already")
+    try:
+        if not _ha_active():
+            raise _HaError("this server is not active")
+        problems = _ha_problems(deep)
+        if problems:
+            raise _HaError("; ".join(problems))
+        _ha.busy, _ha.draining = "waiting until no answer or task is running", True
+        end = time.monotonic() + limit
+        while not _f20_quiet():
+            if time.monotonic() > end:
+                raise _HaError("an answer, a task or a backup is still running")
+            time.sleep(0.2)
+        _ha.busy, _ha.frozen = "handing over", True
+        with _ha.posts_free:
+            _ha.posts_free.wait_for(lambda: _ha.posts == 0, 15)
+        _ha_scan(True)
+        if not _ha_wait_saved(120):
+            raise _HaError("%s did not confirm the last changes" % _ha_peer_name())
+        epoch, tops = _ha.cfg["epoch"] + 1, _ha_tops()
+        if rolling:
+            _ha.cfg["rolling"] = rolling
+        _ha_become("standby", epoch, planned=True, why="handed over")
+        _ha_witness(3, epoch)
+        try:
+            _ha_call("take", timeout=20, epoch=epoch, tops=tops, rolling=_ha.cfg["rolling"])
+        except _HaError as err:
+            end = time.monotonic() + 10
+            while time.monotonic() < end:
+                time.sleep(0.5)
+                if _ha.peer.get("role") == "active" and _ha.peer["epoch"] >= epoch:
+                    return
+            if _ha.cfg["role"] == "standby":
+                _ha_become("active", epoch + 1, planned=True, why="the other server did not take over")
+            raise _HaError("%s did not take over: %s" % (_ha_peer_name(), err)) from None
+    finally:
+        _ha.draining = _ha.frozen = False
+        _ha.busy = ""
+        _ha.moving.release()
+
+
+def _ha_op_take(epoch, tops, rolling):
+    if _ha_active() and _ha.cfg["epoch"] == epoch:
+        return True
+    if _ha_active() or epoch <= _ha.cfg["epoch"] or _ha.cfg.get("offer"):
+        raise _HaError("the roles have changed in the meantime")
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            if _ha_get(db, "full") is not None or int(_ha_get(db, "cursor", 0)) < tops[name]:
+                raise _HaError("the copy is not complete")
+    if rolling:                # it leads the update from here on, or must know that it has stopped
+        _ha.cfg["rolling"] = rolling
+    _ha_become("active", epoch, planned=True, why="planned change")
+    _ha_witness(2, epoch)
+    return True
+
+
+def _ha_op_handover():
+    """The owner pressed the button on the server that stands by."""
+    _ha_later(_ha_handover, 120)
+    return True
+
+
+def _ha_later(work, *args):
+    def run():
+        try:
+            work(*args)
+        except _HaError as err:
+            _ha.error = "The change did not happen: %s." % err
+            log.warning("HA: %s", err)
+        except Exception:
+            log.exception("HA: %s failed", work.__name__)
+    _ha_th.Thread(target=run, name="ha-work", daemon=True).start()
+
+
+def _ha_take_over():
+    """The owner decides that the other server is gone."""
+    if _ha_active():
+        raise _HaError("this server is active already")
+    if _ha_contact() and _ha.peer.get("role") == "active":
+        _ha_call("handover")
+        return
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            if _ha_get(db, "peer_gen") is None or _ha_get(db, "full") is not None:
+                raise _HaError("this server never got a complete copy")
+    epoch = max(_ha.cfg["epoch"], _ha.peer.get("epoch", 0), _ha.witness.get("epoch", 0)) + 1
+    _ha_become("active", epoch, why="taken over by hand")
+    _ha_witness(2, epoch)
+
+
+# --- Watching ---
+
+def _ha_failure():
+    return _ha.cfg.get("failure") if _ha_on() else None
+
+
+def _ha_watch_step(count):
+    cfg, contact, now = _ha.cfg, _ha_contact(), time.monotonic()
+    active = cfg["role"] == "active"
+    seen = _ha_witness(2 if active else 1, cfg["epoch"]) if _ha_set("witness") else None
+    if active and seen and not seen["yours"] and seen["holder"] == 3 - cfg["node"] and seen["epoch"] > cfg["epoch"]:
+        _ha_become("standby", seen["epoch"], offer="wait", why="the witness says that the other server is active")
+        return
+    if contact:
+        if cfg.get("failure") and not cfg.get("offer") and not _ha.peer.get("offer") and _ha.peer["role"] != cfg["role"]:
+            cfg["failure"] = None
+            _ha_save()
+            _ha.repairs.clear()
+            with _ha_db("c") as db:
+                db.execute("DELETE FROM ha_held WHERE tbl='usage'")
+            log.warning("HA: both servers are in contact again")
+            log_event(_f20_owner_name(), "ha.contact", ok=1)
+    else:
+        if not cfg.get("failure") and now - _ha.started > _ha_set("after"):
+            cfg["failure"] = {"since": time.time()}
+            _ha_save()
+            log.error("HA: %s does not answer", _ha_peer_name())
+            log_event(_f20_owner_name(), "ha.contact", ok=0)
+            _ha_remember_usage()
+            _ha_later(_ha_snapshot, "contact-lost")
+    if not active and not contact and cfg.get("failure") and _ha_set("takeover") == "auto" and not cfg.get("offer"):
+        _ha_automatic(seen)
+    if not active and contact and _ha.peer["role"] == "standby" and not _ha.moving.locked():
+        # A change of roles broke off half way. Whoever is further ahead continues.
+        rank = lambda s: (not s.get("offer"), s["epoch"], -s["node"])
+        _ha.steady = _ha.steady or now
+        if now - _ha.steady > 15 and rank(cfg) > rank(_ha.peer) and not _ha_behind().startswith("the"):
+            _ha_become("active", max(cfg["epoch"], _ha.peer["epoch"]) + 1, planned=True, why="no server was active")
+    elif active and contact and _ha.peer.get("synced") and not _ha.peer.get("offer"):
+        _ha.steady = _ha.steady or now
+        back = _ha_set("back") and _ha_set("prefer") == _ha.peer["node"]
+        if back and now - _ha.steady > 300 and not _ha_rolling() and not _ha.moving.locked() and count % 60 == 0:
+            _ha_later(_ha_handover, 30)
+    else:
+        _ha.steady = 0.0
+    if count % 10 == 0 and _ha_set("address"):
+        _ha_address(_ha_active())
+
+
+def _ha_automatic(seen):
+    """The standby alone: may it take over?"""
+    behind = _ha_behind()
+    if behind.startswith("the"):         # no complete copy: never by itself
+        return
+    epoch = max(_ha.cfg["epoch"], _ha.peer.get("epoch", 0), (seen or {}).get("epoch", 0)) + 1
+    if seen:
+        answer = _ha_witness(2, epoch)
+        if answer and answer["yours"]:
+            _ha_become("active", epoch, why="the witness has not heard the other server either")
+        return
+    if _ha_set("last") and not behind and any(_ha_reachable(d) for d in _ha_set("devices")):
+        _ha_become("active", epoch, why="the other server and the witness are silent, the network is there")
+
+
+def _ha_remember_usage():
+    """The usage counters as they were, so that both sides can be added up later."""
+    with _ha_write("c") as db:
+        info = _ha_tables("c", db).get("usage_days")
+        if info and not db.execute("SELECT 1 FROM ha_held WHERE tbl='usage'").fetchone():
+            for (key,) in db.execute("SELECT %s FROM usage_days" % _ha_keys(info[1])).fetchall():
+                row = {k: v for k, v in _ha_row(db, "usage_days", info, key).items() if isinstance(v, int)}
+                db.execute("INSERT INTO ha_held(tbl,key,v) VALUES('usage',?,?)", (key, json.dumps(row)))
+
+
+def _ha_loop(name, step, pause):
+    count = 0
+    while True:
+        wait = pause
+        try:
+            if _ha_on():
+                wait = step(count)
+                wait = pause if wait is None else wait
+        except _HaError as err:
+            log.debug("HA: %s: %s", name, err)
+        except Exception:
+            log.exception("HA: %s failed (continuing)", name)
+            wait = max(pause, 3)
+        count += 1
+        time.sleep(wait)
+
+
+def _ha_threads():
+    """Everything that runs all the time. Called once this server has a second one."""
+    if _ha.schema.get("threads"):
+        return
+    _ha.schema["threads"] = True
+    shutil.rmtree(HA_TMP, ignore_errors=True)
+    _ha_th.Thread(target=_ha_listen_loop, name="ha-listen", daemon=True).start()
+    for name in _HA_DBS:
+        _ha_track(name)
+    for link in _ha.cfg["peer"]["links"]:
+        _ha_th.Thread(target=_ha_beat_loop, args=(link,), name="ha-beat", daemon=True).start()
+    for name, step, pause in (("copying", lambda n: _ha_sync_step(), 1), ("watching", _ha_watch_step, 1),
+                              ("files", lambda n: _ha_scan(n % 30 == 0), 2), ("updating", lambda n: _ha_roll_step(), 3)):
+        _ha_th.Thread(target=_ha_loop, args=(name, step, pause), name="ha-" + name, daemon=True).start()
+
+
+def _ha_boot():
+    """Before anything else starts: another server may have become active while this one was off."""
+    _ha_load()
+    if not _ha_on():
+        return
+    if not VAULT_CRYPTO_OK:
+        _ha.error = "The Python package cryptography is missing, so the servers cannot talk to each other."
+        return
+    for name in _HA_DBS:
+        _ha_track(name)
+    for link in _ha.cfg["peer"]["links"]:
+        with contextlib.suppress(_HaError):
+            _ha_heard(_ha_call("beat", timeout=3, link=link, state=_ha_state())[0])
+            break
+    if _ha_active():
+        seen = _ha_witness(2, _ha.cfg["epoch"])
+        if seen and not seen["yours"] and seen["holder"] == 3 - _ha.cfg["node"] and seen["epoch"] > _ha.cfg["epoch"]:
+            _ha_become("standby", seen["epoch"], offer="wait", why="the witness says that the other server is active")
+    _ha_address(_ha_active(), announce=True)
+    _ha_threads()
+
+
+# --- What the rest of NOIR asks ---
+
+_HA_STANDBY_OPEN = ("/health", "/login", "/logout", "/settings", "/api/login", "/api/logout")
+_HA_WAITING = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>NOIR</title>
+<style>body{background:#05070b;color:#dbe7f5;font:16px system-ui;display:grid;place-items:center;min-height:100vh;margin:0}
+main{max-width:440px;padding:24px}h1{color:#00e5ff;font-size:20px;letter-spacing:.2em}a{color:#00e5ff}</style></head>
+<body><main><h1>N.O.I.R.</h1><p>%s stands by. %s is active, please use its address.</p>
+<p>Everything you save there arrives here within seconds.</p><p><a href="settings#two-servers">Settings of this server</a></p></main></body></html>"""
+
+
+def _ha_gate(h, write):
+    """Answers a request that this server should not serve now. Returns True if it did."""
+    path = h._clean_route().split("?")[0]
+    active, contact = _ha_active(), _ha_contact()
+    if path == "/health/active":        # for a proxy that has to find the active server
+        h._json(200 if active and not _ha.frozen else 503, {"active": active})
+        return True
+    if path.startswith("/api/ha/") or path in _HA_STANDBY_OPEN or path.startswith(("/help", "/static/")):
+        return False
+    alone = not active and not contact and not _ha_behind().startswith("the")
+    if not active and not alone or alone and _ha_set("only_one"):
+        if not write and path.startswith("/api/") and not path.startswith(_MOBILE_SYNC_PATH):
+            return False
+        if write or path.startswith(("/api/", "/v1/")):
+            h._json(503, {"error": "this server stands by; %s is active" % _ha_peer_name()})
+        else:
+            h._html(503, _HA_WAITING % (html_mod.escape(_ha.cfg["name"]), html_mod.escape(_ha_peer_name())))
+        return True
+    if not write:
+        return False
+    if _ha.frozen or _ha.draining and path in ("/api/chat", "/v1/chat/completions"):
+        h._json(503, {"error": "NOIR is moving to its second server. Please try again in a moment."})
+        return True
+    if not contact and _ha_set("only_one") and not (_ha.witness.get("yours") and time.monotonic() - _ha.witness["at"] < 10):
+        h._json(503, {"error": "the second server and the witness do not answer, so nothing is saved now (High availability)"})
+        return True
+    if not contact and _ha_failure() and path in ("/api/signup", "/api/setup/owner"):
+        # Two people could get the same name, one on each server.
+        h._json(503, {"error": "new accounts have to wait until the second server answers again"})
+        return True
+    return False
+
+
+def _ha_install_gate():
+    for name in ("do_GET", "do_POST"):
+        original = getattr(MaraHandler, name)
+
+        def wrapped(self, original=original, write=name == "do_POST"):
+            if not _ha_on():
+                original(self)
+                return
+            if write:
+                with _ha.posts_free:
+                    _ha.posts += 1
+            try:
+                self._ha_write = write
+                if _ha_gate(self, write):
+                    self.close_connection = True
+                else:
+                    original(self)
+            finally:
+                if write:
+                    with _ha.posts_free:
+                        _ha.posts -= 1
+                        _ha.posts_free.notify_all()
+        setattr(MaraHandler, name, wrapped)
+
+
+def _ha_problem():
+    """A line for the owner's chat page."""
+    failure = _ha_failure()
+    if failure:
+        return "%s has not answered since %s. This server works alone%s." % (
+            _ha_peer_name(), time.strftime("%H:%M on %d %B", time.localtime(failure["since"])),
+            "" if _ha_active() else ", without having taken over")
+    rolling = _ha.cfg.get("rolling") if _ha_on() else None
+    if rolling and rolling["step"] == "failed":
+        return "The update of both servers stopped: %s" % rolling["note"]
+    return _ha.error
+
+
+# --- Scheduled tasks ---
+
+def _ha_options(t):
+    try:
+        out = json.loads(t.get("ha") or "{}")
+    except ValueError:
+        out = {}
+    return {"run": out.get("run", "one"), "now": out.get("now") is True, "missed": out.get("missed", "once")}
+
+
+def _ha_check_options(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("run", "one") not in ("one", "both", "failure") \
+            or value.get("missed", "once") not in ("once", "skip") or not isinstance(value.get("now", False), bool):
+        raise ValueError("ha must have run (one, both, failure), missed (once, skip) and now (true, false)")
+    return json.dumps({k: value[k] for k in ("run", "missed", "now") if k in value})
+
+
+def _ha_runs_jobs():
+    return not _ha_on() or _ha_active() and not _ha.draining and (_ha_contact() or not _ha_failure() or _ha_set("tasks"))
+
+
+def _ha_waits():
+    """After a failure the server that took over leaves the tasks alone for a while."""
+    return _ha_on() and not _ha.cfg.get("planned", True) and time.time() < _ha.cfg["since"] + 60 * _ha_set("delay")
+
+
+def _ha_task_now(t):
+    options = _ha_options(t)
+    if options["run"] == "failure":
+        if not _ha_failure() or _ha.repairs.get(t["id"], 0) >= _ha_set("repair"):
+            return False
+        _ha.repairs[t["id"]] = _ha.repairs.get(t["id"], 0) + 1
+        return True
+    if not options["now"] and _ha_waits():
+        if options["missed"] == "once" and t["id"] not in _ha.cfg.get("missed", ()):
+            _ha.cfg["missed"] = [*_ha.cfg.get("missed", ()), t["id"]]
+            _ha_save()
+        return False
+    _ha_was_missed(t["id"])
+    return True
+
+
+def _ha_was_missed(task):
+    """True once for a task that would have run while this server waited."""
+    if not _ha_on() or task not in _ha.cfg.get("missed", ()) or _ha_waits():
+        return False
+    _ha.cfg["missed"] = [x for x in _ha.cfg["missed"] if x != task]
+    _ha_save()
+    return True
+
+
+def _ha_task_note(t):
+    failure = _ha_failure()
+    if not t.get("ha_test") and not (failure and _ha_set("tell")):
+        return ""
+    since = time.strftime("%Y-%m-%d %H:%M", time.localtime(failure["since"])) if failure else "just now"
+    return ("\n\n[NOIR%s: severe failure of high availability. This is the server “%s”. The second server “%s” has not answered since %s."
+            " It may be off, or only the connection may be broken, and then it may be running the same task right now. Be careful with"
+            " anything that must not happen twice, and with changes to the network.]"
+            % (" (test, nothing has really failed)" if t.get("ha_test") else "", _ha.cfg["name"] if _ha_on() else "this server",
+               _ha_peer_name() if _ha_on() else "second server", since))
+
+
+def _ha_standby_tasks():
+    """On the server that stands by: only tasks that are meant for both, or for a failure."""
+    if not _ha_on() or _ha_active() or _ha.cfg.get("offer") or _ha_behind().startswith("the"):
+        return
+    minute = _f18_dt.now(_f18_ti.utc).replace(second=0, microsecond=0)
+    if _ha.latch.get("minute") == minute:
+        return
+    _ha.latch["minute"] = minute
+    with sqlite3.connect(DB_PATH) as db:
+        _f18_ensure_tasks(db)
+        db.row_factory = sqlite3.Row
+        rows = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE enabled=1 AND runs_on!='phone' AND ha IS NOT NULL")]
+    for t in rows:
+        run = _ha_options(t)["run"]
+        if run == "one" or run == "failure" and not _ha_task_now(t) or _f18_eligible(t, minute) is None:
+            continue
+        with _f18_inflight_lock:
+            if t["id"] in _f18_inflight:
+                continue
+            _f18_inflight[t["id"]] = True
+        _ha_th.Thread(target=_f18_worker, args=(t, _f18_local(minute, t["owner"]).strftime("%Y-%m-%dT%H:%M"), None, None), daemon=True).start()
+
+
+# --- Updates, one server after the other ---
+# Server A is active. The steps:
+#   check1    can B take over? Then B becomes active.
+#   update1   A updates itself, starts, and passes its own test.
+#   agree1    both servers agree that A works and has everything. Then A becomes active again.
+#   update2   B updates itself.
+#   agree2    the same check for B.
+# Whoever is active leads. If something fails, the other server is still untouched or already good.
+
+def _ha_rolling():
+    rolling = _ha.cfg.get("rolling")
+    return rolling if rolling and rolling["step"] not in ("done", "failed") else None
+
+
+def _ha_roll(step, **more):
+    with _ha.lock:
+        old = _ha.cfg.get("rolling") or {}
+        _ha.cfg["rolling"] = {**old, "step": step, "at": time.time(), "n": old.get("n", 0) + 1, "good": 0, "asked": None, "note": "", **more}
+        _ha_save()
+
+
+def _ha_roll_start(man, version):
+    """Starts an update of both servers. Raises _HaError if it cannot start now."""
+    if _ha_rolling():
+        raise _HaError("an update of both servers is running already")
+    if not _ha_active():
+        raise _HaError("start the update on the active server")
+    problems = _ha_problems()
+    if problems:
+        raise _HaError("; ".join(problems))
+    _ha_roll("check1", man=man, version=version, first=_ha.cfg["node"], started=time.time())
+
+
+def _ha_roll_fail(note):
+    rolling = _ha.cfg["rolling"]
+    log.error("HA: the update stopped at %s: %s", rolling["step"], note)
+    log_event(_f20_owner_name(), "ha.update", version=rolling["version"], ok=0, step=rolling["step"])
+    back = rolling["first"] != _ha.cfg["node"]
+    _ha_roll("failed", note="%s %s" % (note, "The other server was not updated." if back else "The first server has the new version."), man=None)
+    if back:                   # the first server runs its old version again, so it can be active again
+        _ha_later(_ha_handover, 1800)
+
+
+def _ha_roll_step():
+    rolling = _ha_rolling()
+    if not rolling or not _ha_active() or _ha.moving.locked():
+        return
+    step, peer = rolling["step"], _ha.peer
+    if step == "check1":
+        try:
+            _ha_handover(1800, deep=True, rolling={**rolling, "step": "update1", "n": rolling["n"] + 1, "at": time.time()})
+        except _HaError as err:
+            _ha.cfg["rolling"] = dict(rolling, n=rolling["n"] + 1)
+            _ha_roll("failed", note="%s could not take over: %s. Nothing was changed." % (_ha_peer_name(), err), man=None)
+        return
+    if step in ("update1", "update2"):
+        if not rolling["asked"]:
+            if not _ha_contact():
+                return
+            before = peer["boot"]
+            try:
+                _ha_call("update", man=rolling["man"], version=rolling["version"])
+            except _HaError as err:
+                if time.time() - rolling["at"] > 120:
+                    _ha_roll_fail("%s did not start its update: %s." % (_ha_peer_name(), err))
+                return
+            _ha_roll(step, asked=time.time(), before=before)
+        elif not _ha_contact():
+            if time.time() - rolling["asked"] > 3600:
+                _ha_roll_fail("%s did not come back after its update." % _ha_peer_name())
+        elif peer["version"] == rolling["version"] and not peer["trial"] and peer["synced"]:
+            _ha_roll("agree" + step[-1])
+        elif peer["update_error"]:
+            _ha_roll_fail("%s could not install %s: %s." % (peer["name"], rolling["version"], peer["update_error"]))
+        elif peer["boot"] != rolling["before"] and peer["version"] != rolling["version"] and not peer["trial"] and peer["up"] > 20:
+            _ha_roll_fail("Version %s did not work on %s, which went back to %s." % (rolling["version"], peer["name"], peer["version"]))
+        elif time.time() - rolling["asked"] > 3600:
+            _ha_roll_fail("%s was not ready one hour after its update." % peer["name"])
+        return
+    problems = _ha_problems(deep=rolling["good"] == 0)
+    with _ha.lock:
+        good = rolling["good"] = 0 if problems else rolling["good"] + 1
+    if good < 3:                # three times in a row, so that a server that keeps restarting does not pass
+        if time.time() - rolling["at"] > 1800:
+            _ha_roll_fail("%s is not ready after its update: %s." % (_ha_peer_name(), "; ".join(problems) or "it keeps changing"))
+        return
+    if step == "agree1":
+        try:
+            _ha_handover(1800, rolling={**rolling, "step": "update2", "n": rolling["n"] + 1, "at": time.time(), "good": 0, "asked": None})
+        except _HaError as err:
+            _ha.cfg["rolling"] = dict(rolling, n=rolling["n"] + 1)
+            _ha_roll_fail("The updated server could not become active: %s." % err)
+        return
+    _ha_roll("done", man=None)
+    _f20_auto_note(problem="")
+    log_event(_f20_owner_name(), "ha.update", version=rolling["version"], ok=1, step="done")
+
+
+def _ha_op_update(man, version):
+    if _ha_active():
+        raise _HaError("this server is active")
+    if VERSION == version:
+        return True
+    _ha.update_error = ""
+
+    def work():
+        _ha.busy = "updating"
+        try:
+            err = _f20_stage(man=man)[0]
+            pair = None
+            if err is None:
+                err, pair = _f20_staged()
+            if err is None:
+                err, info = _f20_prepare(*pair)
+            if err is None:
+                _f20_restart(info["stamp"])
+        except Exception as problem:
+            log.exception("HA: the update failed")
+            err = type(problem).__name__
+        _ha.busy, _ha.update_error = "", err or "it did not restart"
+    _ha_th.Thread(target=work, name="ha-update", daemon=True).start()
+    return True
+
+
+def _ha_auto_update(man, summ):
+    """An update without a click, with two servers. Returns True if this server should go ahead alone."""
+    failure = _ha_failure()
+    if failure and summ["security"] and time.time() - failure["since"] > 86400:
+        return True            # a known hole is worse than an update without the second server
+    try:
+        _ha_roll_start(man, summ["version"])
+    except _HaError as err:
+        _f20_auto_note(problem="Version %s waits: %s." % (summ["version"], err), last_look=time.time() - _F20_EVERY + 1800)
+    return False
+
+
+# --- Connecting two servers ---
+
+def _ha_addresses():
+    found = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", _ha_ip("-o", "-4", "addr", "show") or "")
+    if not found:              # no program "ip": the address that this server uses towards others
+        with contextlib.suppress(OSError), _ha_socket.socket(_ha_socket.AF_INET, _ha_socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))      # sends nothing
+            found = [s.getsockname()[0]]
+    return [a for a in found if not a.startswith(("127.", "169.254."))]
+
+
+def _ha_clean_addresses(value):
+    out = []
+    for text in value if isinstance(value, list) else str(value or "").replace(",", " ").split():
+        host, port = _ha_split(str(text).strip())
+        if not re.fullmatch(r"[A-Za-z0-9.:_-]{1,253}", host) or not 0 < port < 65536:
+            raise _HaError("“%s” is not an address" % text)
+        out.append("%s:%d" % ("[%s]" % host if ":" in host else host, port))
+    if not 1 <= len(out) <= 4:
+        raise _HaError("one to four addresses are needed")
+    return out
+
+
+def _ha_new_code(name, addresses):
+    """The first server makes a code. It holds a key that is good for one server and 15 minutes."""
+    if _ha_on():
+        raise _HaError("this server already has a second one")
+    if not VAULT_CRYPTO_OK:
+        raise _HaError("the Python package cryptography is missing")
+    addresses, key = _ha_clean_addresses(addresses), os.urandom(32)
+    _ha.pair = {"key": key, "until": time.monotonic() + _HA_PAIR_TIME, "name": name, "links": addresses}
+    _ha_must_listen()
+    return "NOIR-HA1-" + base64.urlsafe_b64encode(json.dumps({"k": base64.b64encode(key).decode(), "a": addresses}).encode()).decode().rstrip("=")
+
+
+def _ha_must_listen():
+    try:
+        _ha_listen()
+    except OSError as err:
+        raise _HaError("cannot listen on port %d: %s" % (HA_PORT, err.strerror)) from None
+
+
+def _ha_listen_loop():
+    """At the start. A port that is taken must not keep NOIR from starting."""
+    while True:
+        try:
+            _ha_listen()
+            return
+        except OSError as err:
+            _ha.error = "The second server cannot reach this one: port %d cannot be used (%s)." % (HA_PORT, err.strerror)
+            log.error("HA: %s", _ha.error)
+        time.sleep(15)
+
+
+def _ha_new_config(**more):
+    return {"epoch": 0, "since": time.time(), "planned": True, "settings": dict(_HA_SETTINGS), "rev": 1, "offer": None, "failure": None,
+            "rolling": None, **more}
+
+
+def _ha_accept(args):
+    """The second server came with the code."""
+    pair = _ha.pair
+    if args["oldest"] > HA_PROTO or args["proto"] < HA_PROTO_OLDEST or args["data"] != HA_DATA:
+        return {"error": "both servers need the same version (here %s, there %s)" % (VERSION, args["version"])}
+    key = pair.setdefault("final", base64.b64encode(os.urandom(32)).decode())
+    mine = pair.setdefault("id", os.urandom(8).hex())
+    _ha.cfg = _ha_new_config(id=mine, node=1, name=pair["name"], key=key, role="active", epoch=1,
+                             peer={"id": args["id"], "name": args["name"], "links": args["links"]})
+    _ha_save()
+    _ha_threads()
+    log_event(_f20_owner_name(), "ha.paired", name=args["name"])
+    return {"key": key, "id": mine, "name": pair["name"], "settings": _ha.cfg["settings"]}
+
+
+def _ha_join(code, name, addresses):
+    """This server becomes the second one. Everything on it is replaced (a snapshot is made first)."""
+    if _ha_on():
+        raise _HaError("this server already has a second one")
+    if not VAULT_CRYPTO_OK:
+        raise _HaError("the Python package cryptography is missing")
+    try:
+        text = code.strip().removeprefix("NOIR-HA1-")
+        data = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+        key, targets = base64.b64decode(data["k"]), _ha_clean_addresses(data["a"])
+    except (ValueError, KeyError, TypeError):
+        raise _HaError("this is not a complete code") from None
+    mine, links, problem = os.urandom(8).hex(), _ha_clean_addresses(addresses), None
+    for target in targets:
+        try:
+            answer = _ha_exchange(target, key, {"op": "join", "args": {
+                "id": mine, "name": name, "links": links, "version": VERSION, "proto": HA_PROTO, "oldest": HA_PROTO_OLDEST, "data": HA_DATA}},
+                b"", 10)[0]["ok"]
+            break
+        except _HaError as err:
+            problem = err
+    else:
+        raise _HaError("%s. Is the code older than 15 minutes, or does a firewall block port %d?" % (problem, HA_PORT))
+    if answer.get("error"):
+        raise _HaError(answer["error"])
+    _ha.cfg = _ha_new_config(id=mine, node=2, name=name, key=answer["key"], role="standby", settings=answer["settings"], rev=0,
+                             peer={"id": answer["id"], "name": answer["name"], "links": targets})
+    _ha_save()
+
+
+def _ha_leave():
+    """Separates the servers. Both keep their data, and this one goes on alone."""
+    with contextlib.suppress(_HaError):
+        _ha_call("left", timeout=5)
+    _ha_address(False, announce=False) if not _ha_active() else None
+    HA_FILE.unlink(missing_ok=True)
+    _ha_later(_ha_left)
+
+
+def _ha_op_left():
+    if not _ha_active():
+        _ha_become("standby", _ha.cfg["epoch"], planned=True, why="separated")
+    HA_FILE.unlink(missing_ok=True)
+    _ha_later(_ha_left)
+    return True
+
+
+def _ha_left():
+    time.sleep(1)
+    _ha.cfg = None
+    for path in _HA_DBS.values():
+        _ha_forget(path())
+    _ha_restart()
+
+
+def _ha_op_merged(tops):
+    """The active server has taken in everything up to these numbers. Only now its own versions may come back here."""
+    _ha_ack(tops)
+    _ha.cfg["offer"] = None
+    _ha_save()
+    return True
+
+
+def _ha_op_stat(path):
+    with _ha_db("c") as db:
+        row = db.execute("SELECT size,sha,mode FROM ha_files WHERE path=?", (path,)).fetchone()
+    return list(row) if row else None
+
+
+_HA_OPS = {"beat": _ha_op_beat, "pull": _ha_op_pull, "mark": _ha_op_mark, "file": _ha_op_file, "stat": _ha_op_stat, "schema": _ha_op_schema,
+           "digest": _ha_digest, "chat": _ha_op_chat, "changes": _ha_op_changes, "merged": _ha_op_merged, "can": _ha_op_can,
+           "take": _ha_op_take, "handover": _ha_op_handover, "update": _ha_op_update, "left": _ha_op_left}
+
+
+# --- Settings page and command line ---
+
+def _ha_change(values):
+    out = {}
+    for key, value in values.items():
+        if key not in _HA_SETTINGS:
+            raise _HaError("unknown setting %s" % key)
+        kind = type(_HA_SETTINGS[key])
+        if type(value) is not kind:
+            raise _HaError("%s has the wrong form" % key)
+        limits = {"after": (5, 600), "delay": (0, 1440), "repair": (1, 50), "prefer": (0, 2)}.get(key)
+        if limits and not limits[0] <= value <= limits[1]:
+            raise _HaError("%s must be between %d and %d" % (key, *limits))
+        if key == "takeover" and value not in ("manual", "auto"):
+            raise _HaError("takeover must be manual or auto")
+        if key == "witness" and value:
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,253}(:\d{1,5})?", value):
+                raise _HaError("the witness must be an address, like 192.168.1.1:8472")
+            value = value if ":" in value else value + ":8472"
+        if key == "address" and value and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}/([12]?\d|3[0-2])", value):
+            raise _HaError("the shared address must look like 192.168.1.50/24")
+        if key == "devices" and (len(value) > 10 or any(not isinstance(d, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:_-]{0,253}", d) for d in value)):
+            raise _HaError("the devices must be addresses, like 192.168.1.1 or 192.168.1.2:443")
+        if key == "hook" and value and not (os.path.isabs(value) and os.access(value, os.X_OK)):
+            raise _HaError("%s is not a program that NOIR may start on this server" % value)
+        out[key] = value
+    merged = {**_ha.cfg["settings"], **out}
+    if merged["takeover"] == "auto" and not merged["witness"] and not (merged["last"] and merged["devices"]):
+        raise _HaError("taking over by itself needs a witness, or devices that show that the network is there")
+    with _ha.lock:
+        if out.get("address", _ha_set("address")) != _ha_set("address") and _ha_active():
+            _ha_address(False)
+        _ha.cfg["settings"], _ha.cfg["rev"] = merged, _ha.cfg["rev"] + 1
+        _ha_save()
+    _ha.error = ""
+
+
+def _ha_status(u):
+    """What the settings page shows."""
+    owner = u["role"] == "owner"
+    out = {"on": _ha_on(), "names": [_ha_socket.gethostname()[:40]], "addresses": _ha_addresses(), "port": HA_PORT, "error": _ha.error}
+    if not _ha_on():
+        return {**out, "code": bool(_ha.pair and time.monotonic() < _ha.pair["until"])}
+    with _ha_db("c") as db:
+        questions = [dict(zip(("id", "ts", "label", "kept", "user"), r)) for r in db.execute(
+            "SELECT id,ts,label,kept,username FROM ha_conflicts WHERE state='open' AND (username=? OR (?=1 AND username=''))"
+            " ORDER BY ts DESC LIMIT 200", (u["username"], int(owner)))]
+        told = [r[0] for r in db.execute("SELECT label FROM ha_conflicts WHERE state='told' AND (username=? OR (?=1 AND username=''))"
+                                         " ORDER BY ts DESC LIMIT 50", (u["username"], int(owner)))]
+        splits = [{"ended": e, **json.loads(s)} for e, s in db.execute(
+            "SELECT ended,summary FROM ha_splits ORDER BY ended DESC LIMIT 5")] if owner else []
+    out.update(questions=questions, told=told, splits=splits)
+    if not owner:
+        return {k: out[k] for k in ("on", "questions", "told")}
+    now, witness = time.monotonic(), _ha.witness
+    mine = _ha_state()
+    peer = _ha.peer or {}
+    tops = peer.get("tops")
+    waiting = sum(max(0, t - _ha.peer_cursor.get(n, 0)) for n, t in mine["tops"].items()) if _ha_active() else \
+        sum(max(0, tops[n] - self_) for n, self_ in _ha_cursors().items()) if tops else None
+    hidden = ("settings", "rolling", "tops")
+    out.update(me={k: v for k, v in mine.items() if k not in hidden}, peer={"name": _ha_peer_name(), **{k: v for k, v in peer.items() if k not in hidden}},
+               contact=_ha_contact(), links=[{"address": a, "ok": now - _ha.heard.get(a, -1e9) < 5} for a in _ha.cfg["peer"]["links"]],
+               settings=_ha.cfg["settings"], since=_ha.cfg["since"], failure=_ha_failure(), waiting=waiting, busy=_ha.busy or peer.get("busy", ""),
+               address_ok=_ha.address_ok, waits=_ha_waits(),
+               witness={"on": bool(_ha_set("witness")), "ok": bool(witness) and now - witness["at"] < 10, "holder": witness.get("holder")},
+               rolling={k: v for k, v in (_ha.cfg.get("rolling") or {}).items() if k in ("step", "version", "note", "at", "first")} or None,
+               snapshots=len(list(_F20_BACKUPS.glob("ha-*"))))
+    return out
+
+
+def _ha_cursors():
+    out = {}
+    for name in _HA_DBS:
+        with _ha_db(name) as db:
+            out[name] = int(_ha_get(db, "cursor", 0))
+    return out
+
+
+def _ha_route_get(h):
+    u = h._need_user()
+    if u:
+        h._json(200, _ha_status(dict(u)))
+
+
+def _ha_route_post(h, path):
+    u = h._need_user()
+    if not u:
+        return
+    owner, action = u["role"] == "owner", path[len("/api/ha/"):]
+    if not owner and action != "choose":
+        h._json(403, {"error": "owner only"})
+        return
+    d = h._json_object_body()
+    if d is None:
+        return
+    name = " ".join(str(d.get("name") or _ha_socket.gethostname()).split())[:40]
+    out, restart = {"ok": True}, False
+    try:
+        if action == "code":
+            out["code"] = _ha_new_code(name, d.get("addresses"))
+        elif action == "join":
+            if d.get("confirm") is not True:
+                raise _HaError("please confirm that everything on this server is replaced")
+            _ha_must_listen()
+            _ha_join(str(d.get("code") or ""), name, d.get("addresses"))
+            _ha_threads()
+        elif not _ha_on():
+            raise _HaError("there is no second server")
+        elif action == "settings":
+            _ha_change(d.get("settings") or {})
+        elif action == "takeover":
+            _ha_take_over()
+        elif action == "handover":
+            _ha_later(_ha_handover, 120)
+        elif action == "choose":
+            _ha_choose(str(d.get("id") or ""), u["username"], owner, d.get("swap") is True)
+        elif action == "witness":
+            out["key"] = _ha_witness_key().hex()
+        elif action == "forget-snapshots":
+            for folder in _F20_BACKUPS.glob("ha-*"):
+                shutil.rmtree(folder, ignore_errors=True)
+        elif action == "seen":
+            _ha.error = ""
+            if (_ha.cfg.get("rolling") or {}).get("step") == "failed":
+                _ha_roll("done")
+            with _ha_write("c") as db:
+                db.execute("UPDATE ha_conflicts SET state='done' WHERE state='told' AND username IN ('', ?)", (u["username"],))
+        elif action == "leave":
+            _ha_leave()
+        else:
+            h._json(404, {"error": "not found"})
+            return
+    except _HaError as err:
+        h._json(409, {"error": str(err)[:1].upper() + str(err)[1:]})
+        return
+    h._json(200, out)
+
+
+def _ha_cli(argv):
+    """--ha-join CODE ADDRESS..., --ha-status, --ha-forget. For a server without a browser, with NOIR stopped."""
+    _ha_load()
+    if "--ha-join" in argv:
+        rest = argv[argv.index("--ha-join") + 1:]
+        if not rest:
+            return "--ha-join needs the code from the first server, and the addresses of this one"
+        try:
+            _ha_join(rest[0], _ha_socket.gethostname()[:40], rest[1:] or _ha_addresses()[:4])
+        except _HaError as err:
+            return "It did not work: %s" % err
+        print("Connected. Start NOIR on this server now; it then copies everything.")
+    elif "--ha-status" in argv:
+        print(json.dumps({k: _ha.cfg[k] for k in ("name", "role", "epoch", "failure", "offer")} if _ha.cfg else {"on": False}))
+    else:
+        HA_FILE.unlink(missing_ok=True)
+        for path in _HA_DBS.values():
+            _ha_forget(path())
+        print("This server stands alone now.")
+    return 0
+
+HELP_INDEX.append(("ha", "Two servers (high availability)", "a second server that takes over, the witness, merging, scheduled tasks and updates"))
+_HELP_TITLE.update({"ha": "Two servers (high availability)"})
+HELP_BODIES["ha"] = """
+<p>Two NOIR servers work as one. The <b>active</b> one serves everyone. The other one <b>stands by</b> with a complete copy
+and can take over. Both need the same version for the first contact, and the Python package <code>cryptography</code>.
+This is for your own network or VPN, not for the open internet.</p>
+<h2>Set it up</h2>
+<ol>
+<li>Install NOIR on the second machine. Copy the <b>vault key</b> there by hand (for example <code>/run/cairn-vault.key</code>, the way
+you stage it on the first one). NOIR never sends it. Without it, the second server cannot open saved passwords and may not take over
+in a planned change.</li>
+<li>Open port <b>8471 (TCP)</b> between the two servers, and only there.</li>
+<li>On the server with your data: Settings, High availability. Enter its addresses, fastest first (a direct cable, then the
+network). NOIR uses the next path when one fails. Press "Make a code". It is good for one server and 15 minutes.</li>
+<li>On the second server: enter its own addresses and the code. <b>Everything on it is replaced</b>; a snapshot is made first.
+Without a browser: stop NOIR there and run <code>cairn.py --ha-join CODE ADDRESS ADDRESS</code>.</li>
+</ol>
+<p>Copied: chats, accounts, sign-ins, settings, providers, connections, saved passwords (sealed), memories, skills, files, tasks and usage.
+Not copied: the vault key, certificates, the log of events and the plan for automatic backups.</p>
+<h2>One address for both</h2>
+<p>Choose one of these:</p>
+<ul>
+<li><b>A proxy</b>, such as Caddy or HAProxy, in front of both. <code>/health/active</code> answers 200 only on the active server.
+In Caddy: <code>reverse_proxy 10.0.0.1:8470 10.0.0.2:8470 { lb_policy first
+health_uri /health/active
+health_interval 2s }</code></li>
+<li><b>A shared address</b> that NOIR moves. It needs the right to change addresses: in the systemd service
+<code>AmbientCapabilities=CAP_NET_ADMIN</code>, and the package <code>iputils-arping</code>. Everything that NOIR starts gets this
+right, too, also commands of the AI. If you do not want that, use a proxy or your own program.</li>
+<li><b>Your own program</b>. NOIR starts it with <code>active</code> or <code>standby</code> after each change, for example to
+change a DNS entry.</li>
+</ul>
+<h2>The witness</h2>
+<p>When two servers lose contact, neither can know whether the other one is off or only the connection is broken. A third device
+answers that. The witness is a tiny program without any data of yours. It runs on almost anything: OPNsense, OpenWrt, a
+Raspberry Pi, Windows. The folder <code>witness</code> of NOIR has it, with a guide. It uses port <b>8472 (UDP)</b>.</p>
+<p>Without a witness, or when it is silent as well, a server can still take over if one of the devices that you name answers, for
+example your router. That is right when the other server is off. If only the connection is broken, both may be active for a while.
+Nothing gets lost then; see below.</p>
+<h2>While the servers cannot see each other</h2>
+<p>Whoever is active keeps serving and saving. If both are, both do. NOIR makes a snapshot when contact is lost and again before
+the merge (<code>backups/ha-...</code>, the last six). When they meet again:</p>
+<ul>
+<li>Different chats and new messages are put together.</li>
+<li>A chat that went on in both places becomes two chats, both with the shared beginning.</li>
+<li>If both changed the same memory, skill, setting or prompt, the newer version counts. You find the other one in Settings,
+"After a merge", and can take it instead. Everyone sees only their own.</li>
+<li>What was deleted on one side and changed on the other is kept.</li>
+<li>Rights are merged to the safe side: a sign-out, a blocked account or a withdrawn share counts, wherever it happened.</li>
+</ul>
+<p>If you never want two versions, choose "Only the server that the witness names may save". Then one of them stops saving until they
+meet again.</p>
+<h2>Fast or safe</h2>
+<p><b>Fast</b> answers at once and copies right after. If the active server dies in exactly that moment, the last seconds can be missing
+until it is back; then they are merged. <b>Safe</b> answers only after both have saved. If the second server does not react within
+five seconds, NOIR goes on and tells you.</p>
+<h2>Scheduled tasks</h2>
+<p>They run on the active server. A server that took over after a failure waits an hour (you can change it), in case the other one
+still runs them. For each task you can choose: run on both, run only during a failure (for repairs), do not wait, and what happens if
+its time passed meanwhile. The AI can be told in the task that there is a failure and that the other server may be doing the same.
+"Test as if a server had failed" runs a task with this note. An answer that was being written when a server died is not continued.</p>
+<h2>Updates</h2>
+<p>With two servers, updates run one after the other, also when you press the button:</p>
+<ol>
+<li>NOIR checks that the second server can take over. It becomes active.</li>
+<li>The first server updates itself and passes its test.</li>
+<li>When both agree that it works and has everything, it becomes active again.</li>
+<li>The second server updates itself and is checked in the same way.</li>
+</ol>
+<p>If a step fails, the updated server goes back to its old version, the good one stays or becomes active, and you get a message.
+While the second server does not answer, updates wait. Only a security update goes ahead alone after a day.</p>
+<p>For a while the two servers have different versions, and maybe different databases. A newer server understands the older one. What
+the older one cannot store waits on the newer server and is copied after the update.</p>
+<h2>Backups</h2>
+<p>A second server is not a backup: what you delete is deleted on both. Keep your backups. If you restore one on the active server, the
+second server gets a complete new copy.</p>
+<h2>Command line, with NOIR stopped</h2>
+<p><code>--ha-status</code> shows the role. <code>--ha-forget</code> makes a server stand alone again and keeps its data.</p>
+"""
+# HA-END
+
+
 def main():
     global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
     if "--pack-release" in sys.argv[1:]:
@@ -34913,6 +37557,8 @@ def main():
     _f22_cli_flags = ("--export-backup", "--verify-backup", "--import-backup", "--import-staged")
     if any(_f22_f in sys.argv[1:] for _f22_f in _f22_cli_flags):
         sys.exit(_f22_cli_main(sys.argv[1:]))
+    if {"--ha-join", "--ha-status", "--ha-forget"} & set(sys.argv[1:]):
+        sys.exit(_ha_cli(sys.argv[1:]))
     if not {"--update-check", "--update-install", "--reset-password"} & set(sys.argv[1:]):
         _f20_trial_boot()
         _f20_trial_watch()   # before anything that could hang
@@ -34931,6 +37577,8 @@ def main():
     _f26_seed_tier_files()   # F26: seed lore-free Tier-1 base where absent (no-op on NOIR)
     _sp_history_migrate()    # T-A1 (0.6w): archive pre-buckets flat history entries (once)
     reload_identity()
+    _ha_boot()              # two servers: who is active? Before any task can start
+    _ha_install_gate()
     _p1c_install_dispatch_safety()  # P1-C/F9: no handler bug may leave a client dangling
     _f18_start()  # F18 scheduler (daemon thread, never kills boot)
     _f20_init()     # F20 updater dirs (0700)

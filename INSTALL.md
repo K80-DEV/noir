@@ -279,6 +279,27 @@ update and stays there when normal versions follow. To withdraw a version that
 servers may still be waiting for, delete its file, or publish a newer version
 whose `min_allowed_version` is higher.
 
+## 7b. Two servers (high availability)
+Settings → High availability connects a second server. In NOIR, the page
+Help → Two servers explains all choices. In short:
+
+1. Same version on both. Stage the same vault key on both, by hand.
+2. TCP 8471 between the two servers, never from the internet
+   (`NOIR_HA_PORT` and `NOIR_HA_HOST` change the port and the address it
+   listens on; the default is every address of the machine).
+3. First server: make a code. Second server: enter it, or with NOIR stopped
+   `python3 cairn.py --ha-join CODE 10.0.0.2 192.168.1.12`.
+4. The witness on a third device: `witness/README.md`.
+5. One address for both: a proxy that asks `/health/active`, a shared address
+   (`AmbientCapabilities=CAP_NET_ADMIN` in the service), or your own program.
+
+The state of the pair is in `state/ha.json`. It holds the key of the pair, so
+treat it like a password. `--ha-status` and `--ha-forget` work with NOIR stopped.
+
+**For whoever changes the code:** new columns and tables are copied without any
+work. If you rename or remove one, or change what a value means, raise `HA_DATA`
+and add the translation to `_HA_UP`. `tests/test_ha_rules.py` fails until you do.
+
 ## 7a. Brand-new box: the one-time key bootstrap
 A box installed from the current release carries the **bootstrap master pin**
 in its code (that compiled pin is the root of trust for the whole fleet). The

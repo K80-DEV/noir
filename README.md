@@ -15,9 +15,9 @@ keeping the lights on.
 > future release.
 >
 > What this is not: it is not telemetry-free-by-hope — it ships with **zero
-> telemetry and no background calls**. Network egress happens only through
-> features *you* configure or invoke: the model API you set up, the update
-> check (**opt-in, off by default**), and web search / fetch / connector /
+> telemetry**. Network egress happens only through the update check (security
+> updates are **on by default**, every six hours, nothing about you is sent) and
+> features *you* configure or invoke: the model API you set up, web search / fetch / connector /
 > media actions you trigger yourself.
 
 ## What you get
@@ -26,6 +26,8 @@ keeping the lights on.
 - **BYOK**: any OpenAI-compatible endpoint (OpenAI, OpenRouter, Featherless,
   Ollama on your own box, …). The website never shows a saved key, and keys are never logged.
   The NOIR app can sync them with your account if you turn that on there and enter your password.
+- **Two servers as one** (optional): a second server with a complete copy that
+  can take over, a tiny witness for a third device, and updates one after the other
 - **Multi-user with tiers** (owner/admin/user) and per-user memory isolation
 - **First-boot setup wizard** with an honest, un-skippable explanation of
   what an AI with local tools can do — you accept it with eyes open or you
