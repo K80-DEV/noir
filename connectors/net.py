@@ -126,17 +126,19 @@ def _connect(url, trusted, pin, outside=False):
         raise NetError("unreachable", "could not reach %s (%s)" % (p.hostname, "timed out" if isinstance(e, TimeoutError) else type(e).__name__))
 
 
-def request(method, url, headers=None, body=None, trusted="", pin="", cap=BODY_CAP, outside=False):
-    """(status, [(header, value)], bytes). Redirects are handed back, because the headers can hold a key."""
+def request(method, url, headers=None, body=None, trusted="", pin="", cap=BODY_CAP, outside=False, total=TOTAL, wait=TIMEOUT):
+    """(status, [(header, value)], bytes). Redirects are handed back, because the headers can hold a key.
+    total: seconds for everything. wait: seconds without any progress."""
     p, sock = _connect(url, trusted, pin, outside)
     conn = http.client.HTTPConnection(p.hostname, p.port, timeout=TIMEOUT)
     conn.sock = sock
+    sock.settimeout(wait)
     ended = []
     def stop():
         ended.append(1)
         try: sock.shutdown(socket.SHUT_RDWR)
         except OSError: pass
-    timer = threading.Timer(TOTAL, stop)
+    timer = threading.Timer(total, stop)
     timer.daemon = True
     timer.start()
     try:
@@ -147,7 +149,8 @@ def request(method, url, headers=None, body=None, trusted="", pin="", cap=BODY_C
             head["Content-Length"] = str(len(body))
         for k, v in head.items():
             conn.putheader(k, str(v).encode("utf-8"))
-        conn.endheaders(body or None)
+        # In pieces, because the time limit of a socket counts for one piece.
+        conn.endheaders((body[i:i + 262144] for i in range(0, len(body), 262144)) if body else None)
         reply = conn.getresponse()
         data = reply.read(cap + 1)
         if len(data) > cap:

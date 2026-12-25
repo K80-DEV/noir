@@ -106,6 +106,12 @@ mounted network share; the service user must be able to write there (with
 is not mounted, NOIR reports it instead of filling the local disk. NOIR keeps a key
 made from the backup password in `state/backup-auto.json`, not the password itself.
 
+**Copies in Nextcloud** are on that page too. NOIR sends each automatic backup to a
+folder in your Nextcloud, in parts of 16 MB, and goes on after an interruption. Best
+is a Nextcloud user only for NOIR. Its app password is in the vault, so copies wait
+while the vault is locked. To restore elsewhere, download the file in Nextcloud and
+use Restore, or `--import-backup`. You need the backup password.
+
 **Restore** is on that page too. NOIR checks the backup, replaces itself with a
 process that only restores, and starts again under the same process ID, so systemd
 does not notice. If the restore breaks off (also by a power cut) or NOIR does not
