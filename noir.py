@@ -3774,7 +3774,7 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
     # that lands ~115k real + 30k prior + prompt ~ 150k << 262,144.
     # Assumes compaction model window == ctx budget (true on her BYOK setup;
     # a smaller-window compaction model would need its own setting - backlog).
-    _cap26 = max(15000, int((ctx_budget(username) if username else CONTEXT_BUDGET) * 0.35) - (COMPACT_MAX_TOKENS + 4000))
+    _cap26 = max(15000, int((ctx_budget(username, model_cfg) if username else CONTEXT_BUDGET) * 0.35) - (COMPACT_MAX_TOKENS + 4000))
     _chunks26, _cur26, _n26 = [], [], 0
     for _m26 in older:
         _t26 = estimate_tokens(_msg_text_repr(_m26) or "(no text)") + 8
@@ -3831,6 +3831,7 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                     req = build_model_request(model_cfg, payload)
                     with _provider_urlopen(model_cfg, req, timeout=300) as resp:  # P1-C/F2
                         result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "provider"))  # P1-H/W
+                    _usage_note(model_cfg, payload["model"], result.get("usage"))
                     break
                 except urllib.error.URLError as _e54:  # HTTPError is a URLError subclass
                     _c54 = getattr(_e54, "code", None)  # bare URLError (conn reset) has no code
@@ -4139,7 +4140,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
 
     total = messages_token_count([{"content": system_prompt_for(username, gid)}] + msgs)
     # S4e: context window is a per-user setting (128K floor, 1M cap)
-    _budget = ctx_budget(username)
+    _budget = ctx_budget(username, model_cfg)
     # S4f9: the trigger threshold is a per-user setting (a/o only;
     # blank = the 0.80 house default - fail-safe fallback below).
     _kr46 = compact_keep_recent_for(username)  # PATCH46/U29
@@ -8271,7 +8272,7 @@ def _task_agent(t, messages, models, errs, between=lambda: None, **turn):
             if getattr(e, "from_tool", False):
                 raise
             text = ""
-            why = "HTTP %d%s" % (e.code, _model_error_reason(e, cfg)) if isinstance(e, urllib.error.HTTPError) else \
+            why = str(e) if isinstance(e, SpendingLimit) else "HTTP %d%s" % (e.code, _model_error_reason(e, cfg)) if isinstance(e, urllib.error.HTTPError) else \
                 "no answer in time" if isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError) else \
                 "the answer broke off" if "broke off" in str(e) else \
                 "not reachable" if isinstance(e, (urllib.error.URLError, ConnectionError)) else \
@@ -9605,6 +9606,8 @@ def _long_after(L, ok, res):
             status, why = "done" if said["status"] == "done" else "paused", said["why"]
         elif (res or "").startswith("conversation is gone"):
             status, why = "stopped", res
+        elif not ok and "spending limit is reached" in (res or ""):
+            status, why = "paused", res
         elif fails > len(_LONG_RETRY):
             status, why = "paused", "The model did not answer %d times in a row: %s" % (fails, res)
         elif idle >= _LONG_IDLE:
@@ -9786,6 +9789,8 @@ def _u44_cycle(L):
         if tool_log:
             res += " | tools: " + ",".join((x.get("name") or "?") for x in tool_log)[:120]
         return True, res[:400]
+    except SpendingLimit as e:
+        return False, str(e)
     except Exception as e:
         log.exception("U44: loop cycle failed")
         return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180]
@@ -11876,6 +11881,7 @@ def _f16_title(cfg, user_text, asst_text):
         req = build_model_request(cfg, payload)
         with _provider_urlopen(cfg, req, timeout=F16_TIMEOUT) as resp:  # P1-C/F2
             result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "title-gen"))  # P1-H/W
+        _usage_note(cfg, cfg["model"], result.get("usage"))
         if cfg.get("native"):
             result = _anthropic_to_oai(result)
         return _f16_clean((result.get("choices") or [{}])[0]
@@ -18105,10 +18111,71 @@ RESERVED_MODEL_KEYS = frozenset((
     "temperature", "max_tokens", "top_p", "extra_params"))
 
 
-def ctx_budget(username):
+def _model_rules(raw, numbers):
+    """A list of rules for one model or for a whole provider (model ""), each with the given numbers.
+    numbers: {name: (type, smallest, largest, needed)}. Returns (list, "") or (None, what is wrong)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "[]")
+        except ValueError:
+            return None, "not valid JSON"
+    if not isinstance(raw, list) or len(raw) > 200:
+        return None, "must be a list of at most 200 entries"
+    out, seen = [], set()
+    for it in raw:
+        prov, mdl = (str(it.get("provider") or ""), str(it.get("model") or "").strip()) if isinstance(it, dict) else ("", "")
+        if prov not in MODEL_PROVIDER_IDS or mdl and not _SAVED_MODEL_ID_RE.fullmatch(mdl):
+            return None, "unknown provider or a model name that cannot be right: " + (mdl or prov or "?")[:80]
+        name = mdl or [p[1] for p in MODEL_PROVIDERS if p[0] == prov][0]
+        if (prov, mdl.lower()) in seen:
+            return None, name + " is there twice"
+        seen.add((prov, mdl.lower()))
+        rule = {"provider": prov, "model": mdl}
+        for key, (kind, low, high, needed) in numbers.items():
+            if it.get(key) in (None, "") and not needed:
+                continue
+            try:
+                rule[key] = kind(it.get(key))
+                if isinstance(it.get(key), bool) or not low <= rule[key] <= high:
+                    raise ValueError
+            except (TypeError, ValueError, OverflowError):
+                return None, "a number is missing or not possible for " + name
+        out.append(rule)
+    return out, ""
+
+
+def _model_rule(rules, provider, model):
+    """The rule for exactly this model, else the one for its provider, else None."""
+    mine = [r for r in rules if r["provider"] == provider]
+    name = str(model or "").lower()
+    return next((r for r in mine if r["model"].lower() == name and name), None) or next((r for r in mine if not r["model"]), None)
+
+
+_LIMIT_NUMBERS = {"tokens": (int, 1, 1000000000, True)}
+
+
+def _model_limits(username):
+    return _model_rules(get_setting("model_limits", "", username) or "[]", _LIMIT_NUMBERS)[0] or []
+
+
+def _model_of_chat(username, conv_id):
+    """Provider and model that the next message in this chat goes to (model_config without the keys)."""
+    payer = _family_source(username)[0]
+    own = _f21_conv_override(conv_id) or {}
+    return {"provider": own.get("provider") or get_setting("model_provider", "featherless", payer) or "featherless",
+            "model": own.get("model") or get_setting("model", DEFAULT_MODEL, payer), "username": payer}
+
+
+def ctx_budget(username, cfg=None):
     """Per-user context window (default CONTEXT_BUDGET). S4f2: no floor, no
     ceiling — any model, even local, no matter the size. Only structural
-    guard: positive; 0/negative falls back to the default, never through."""
+    guard: positive; 0/negative falls back to the default, never through.
+    With cfg, a limit for that model or its provider comes first."""
+    if cfg:
+        for who in dict.fromkeys((username, cfg.get("username"))):
+            rule = who and _model_rule(_model_limits(who), cfg.get("provider"), cfg.get("model"))
+            if rule:
+                return rule["tokens"]
     v = get_setting("context_budget", None, username)
     try:
         v = int(v)
@@ -18448,7 +18515,7 @@ _NOIR_SAFE_SETTINGS = frozenset({
     "audiogen_mode", "audiogen_model", "audiogen_voice",
     "embed_model", "conv_search", "conv_sim_min",
     "mcp_servers",
-    "compaction_prompt", "compaction_threshold", "context_budget",
+    "compaction_prompt", "compaction_threshold", "context_budget", "model_limits",
     "custom_instructions", "google_client_id",
     "imagegen_cf_account", "imagegen_kind", "imagegen_mode",
     "imagegen_model", "imagegen_size", "logs_level", "logs_retention",
@@ -18775,7 +18842,9 @@ def build_model_request(cfg, payload):
     """urllib Request for cfg: OAI-compat gets the user's params merged in;
     Anthropic gets a converted body. The shared file key is NOT consulted
     here. S4f2: extra_params = the user's custom JSON (reserved keys are
-    filtered at save time and, defensively, again here)."""
+    filtered at save time and, defensively, again here).
+    Raises SpendingLimit when the paying account has reached its limit."""
+    _spend_gate(cfg, payload.get("model"))
     if cfg["native"]:
         data = json.dumps(_anthropic_body(payload)).encode()
         return urllib.request.Request(cfg["base"] + "/messages", data=data, headers=model_headers(cfg))
@@ -18901,6 +18970,128 @@ def _usage_add(total, use, why, username, cfg, model):
                         use["in"], told, use["cached"] or 0, use["out"] or 0))
     except sqlite3.Error:
         log.exception("usage could not be written down")
+
+
+# ── Spending limits (off until someone turns them on) ───────────────────────
+# Providers report tokens, not money, so the prices are the ones the user enters. A model without a price, for example a
+# local one or one with a flat rate, counts nothing and goes on when the limit is reached.
+_PRICE_NUMBERS = {"in": (float, 0, 100000, True), "out": (float, 0, 100000, True), "cached": (float, 0, 100000, False)}
+_SPEND_NEAR = 0.8
+
+
+class SpendingLimit(Exception):
+    """The limit is reached. The text is for the user."""
+
+
+def _spend_parse(raw):
+    """Settings from the page or the database -> (clean dict, "") or (None, what is wrong)."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            return None, "not valid JSON"
+    if not isinstance(raw, dict):
+        return None, "must be an object"
+    out = {"on": raw.get("on") is True, "stop": raw.get("stop") is not False, "day": None, "month": None}
+    for key in ("day", "month"):
+        if raw.get(key) in (None, ""):
+            continue
+        try:
+            out[key] = float(raw[key])
+            if isinstance(raw[key], bool) or not 0 < out[key] <= 1000000:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            return None, "an amount must be a number above 0"
+    out["prices"], why = _model_rules(raw.get("prices") or [], _PRICE_NUMBERS)
+    if why:
+        return None, "prices: " + why
+    if out["on"] and not (out["day"] or out["month"]):
+        return None, "enter an amount for a day or a month first"
+    return out, ""
+
+
+def _spend_rules(payer):
+    return _spend_parse(get_setting("spending", "", payer) or "{}")[0] or _spend_parse("{}")[0]
+
+
+def _spend_cost(prices, row):
+    """What one line of usage cost, or None without a price."""
+    price = _model_rule(prices, row["provider"], row["model"])
+    if not price:
+        return None
+    cached = min(row["cached"], row["input"])
+    return ((row["input"] - cached) * price["in"] + cached * price.get("cached", price["in"]) + row["output"] * price["out"]) / 1e6
+
+
+def _spend_accounts(payer):
+    """Accounts whose requests use this account's API keys: its guest links, and for the owner the family."""
+    names = {payer}
+    try:
+        with _reg_db() as db:
+            names.update(r[0] for r in db.execute("SELECT principal FROM shares WHERE owner=?", (payer,)))
+            if payer == DAEMON_OWNER:
+                names.update(r[0] for r in db.execute("SELECT username FROM users WHERE family=1"))
+    except sqlite3.Error:
+        log.exception("spending: could not read the accounts")
+    return sorted(names)
+
+
+def _spend_now(payer):
+    """{"day", "month": spent so far, "unpriced": models without a price this month} for one paying account."""
+    rules, today, out = _spend_rules(payer), _f18_local(_f18_dt.now(), payer).strftime("%Y-%m-%d"), {"day": 0.0, "month": 0.0}
+    names, unpriced = _spend_accounts(payer), set()
+    with sqlite3.connect(DB_PATH) as db:
+        db.row_factory = sqlite3.Row
+        for i in range(0, len(names), 500):
+            part = names[i:i + 500]
+            for row in db.execute("SELECT provider, model, day, SUM(input) input, SUM(cached) cached, SUM(output) output FROM usage_days"
+                                  " WHERE day>=? AND username IN (%s) GROUP BY provider, model, day" % ",".join("?" * len(part)),
+                                  [today[:8] + "01"] + part):
+                cost = _spend_cost(rules["prices"], row)
+                if cost is None:
+                    if row["provider"] != "ollama":
+                        unpriced.add(row["model"])
+                    continue
+                out["month"] += cost
+                if row["day"] >= today:
+                    out["day"] += cost
+    out["unpriced"] = sorted(unpriced)[:20]
+    return out
+
+
+def _spend_state(payer):
+    """None while the limits are off, else ("" / "near" / "over", sentence for the user, stops)."""
+    rules = _spend_rules(payer)
+    if not rules["on"]:
+        return None
+    spent = _spend_now(payer)
+    for level, share in (("over", 1), ("near", _SPEND_NEAR)):
+        for key, name in (("day", "Today's"), ("month", "This month's")):
+            if rules[key] and spent[key] >= rules[key] * share:
+                return level, "%s spending limit is %s: %.2f of %.2f." % (
+                    name, "reached" if level == "over" else "nearly reached", spent[key], rules[key]), rules["stop"]
+    return "", "", rules["stop"]
+
+
+def _spend_gate(cfg, model):
+    """Every paid request to a chat model passes here before it goes out."""
+    payer = cfg.get("username")
+    rules = _spend_rules(payer) if payer else {"on": False}
+    if not rules["on"] or not rules["stop"]:
+        return
+    price = _model_rule(rules["prices"], cfg.get("provider"), model)
+    if not price or not (price["in"] or price["out"]):
+        return
+    state = _spend_state(payer)
+    if state and state[0] == "over":
+        raise SpendingLimit(state[1] + " NOIR stopped here. Change it in Settings, AI model, Spending limits, or use a model without a price.")
+
+
+def _usage_note(cfg, model, told):
+    """Counts a request outside of a reply: chat titles, compaction and /v1."""
+    use = _usage_read(told)
+    if use:
+        _usage_add(None, use, None, cfg.get("username"), cfg, model)
 
 
 def _usage_of_chat(conv_id):
@@ -19999,7 +20190,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             # would be a worse failure than the one we fix.
             if username is not None and iteration > 0:
                 _cg_est = messages_token_count(messages)
-                _cg_lim = int(ctx_budget(username) * compaction_threshold_for(username))
+                _cg_lim = int(ctx_budget(username, model_cfg) * compaction_threshold_for(username))
                 for newest in (6, 3, 1) if keep_going else ():
                     # Down to 3/4 of the limit, so that this does not happen (and empty the provider's cache) every round.
                     if _cg_est > (_cg_lim if newest == 6 else _cg_lim * 3 // 4) and _shorten_tool_results(messages, newest):
@@ -20077,6 +20268,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 # That is the stop the person asked for, not "Chat failed".
                 if cancel is not None and cancel.is_set():
                     break
+                if isinstance(sys.exc_info()[1], SpendingLimit) and iteration > 0:      # keep what is there
+                    return ((final_text + "\n\n" if final_text else "") + "[%s]" % sys.exc_info()[1]), "".join(reasoning_acc), tool_log
                 if kept and not backups:      # the first part is a good answer already
                     send_event("status", {"phase": "The model did not go on after the output limit."})
                     return "".join(kept), "".join(reasoning_acc), tool_log
@@ -22195,6 +22388,12 @@ async function apvLoad() {   // after a reload the event is gone, the request ma
   } catch (e) {}
 }
 
+/* once a day for each level, not under every reply */
+function spendNote(s) {
+  const key = new Date().toDateString() + s.level + s.text.slice(0, 4);
+  try { if (localStorage.getItem('noir-spend') === key) return; localStorage.setItem('noir-spend', key); } catch (e) {}
+  flashNote(s.text);
+}
 function flashNote(msg) {
   const n = document.createElement('div');
   n.className = 'flashnote';
@@ -22629,13 +22828,17 @@ cfPick.addEventListener('change', function () {
 });
 $('mpCairn').addEventListener('click', cfOpen);
 function cpModelSet(prov, model) {
-  if (!currentConv) { flashNote('send a message first, then pick a model for this chat'); return; }
+  if (!currentConv) {   // a new chat: the choice already counts for its first message
+    if (!prov && !model) return;
+    const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = b[6] & 15 | 64; b[8] = b[8] & 63 | 128;
+    currentConv = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+  }
   fetch('api/conv/model', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conversation_id: currentConv, provider: prov, model: model }) })
     .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
     .then(function (x) {
       if (!x.ok) { flashNote('model change failed: ' + ((x.j && x.j.error) || '')); return; }
       f21Convs.set(currentConv, f21Parse(x.j.model_override));
-      f21Label();
+      f21Label(); pillRefresh();
     }).catch(function () { flashNote('model change failed'); });
 }
 function cpRenderModels() {
@@ -23034,6 +23237,7 @@ function send() {
           sweepArgChips();
           if (payload.conversation_id) currentConv = payload.conversation_id;
           if (payload.usage) replyUse(ensureBubble(), payload.usage);
+          if (payload.spending) spendNote(payload.spending);
           if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .conv-open'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
@@ -23202,6 +23406,7 @@ async function attachStream(id) {
           sweepArgChips();
           if (payload.conversation_id) currentConv = payload.conversation_id;
           if (payload.usage) replyUse(ensureBubble(), payload.usage);
+          if (payload.spending) spendNote(payload.spending);
           if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .conv-open'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
@@ -23962,6 +24167,9 @@ body{line-height:1.5}
 .memory-file{font-size:14px;color:var(--text);border:1px solid var(--border);border-radius:10px}
 .memory-file .sz{font-size:12.5px}
 .conn summary,.card summary{min-height:40px;align-items:center}.card details:not(.conn)>summary{padding:9px 0}
+.rules:not(:empty){margin:12px 0}.rule{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;padding:12px 0;border-top:1px solid var(--border)}.rule:first-child{border-top:0;padding-top:0}
+.rule label{flex:0 1 112px;font-size:13px;color:var(--dim)}.rule label.wide{flex:1 1 180px}.rule label>*{display:block;width:100%;margin-top:4px;min-height:40px}.rule button{min-height:40px}
+.cap{font-weight:600;font-size:14px;margin:18px 0 2px}#spBody[hidden]{display:none}
 /* ── side menu: always open where there is room (also on a tablet or an unfolded phone) ── */
 .sdrawer-head h2{font-size:18px;color:var(--text);text-transform:none;letter-spacing:0}
 .secchatbox{display:flex;gap:8px;margin:0 12px 6px}.secchat,.sechelp{display:flex;align-items:center;margin:0;padding:0 10px;min-height:38px;border:0;border-radius:9px;color:var(--dim);font-size:14px;font-weight:400}.sechelp b{color:inherit;font-weight:400}
@@ -24058,6 +24266,31 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   </div>
   <div class="status" id="smStatus"></div>
   </details>
+</div>
+
+<div class="card" data-sec="personal">
+  <h2>Context limits</h2>
+  <div class="lead">Give a provider or a single model its own context window. It applies as soon as a chat uses that model, also when you switch in the middle of a chat. Everything else uses the context window above.</div>
+  <div id="limRules" class="rules"></div>
+  <div class="saveRow"><button class="btn" id="limSave">Save</button><button class="btn alt" id="limAdd">Add a limit</button><span class="status" id="limSay" role="status"></span></div>
+</div>
+
+<div class="card" data-sec="personal">
+  <h2>Spending limits</h2>
+  <label class="check"><input id="spOn" type="checkbox"> Limit what your models may cost</label>
+  <div class="hint">Off unless you turn it on. Providers report tokens, not money, so NOIR counts with the prices that you enter here.</div>
+  <div id="spBody" hidden>
+    <div class="row" style="margin-top:14px"><label for="spDay">At most per day</label><input id="spDay" type="number" min="0" step="any" placeholder="no limit"></div>
+    <div class="row"><label for="spMonth">At most per month</label><input id="spMonth" type="number" min="0" step="any" placeholder="no limit"></div>
+    <label class="check"><input id="spStop" type="checkbox"> Stop at the limit</label>
+    <div class="hint">Applies to chats, tasks, long tasks and other apps that use NOIR. A reply that has begun may go a little over it. When this is off, NOIR only tells you.</div>
+    <div class="cap">Prices for a million tokens</div>
+    <div class="hint">In any currency, as long as it is the same everywhere. A model without a price counts nothing and keeps working at the limit, which is right for local models and flat rates.</div>
+    <div id="spRules" class="rules"></div>
+    <button class="btn alt" id="spAdd">Add a price</button>
+    <div class="hint" id="spNow"></div>
+  </div>
+  <div class="saveRow"><button class="btn" id="spSave">Save</button><span class="status" id="spSay" role="status"></span></div>
 </div>
 
 <div class="card" data-sec="personal">
@@ -25351,6 +25584,7 @@ async function loadSettings() {
     document.getElementById('model_provider').value = s.model_provider || 'featherless';
     document.getElementById('model_custom').value = s.model_custom || '';
     document.getElementById('context_budget').value = s.context_budget || 262144;
+    limitsLoad(s);
     updateBudgetWarn(s);
     document.getElementById('modelKeyStatus').textContent = s.model_key_set ? 'API key: set (write-only)' : 'API key: none — needed for hosted providers; Ollama / Custom run without one';
     document.getElementById('v1TokenStatus').textContent = s.v1_token_set ? (s.v1_token_weak ? 'v1 token: set (only ' + s.v1_token_len + ' chars - rotate it)' : 'v1 token: set') : 'v1 token: none — /v1 accepts the owner session only';
@@ -25826,6 +26060,58 @@ function mcpProbe() {
     })
     .catch(function() { st.textContent = 'Probe request failed.'; });
 }
+/* Rules for a provider or one of its models, each with some numbers. fields: [[key, label, placeholder, needed]] */
+function ruleRow(box, fields, rule) {
+  const row = document.createElement('div'); row.className = 'rule';
+  const put = (cls, text, input) => { const l = document.createElement('label'); if (cls) l.className = cls; l.append(text, input); row.appendChild(l); return input; };
+  const prov = document.createElement('select');
+  Array.from(document.getElementById('smProv').options).forEach((o) => prov.add(new Option(o.text, o.value)));
+  prov.value = rule.provider || document.getElementById('model_provider').value;
+  put('wide', 'Provider', prov).dataset.k = 'provider';
+  const mdl = document.createElement('input'); mdl.value = rule.model || ''; mdl.placeholder = 'all of its models'; mdl.autocomplete = 'off';
+  put('wide', 'Model', mdl).dataset.k = 'model';
+  fields.forEach((f) => {
+    const n = document.createElement('input'); n.inputMode = 'decimal'; n.placeholder = f[2]; n.value = rule[f[0]] === undefined ? '' : f[3] ? f[3](rule[f[0]]) : rule[f[0]];
+    put('', f[1], n).dataset.k = f[0];
+  });
+  const del = document.createElement('button'); del.type = 'button'; del.textContent = 'Remove';
+  del.onclick = () => { row.closest('.card').classList.add('unsaved'); row.remove(); };
+  row.appendChild(del); box.appendChild(row);
+}
+const ruleRead = (box) => Array.from(box.children).map((row) => Object.fromEntries(Array.from(row.querySelectorAll('[data-k]')).map((e) => [e.dataset.k, e.value.trim()])));
+/* 256k, 1M, 262144 */
+const tokensRead = (t) => { const m = /^([0-9]+(?:[.,][0-9]+)?) *([kKmM]?)$/.exec(t); if (!m) return t; const n = parseFloat(m[1].replace(',', '.')); return Math.round(n * ({ k: n % 1 ? 1000 : 1024, m: n % 1 ? 1000000 : 1048576 }[m[2].toLowerCase()] || 1)); };
+const tokensShow = (n) => n % 1048576 === 0 ? n / 1048576 + 'M' : n % 1024 === 0 ? n / 1024 + 'K' : String(n);
+const LIM_FIELDS = [['tokens', 'Tokens', '256K', tokensShow]], PRICE_FIELDS = [['in', 'Input', '0.30'], ['cached', 'From cache', 'same'], ['out', 'Output', '1.20']];
+function limitsLoad(s) {
+  const el = (id) => document.getElementById(id), sp = s.spending || {}, now = sp.now || {};
+  el('limRules').textContent = ''; el('spRules').textContent = '';
+  (s.model_limits || []).forEach((r) => ruleRow(el('limRules'), LIM_FIELDS, r));
+  (sp.prices || []).forEach((r) => ruleRow(el('spRules'), PRICE_FIELDS, r));
+  el('spOn').checked = !!sp.on; el('spStop').checked = sp.stop !== false; el('spDay').value = sp.day || ''; el('spMonth').value = sp.month || '';
+  el('spBody').hidden = !sp.on;
+  el('spNow').textContent = 'So far: ' + Number(now.day || 0).toFixed(2) + ' today, ' + Number(now.month || 0).toFixed(2) + ' this month.' +
+    ((now.unpriced || []).length ? ' Used without a price: ' + now.unpriced.join(', ') + '.' : '');
+}
+async function limitsSave(btn, say, body, done) {
+  btn.disabled = true; say.textContent = 'Saving…';
+  try {
+    const r = await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+    limitsLoad(await (await fetch('api/settings')).json()); say.textContent = done;
+  } catch (e) { say.textContent = e.message; btn.closest('.card').classList.add('unsaved'); }
+  btn.disabled = false;
+}
+(function () {
+  const el = (id) => document.getElementById(id);
+  el('limAdd').onclick = () => ruleRow(el('limRules'), LIM_FIELDS, {});
+  el('spAdd').onclick = () => ruleRow(el('spRules'), PRICE_FIELDS, {});
+  el('spOn').onchange = () => { el('spBody').hidden = !el('spOn').checked; };
+  el('limSave').onclick = () => limitsSave(el('limSave'), el('limSay'), { model_limits: ruleRead(el('limRules')).map((r) => Object.assign(r, { tokens: tokensRead(r.tokens) })) }, 'Saved.');
+  const num = (t) => t.replace(',', '.');
+  el('spSave').onclick = () => limitsSave(el('spSave'), el('spSay'), { spending: { on: el('spOn').checked, stop: el('spStop').checked, day: el('spDay').value, month: el('spMonth').value,
+    prices: ruleRead(el('spRules')).map((r) => Object.assign(r, { in: num(r.in), out: num(r.out), cached: num(r.cached) })) } }, el('spOn').checked ? 'Saved. The limit is on.' : 'Saved. No limit.');
+})();
 let embedKeys = [], embedTimer = 0;
 const EMBED_HINTS = {openai: 'text-embedding-3-small', openrouter: 'openai/text-embedding-3-small', gemini: 'gemini-embedding-001', mistral: 'mistral-embed', chutes: 'Qwen/Qwen3-Embedding-8B-TEE', ollama: 'embeddinggemma'};
 function embedShow(changed) {
@@ -26321,13 +26607,14 @@ async function loadUsage() {
   const n = (x) => Number(x).toLocaleString();
   const share = (m) => m.told ? Math.round(100 * m.cached / m.told) + '% from cache' : 'cache not reported';
   const all = { input: 0, output: 0, told: 0, cached: 0, requests: 0 };
+  if (d.models.some((m) => m.cost !== null)) all.cost = 0;
   d.models.forEach((m) => Object.keys(all).forEach((k) => { all[k] += m[k]; }));
   const show = (name, m) => {
     const row = line('useRow', '');
     line('useName', name, row);
     line('useShare', share(m), row);
     if (m.told) { const bar = line('useBar', '', row); line('', '', bar).style.width = (100 * m.cached / m.told) + '%'; }
-    line('hint', n(m.input) + ' tokens in \u00b7 ' + n(m.output) + ' out \u00b7 ' + n(m.requests) + (m.requests === 1 ? ' request' : ' requests'), row);
+    line('hint', n(m.input) + ' tokens in \u00b7 ' + n(m.output) + ' out \u00b7 ' + n(m.requests) + (m.requests === 1 ? ' request' : ' requests') + (typeof m.cost === 'number' ? ' \u00b7 cost ' + m.cost.toFixed(2) : ''), row);
   };
   if (d.models.length > 1) show('All models', all);
   d.models.forEach((m) => show(m.model + (m.provider ? ' (' + m.provider + ')' : ''), m));
@@ -29995,7 +30282,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             asked = dict(_nc_up.parse_qsl(_nc_up.urlsplit(self.path).query)).get("days") or ""
             days = min(max(int(asked), 1), 366) if asked.isdecimal() and len(asked) < 5 else 30
-            self._json(200, {"days": days, "models": _usage_days(u["username"], days)})
+            prices = _spend_rules(u["username"])["prices"]
+            self._json(200, {"days": days, "models": [dict(m, cost=_spend_cost(prices, m)) for m in _usage_days(u["username"], days)]})
         elif path == "/api/ctx":  # PATCH41/U25: honest numbers for the top-bar context meter
             # What the NEXT request would actually carry: effective system
             # prompt (identity + memory + persona + skills, same estimator
@@ -30032,7 +30320,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # visible since compaction compares BOTH to compact_at.
             _conv25 = messages_token_count(_m25)
             _prompt25 = _est_prompt_tokens(u["username"])
-            _b25 = ctx_budget(u["username"])
+            _b25 = ctx_budget(u["username"], _model_of_chat(u["username"], _cid25))
             _thr25 = compaction_threshold_for(u["username"])
             _at25 = int(_b25 * _thr25)
             # PATCH44/U28: a fold in flight rides the same paint lane. The
@@ -30070,6 +30358,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "v1_token_len": len(_v1tok) if u["username"] == DAEMON_OWNER else 0,
                 "v1_token_weak": (bool(_v1tok) and len(_v1tok) < 32) if u["username"] == DAEMON_OWNER else False,
                 "model_custom": get_setting("model_custom", "", u["username"]) or "",
+                "model_limits": _model_limits(u["username"]),
+                "spending": dict(_spend_rules(u["username"]), now=_spend_now(u["username"])),
                 "saved_models": _saved_models(u["username"]),  # B-21: ids only, never keys
                 "custom_instructions": get_setting("custom_instructions", "", u["username"]) or "",
                 "active_prompt": get_setting("active_prompt", "", u["username"]) or "",
@@ -30350,7 +30640,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "chars": len(text),
                 "est_tokens": len(text) // 4,
                 "effective_est_tokens": _est_prompt_tokens(u["username"]),
-                "context_budget": ctx_budget(u["username"]),
+                "context_budget": ctx_budget(u["username"], _model_of_chat(u["username"], None)),
                 "pristine": {"exists": (_pf is not None and _pf.exists()), "chars": pristine_chars},
                 "history": _sp_history_list(_sp_hist_bucket(_scope, _scope_user)),  # T-A1: own bucket only
                 "scope": _scope, "scope_user": _scope_user,
@@ -31402,6 +31692,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                     self._json(400, {"error": _smerr})
                     return
                 muts.append(("saved_models", json.dumps(_sm), u["username"]))
+            for key, parse in (("model_limits", lambda raw: _model_rules(raw, _LIMIT_NUMBERS)), ("spending", _spend_parse)):
+                if key in body:
+                    v, _err = parse(body[key])
+                    if _err:
+                        self._json(400, {"error": ("Context limits: " if key == "model_limits" else "Spending limits: ") + _err})
+                        return
+                    muts.append((key, json.dumps(v), u["username"]))
             if "opnsense_url" in body:
                 v = str(body["opnsense_url"] or "").strip()
                 if v:
@@ -33358,7 +33655,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 log_event(uname, "chat.turn.error", error_class=type(e).__name__,
                           duration_ms=int((time.time() - _f4_t0) * 1000))
                 send_event("error", {"message": ("Something went wrong with this reply - try again."
-                                                  if _is_share_principal(uname) else f"Chat failed: {e}{_model_error_reason(e, model_cfg)}")})
+                                                  if _is_share_principal(uname) else str(e) if isinstance(e, SpendingLimit) else f"Chat failed: {e}{_model_error_reason(e, model_cfg)}")})
                 assistant_text, assistant_reasoning, tool_log = "", "", []
                 turn_files = []
             finally:
@@ -33443,11 +33740,15 @@ class MaraHandler(BaseHTTPRequestHandler):
                           chars_out=len(assistant_text))
             elif not _f4_failed:
                 log_event(uname, "chat.turn.empty", duration_ms=_f4_ms)
-            _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname)}
+            _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname, model_cfg)}
             if turn_files:
                 _done["attachments"] = turn_files
             if assistant_text and usage:
                 _done["usage"] = usage
+            if model_cfg.get("username") == uname:
+                _said = _spend_state(uname)
+                if _said and _said[0]:
+                    _done["spending"] = {"level": _said[0], "text": _said[1]}
             if _f16_new:
                 _done["title"] = _f16_new
             _ha_confirm()
@@ -34597,9 +34898,14 @@ class MaraHandler(BaseHTTPRequestHandler):
         }
         # S4e: the provider layer builds the request (native Anthropic gets
         # its own body + headers).
-        req = build_model_request(model_cfg, payload)
+        try:
+            req = build_model_request(model_cfg, payload)
+        except SpendingLimit as e:
+            self._json(429, {"error": {"message": str(e), "type": "insufficient_quota", "code": "insufficient_quota"}})
+            return
 
         if stream:
+            told = None
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -34608,15 +34914,22 @@ class MaraHandler(BaseHTTPRequestHandler):
                 with _provider_urlopen(model_cfg, req, timeout=120) as resp:  # P1-C/F2
                     if model_cfg["native"]:
                         for chunk in iter_anthropic_chunks(resp):
+                            told = _usage_read(chunk.get("usage"), told)
                             out = anthropic_chunk_to_sse(chunk)
                             if out:
                                 self.wfile.write(out)
                                 self.wfile.flush()
                     else:
                         for line in resp:
+                            if b'"usage"' in line and line.startswith(b"data:"):
+                                try:
+                                    told = _usage_read(json.loads(line[5:]).get("usage"), told)
+                                except (ValueError, AttributeError):
+                                    pass
                             self.wfile.write(line)
                             self.wfile.flush()
                     self.wfile.write(b"data: [DONE]\n\n")
+                _usage_add(None, told, None, model_cfg["username"], model_cfg, model)
             except urllib.error.HTTPError as e:
                 _reason = _model_error_reason(e, model_cfg)
                 log.error("OpenAI-compat upstream HTTP %s%s", e.code, _reason[:200])
@@ -34634,6 +34947,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             try:
                 with _provider_urlopen(model_cfg, req, timeout=120) as resp:  # P1-C/F2
                     result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "openai-compat"))  # P1-H/W
+                    _usage_note(model_cfg, model, result.get("usage") if isinstance(result, dict) else None)
                     if model_cfg["native"]:
                         result = _anthropic_to_oai(result)
             except urllib.error.HTTPError as e:
