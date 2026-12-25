@@ -206,6 +206,109 @@
     "id"
    ]
   ],
+  "group_copies": [
+   [
+    "message",
+    "seat",
+    "seq"
+   ],
+   [
+    "seat",
+    "seq"
+   ]
+  ],
+  "group_invites": [
+   [
+    "group_id",
+    "id",
+    "secret",
+    "until",
+    "uses"
+   ],
+   [
+    "id"
+   ]
+  ],
+  "group_members": [
+   [
+    "ai_name",
+    "first",
+    "group_id",
+    "id",
+    "joined_at",
+    "muted",
+    "name",
+    "secret",
+    "state"
+   ],
+   [
+    "id"
+   ]
+  ],
+  "group_messages": [
+   [
+    "ai_of",
+    "at",
+    "group_id",
+    "kind",
+    "member",
+    "name",
+    "nonce",
+    "seq",
+    "text"
+   ],
+   [
+    "group_id",
+    "seq"
+   ]
+  ],
+  "group_port": [
+   [
+    "addresses",
+    "cert",
+    "id",
+    "key",
+    "port"
+   ],
+   [
+    "id"
+   ]
+  ],
+  "group_seats": [
+   [
+    "addresses",
+    "ai_name",
+    "created_at",
+    "fingerprint",
+    "group_id",
+    "id",
+    "member",
+    "name",
+    "secret",
+    "settings",
+    "state",
+    "title",
+    "username"
+   ],
+   [
+    "id"
+   ]
+  ],
+  "groups": [
+   [
+    "ai_limit",
+    "ask_join",
+    "created_at",
+    "id",
+    "internet",
+    "open",
+    "owner",
+    "title"
+   ],
+   [
+    "id"
+   ]
+  ],
   "ha_conflicts": [
    [
     "id",

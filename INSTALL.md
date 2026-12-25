@@ -399,6 +399,33 @@ owner: `python3 cairn.py --reset-second-step NAME`, as the user that runs NOIR a
 with the same environment. The secret for the codes is in `users.db`, readable for
 whoever can read that file.
 
+## 8c. Group chats
+Group chats need the Python package `cryptography` 48 or newer, because older ones
+have no ML-KEM (post-quantum encryption). Debian 13 and Ubuntu 24.04 bring an older
+one. Leave that in place and put a newer one next to it, only for NOIR:
+
+```
+sudo apt install python3-pip
+sudo python3 -m pip install --target /opt/noir-python "cryptography>=48"
+```
+
+and in the service (`sudo systemctl edit cairn`):
+
+```
+[Service]
+Environment=PYTHONPATH=/opt/noir-python
+```
+
+Then restart NOIR. Nothing else of NOIR needs this. apt does not update that folder;
+run the pip line again with `--upgrade` from time to time. Without the newer package
+everything works except hosting and joining group chats.
+
+A group gets a port of its own, chosen by chance (Group chats → Port and addresses).
+It listens on every address, only while a group is open. A firewall on the server has
+to let it in, for example `sudo ufw allow PORT/tcp`. The port does not go through
+Caddy: it has its own certificate, which is checked against the invite. The messages
+and the keys of the members are in the database of the server that hosts the group.
+
 ## 9. Uninstalling
 Stop the process or disable the unit. Your entire installation is the
 `cairn.py` file plus the state directory (`$CAIRN_HOME`). Delete both, or
