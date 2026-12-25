@@ -260,6 +260,7 @@ BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS to
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
 # "Ghostlight" as published history - forward-only). Builds differ by version + sha only.
+NOIR_VERSION_LINE = "v%s // %s // %s" % (VERSION, BUILD_SERIES, BUILD_NAME)  # at the foot of the web pages
 def _daemon_build_sha():
     try:
         with open(os.path.realpath(__file__), "rb") as _f:
@@ -3185,59 +3186,41 @@ WEB_UI_SHARES = r'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <base href="/mara/">
-<title>NOIR // Shares</title><style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#0b0f16;color:#d8e2ee}
-main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px}h2{font-size:16px;margin:8px 0}a{color:#7fd1ae}
-input,textarea{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;border-radius:8px;padding:10px;font:inherit}
-button{background:#2c624f;color:#eaf6ef;border:0;border-radius:8px;padding:8px 12px;font:inherit;cursor:pointer}
-button.warn{background:#5d2a2a;color:#ffd9d9}table{width:100%;border-collapse:collapse;margin-top:12px}
-td,th{padding:8px;border-bottom:1px solid #223046;text-align:left;vertical-align:top;font-size:14px}
-.hint{color:#7f8ea3;font-size:12px}.mono{font-family:ui-monospace,monospace;word-break:break-all}
-.card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}
-#pwcard{display:none}#grantscard{display:none}.toolgrid{columns:2;gap:8px;font-size:13px}
-.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#888;margin-right:6px}
-.dot.on{background:#49c98a}.dot.off{background:#c94b4b}label{cursor:pointer}
-.badge{background:#8a5a1b;color:#ffe9c9;border-radius:10px;padding:1px 8px;font-size:12px}
-input[type=checkbox]{accent-color:#49c98a;width:16px;height:16px}
-select{background:#121a26;color:#d8e2ee;border:1px solid #2a3646;border-radius:8px;padding:9px;font:inherit}
-input:focus,select:focus,textarea:focus{outline:none;border-color:#49c98a;box-shadow:0 0 0 2px rgba(73,201,138,.35)}
-button:focus-visible,input[type=checkbox]:focus-visible{outline:2px solid #49c98a;outline-offset:2px}
-.tblwrap{max-width:100%;overflow-x:auto}
-@media (max-width:560px){.newshare{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.newshare #label{flex:1 1 100%}.newshare #days{flex:0 0 90px}.newshare label{flex:1 1 auto}.newshare #createBtn{flex:0 0 auto}}
-:root{color-scheme:dark}</style></head><body><main>
-<h1><a href="." style="text-decoration:none;color:inherit" title="Back to chat">NOIR</a> // Shares
-<span id="pres" class="hint" style="margin-left:12px"><span class="dot"></span>presence: ...</span></h1>
-<p class="hint">A share is a snapshot copy of your agent that a guest can chat with. It rides YOUR provider keys and starts
-as pure chat; you open boxes for it - tools, its own memory, history - and it can never be stronger than you are right now.
-Passwords are shown once - the link alone is not the secret. <a href="/help/shares">Full guide &rarr;</a></p>
-<div class="card"><b>Close this browser tab and re-open the share link in a private window when testing</b>
-<p class="hint">One browser carries one identity: if you are signed in here, opening your own share link in the same browser will tell you so.
-Keeping THIS tab open is also what keeps granted tools alive - step away over a minute and every share goes chat-only until you return.</p></div>
-<div class="card"><b>Approval inbox <span id="inboxcount" class="badge" style="display:none">0</span></b>
-<div id="inbox"><p class="hint">Nothing waiting. When a share clone asks you for a tool, the request lands here - never in your own chat.</p></div></div>
-<div class="card"><b>New share</b><p class="newshare">
-<input id="label" maxlength="64" placeholder="label (what the guest sees)" aria-label="Share label" style="width:320px;max-width:100%">
-<input id="days" type="number" min="0" style="width:90px" placeholder="days" aria-label="Days until the share expires (0 or blank = never)">
-<label><input type="checkbox" id="inc_mem"> include a copy of my memories</label>
-<button id="createBtn">Create</button></p>
-<p class="hint">days = 0 or blank means the share never expires by itself. Capability boxes start OFF; the two projection switches start ON (shares always projected rules + persona) - tune every box per share below. Include-memories copies your memory files into THIS clone's private namespace (one-way; your originals stay untouched, and the clone only projects them if you also turn its memory box on).</p></div>
-<div id="pwcard" class="card"><b>Share password (this is the only time it is shown)</b>
-<p class="mono" id="pwtext"></p><button id="pwcopy">Copy</button> <span class="hint" id="pwurl"></span></div>
-<div id="memcard" class="card" style="display:none"><b>Clone memories: <span id="mlabel"></span></b>
-<p class="hint">This is what <i>this clone</i> learned inside its own private memory namespace - never your memory, never another share's. Nothing merges automatically: review a file, then merge it back if it is worth keeping. A merge is bound to the bytes you just read - if the file changed after you read it, the merge refuses and you must read it again. Merged files are marked with their provenance in your own memory. A clone's memory is layered: the seed copy it was created with, one shared room it writes to while the history box is on, and one private partition per guest visit while it is off - the Memories list shows every layer (seed/, room/, visits/). Turning history OFF does not erase the room: it stays visible here read-only and stops taking new notes, because each visit then files into its own partition.</p>
-<div id="mfiles"><p class="hint">No memory files in this share yet.</p></div>
-<pre id="mpane" class="mono" style="display:none;white-space:pre-wrap;max-height:340px;overflow:auto"></pre></div><div id="grantscard" class="card"><b>Grants: <span id="glabel"></span> <span class="hint" id="gtoolsstate"></span></b>
-<p><label><input type="checkbox" id="g_tools"> allow tools in this share</label> &nbsp;
-<label><input type="checkbox" id="g_memory"> allow this clone its own memory</label> &nbsp;
-<label><input type="checkbox" id="g_history"> let guests re-read older conversations</label></p>
-<p><label><input type="checkbox" id="g_t0"> send my instance rules (Tier 0) to this clone's model</label> &nbsp; <label><input type="checkbox" id="g_t2"> send my persona text to this clone's model</label> <span class="hint">both start ON - untick to keep them out of this clone's prompt</span></p>
-<div id="g_toolbox"><p class="hint" style="margin-bottom:4px">Tools to grant (only tools YOU can currently use are grantable; disabling one on yourself shrinks this clone instantly):</p>
-<div class="toolgrid" id="g_toolslist"></div></div>
-<p><button id="g_save">Save grants</button> <button id="g_cancel">Cancel</button>
-<span class="hint" id="g_status"></span></p>
-<p class="hint">Tools are live only while this page stays open (one-minute presence switch). Guests can request other tools via their clone - those requests arrive in the inbox above.</p></div>
-<div class="tblwrap"><table><thead><tr><th>Label</th><th>Owner</th><th>Link</th><th>Status</th><th>Grants</th><th>Expires</th><th>Actions</th></tr></thead>
-<tbody id="rows"></tbody></table></div>
+<title>NOIR // Guest links</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
+__HELP_CSS__<style>__PAGE_CSS__
+.toolgrid{columns:220px;gap:16px}.toolgrid label{min-height:32px}
+.badge{background:var(--accent2);color:var(--bg);border-radius:10px;padding:1px 8px;font-size:12px}
+.two{display:grid;grid-template-columns:1fr 150px;gap:0 14px}@media (max-width:560px){.two{grid-template-columns:1fr}}
+#pwcard,#grantscard,#memcard{display:none;border-color:var(--accent)}
+</style></head><body><div class="page"><header class="bar"><a href="." id="back">&larr; Chat</a><a href="help/shares">Help</a></header><main>
+<h1>Guest links</h1>
+<p class="about">Let someone chat with a copy of your agent, without an account. Guests use your API key. At first they can only chat; you decide what else the copy may do, and it can never do more than you.</p>
+<p class="hint" id="pres"><span class="dot"></span></p>
+<div id="pwcard" class="card"><h2>Password for this link</h2>
+<p>This is the only time that you see it. Your guest needs the link and the password.</p>
+<p class="mono" id="pwtext" style="font-size:18px"></p><p class="mono hint" id="pwurl"></p><div class="row"><button id="pwcopy" class="main">Copy password</button></div></div>
+<div class="card"><h2>Questions from guests <span id="inboxcount" class="badge" style="display:none">0</span></h2>
+<div id="inbox"></div></div>
+<div id="rows"></div>
+<div class="card"><h2>New guest link</h2>
+<div class="two"><div><label class="f" for="label">Name, which the guest sees</label><input type="text" id="label" maxlength="64" placeholder="Garden help for Sam"></div>
+<div><label class="f" for="days">Ends after (days)</label><input id="days" type="number" min="0" placeholder="never"></div></div>
+<label class="c"><input type="checkbox" id="inc_mem"><span>Give the copy my memories<br><span class="hint">Copies your memory files once. The copy only uses them if you also allow it its own memory.</span></span></label>
+<div class="row"><button id="createBtn" class="main">Create link</button></div>
+<p class="hint">To try it yourself, open the link in a private window. In this browser NOIR knows that it is you.</p></div>
+<div id="grantscard" class="card"><h2>What &ldquo;<span id="glabel"></span>&rdquo; may do</h2><span class="hint" id="gtoolsstate"></span>
+<label class="c"><input type="checkbox" id="g_t2"><span>Know my persona</span></label>
+<label class="c"><input type="checkbox" id="g_t0"><span>Follow the house rules of this server</span></label>
+<label class="c"><input type="checkbox" id="g_memory"><span>Have its own memory<br><span class="hint">What it learns stays with this link. You can take single files over into yours.</span></span></label>
+<label class="c"><input type="checkbox" id="g_history"><span>Let guests read older chats of this link</span></label>
+<label class="c"><input type="checkbox" id="g_tools"><span>Use tools<br><span class="hint">Only while this page is open. A minute after you close it, guests can only chat.</span></span></label>
+<div id="g_toolbox"><p class="hint">Which tools? You can only choose what you may use yourself.</p><div class="toolgrid" id="g_toolslist"></div></div>
+<div class="row"><button id="g_save" class="main">Save</button><button id="g_cancel">Cancel</button><span class="hint" id="g_status"></span></div></div>
+<div id="memcard" class="card"><h2>What &ldquo;<span id="mlabel"></span>&rdquo; has learned</h2>
+<p class="hint">These files belong to this link and never change yours. Read a file first, then you can copy it into your own memory, where it is marked as coming from a guest link.</p>
+<div id="mfiles"></div><pre id="mpane" class="mono" style="display:none;max-height:340px;overflow:auto"></pre></div>
+</main><footer class="ver">__NOIR_VER__</footer></div>
 <script>
 var esc=function(s){return String(s==null?"":s).replace(/&/g,String.fromCharCode(38)+"amp;").replace(/</g,String.fromCharCode(60)+"lt;").replace(/>/g,String.fromCharCode(62)+"gt;").replace(/"/g,String.fromCharCode(38)+"quot;")};
 var rows=document.getElementById("rows"), curGrants=null;
@@ -3247,21 +3230,21 @@ function post(path,body){return fetch(path,{method:"POST",headers:{"Content-Type
 function showPw(pw,url){document.getElementById("pwtext").textContent=pw;document.getElementById("pwurl").textContent=url;var c=document.getElementById("pwcard");c.style.display="block";c.scrollIntoView()}
 document.getElementById("pwcopy").addEventListener("click",function(){try{navigator.clipboard.writeText(document.getElementById("pwtext").textContent)}catch(e){alert("copy failed - select it by hand")}});
 function beacon(){fetch("api/shares/presence",{method:"POST",credentials:"same-origin"}).then(function(r){
- var el=document.getElementById("pres");el.innerHTML=r.ok?'<span class="dot on"></span>presence: home (tools may run)':'<span class="dot off"></span>presence: not signed in'})}
+ var el=document.getElementById("pres");el.innerHTML=r.ok?'<span class="dot on"></span>You are here: allowed tools work.':'<span class="dot off"></span>You are not signed in.'})}
 function loadInbox(){fetch("api/share-approvals",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(list){
  var pend=(list||[]).filter(function(a){return a.status==="pending"});
  var b=document.getElementById("inboxcount");b.style.display=pend.length?"":"none";b.textContent=String(pend.length);
  var box=document.getElementById("inbox");
- if(!pend.length){box.innerHTML='<p class="hint">Nothing waiting. When a share clone asks you for a tool, the request lands here - never in your own chat.</p>';return}
+ if(!pend.length){box.innerHTML='<p class="hint">Nothing waiting. When a guest needs a tool that is not allowed yet, you can decide here.</p>';return}
  var h="";for(var i=0;i<pend.length;i++){var a=pend[i];
- h+='<p><b>'+esc(a.tool_name)+'</b> for share "'+esc(a.share_label||a.share_id)+'" <span class="hint">'+ago(a.created_at)+
- (a.note?' - '+esc(a.note):'')+'</span> <button data-aid="'+a.id+'" data-act="approve">Approve</button> <button data-aid="'+a.id+'" data-act="deny" class="warn">Deny</button></p>'}
+ h+='<p><b>'+esc(a.tool_name)+'</b> for "'+esc(a.share_label||a.share_id)+'" <span class="hint">'+ago(a.created_at)+
+ (a.note?' - '+esc(a.note):'')+'</span> <button data-aid="'+a.id+'" data-act="approve" class="main">Allow</button> <button data-aid="'+a.id+'" data-act="deny" class="bad">Refuse</button></p>'}
  box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
   post("api/share-approvals",{action:this.getAttribute("data-act"),id:parseInt(this.getAttribute("data-aid"),10)}).then(function(d){if(d)loadInbox()})})}})}
-function grantSummary(s){var g=[];if(s.allow_tools){g.push(s.tools&&s.tools.length?("tools("+s.tools.length+")"):"tools(on,no tools yet)")}
- if(s.allow_memory)g.push("memory");if(s.allow_history)g.push("history");
- if(s.project_tier0===0)g.push("no rules");if(s.project_tier2===0)g.push("no persona");
- var t=g.length?g.join(", "):"chat-only";if(s.allow_tools&&!s.presence_fresh)t+=" [paused: away]";return t}
+function grantSummary(s){var g=[];if(s.allow_tools)g.push(s.tools&&s.tools.length?s.tools.length+(s.tools.length===1?" tool":" tools")+(s.presence_fresh?"":" (paused, you are away)"):"tools, but none chosen");
+ if(s.allow_memory)g.push("its own memory");if(s.allow_history)g.push("older chats");
+ if(s.project_tier0===0)g.push("without house rules");if(s.project_tier2===0)g.push("without your persona");
+ return g.length?"May use: "+g.join(", "):"Only chat"}
 function openGrants(s){curGrants=s;document.getElementById("grantscard").style.display="block";
  document.getElementById("glabel").textContent=s.label;
  document.getElementById("g_tools").checked=!!s.allow_tools;document.getElementById("g_memory").checked=!!s.allow_memory;
@@ -3270,7 +3253,7 @@ function openGrants(s){curGrants=s;document.getElementById("grantscard").style.d
  document.getElementById("g_status").textContent="";
  var box=document.getElementById("g_toolslist");box.innerHTML="";
  var tl=s.sharer_tools||[];if(!tl.length){document.getElementById("g_toolbox").style.display="none";
-  document.getElementById("gtoolsstate").textContent="- you currently have no tools to grant"}
+  document.getElementById("gtoolsstate").textContent="You have no tools yourself at the moment."}
  else{document.getElementById("g_toolbox").style.display="";document.getElementById("gtoolsstate").textContent="";
   for(var i=0;i<tl.length;i++){var t=tl[i];var lab=document.createElement("label");lab.style.display="block";
    var cb=document.createElement("input");cb.type="checkbox";cb.value=t;cb.checked=(s.tools||[]).indexOf(t)>=0;
@@ -3283,38 +3266,42 @@ document.getElementById("g_save").addEventListener("click",function(){if(!curGra
  post("api/shares",{action:"grants",id:curGrants.id,allow_tools:document.getElementById("g_tools").checked,
   allow_memory:document.getElementById("g_memory").checked,allow_history:document.getElementById("g_history").checked,
   project_tier0:document.getElementById("g_t0").checked,project_tier2:document.getElementById("g_t2").checked,tools:tools})
- .then(function(d){if(!d)return;document.getElementById("g_status").textContent="saved";
+ .then(function(d){if(!d)return;document.getElementById("g_status").textContent="Saved";
   document.getElementById("grantscard").style.display="none";curGrants=null;load()})});
 var curMem=null;var memD={};
-function loadMem(s){curMem=s;document.getElementById("memcard").style.display="block";
+function loadMem(s){curMem=s;var mc=document.getElementById("memcard");mc.style.display="block";mc.scrollIntoView();
  document.getElementById("mlabel").textContent=s.label;
  document.getElementById("mpane").style.display="none";
- var box=document.getElementById("mfiles");box.innerHTML='<p class="hint">loading...</p>';
+ var box=document.getElementById("mfiles");box.innerHTML='<p class="hint">Loading…</p>';
  fetch("api/share-memories?id="+encodeURIComponent(s.id),{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return {}})}).then(function(d){
   var fs=(d&&d.files)||[];
-  if(!fs.length){box.innerHTML='<p class="hint">No memory files in this share yet.</p>';return}
+  if(!fs.length){box.innerHTML='<p class="hint">Nothing yet.</p>';return}
   var h="";for(var i=0;i<fs.length;i++){var f=fs[i];
-   h+='<p><button data-n="'+esc(f.name)+'" data-act="read">Read</button> <button data-n="'+esc(f.name)+'" data-act="merge">Merge back</button> <span class="mono">'+esc(f.name)+'</span> <span class="hint">'+f.size+' bytes, '+ago(f.mtime)+'</span></p>'}
+   h+='<p><button data-n="'+esc(f.name)+'" data-act="read">Read</button> <button data-n="'+esc(f.name)+'" data-act="merge">Copy into my memory</button> <span class="mono">'+esc(f.name)+'</span> <span class="hint">'+f.size+' bytes, '+ago(f.mtime)+'</span></p>'}
   box.innerHTML=h;var bs=box.querySelectorAll("button");for(var j=0;j<bs.length;j++){bs[j].addEventListener("click",function(){
    var n=this.getAttribute("data-n"),a=this.getAttribute("data-act");
    if(a==="read"){post("api/share-memories",{action:"read",id:curMem.id,name:n}).then(function(r){if(!r)return;memD[n]=r.digest;
      var p=document.getElementById("mpane");p.textContent=r.content;p.style.display="block";})}
-   else{if(!confirm("Copy this file INTO your own memory? It will be marked as learned during a share - and the clone keeps its own copy."))return;
-    post("api/share-memories",{action:"merge",id:curMem.id,name:n,digest:(memD[n]||"")}).then(function(r){if(r){alert("Merged as "+r.merged_as);loadMem(curMem)}})}})}})}function load(){fetch("api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
- rows.innerHTML="";for(var k=0;k<(r||[]).length;k++){(function(s){var tr=document.createElement("tr");
- tr.innerHTML="<td>"+esc(s.label)+"</td><td>"+esc(s.owner)+"</td><td class='mono'>"+location.origin+"/share/"+s.id+"</td><td>"+
- (s.alive?(s.enabled?"open":"disabled"):"closed")+"</td><td>"+esc(grantSummary(s))+"</td><td>"+fmt(s.expires_at)+"</td><td></td>";
- var td=tr.lastElementChild;
- var mk=function(t,fn,cls){var b=document.createElement("button");b.textContent=t;if(cls)b.className=cls;b.addEventListener("click",fn);td.appendChild(b);td.appendChild(document.createTextNode(" "));return b};
- mk("Grants",function(){openGrants(s)});
- mk("Memories",function(){loadMem(s)});
- mk(s.enabled?"Disable":"Enable",function(){post("api/shares",{action:s.enabled?"disable":"enable",id:s.id}).then(load)});
- mk("Rotate password",function(){post("api/shares",{action:"rotate",id:s.id}).then(function(d){if(d)showPw(d.password,"password rotated - older guests were signed out")})});
- mk("Expiry",function(){var v=prompt("Days from now (0 = never):","30");if(v===null)return;post("api/shares",{action:"expiry",id:s.id,days:parseInt(v,10)}).then(load)});
- mk("Delete",function(){if(!confirm("Delete this share, its conversations, and everything it learned? This cannot be undone."))return;post("api/shares",{action:"delete",id:s.id}).then(load)},"warn");
- rows.appendChild(tr)})(r[k])}if(!(r&&r.length)){rows.innerHTML='<tr><td colspan="7" class="hint">No shares yet. Create one above - then open the link in a private window to see what a guest sees.</td></tr>'}})}
+   else{if(!confirm("Copy this file into your own memory? The link keeps its own copy."))return;
+    post("api/share-memories",{action:"merge",id:curMem.id,name:n,digest:(memD[n]||"")}).then(function(r){if(r){alert("Saved in your memory as "+r.merged_as);loadMem(curMem)}})}})}})}function load(){fetch("api/shares",{credentials:"same-origin"}).then(function(r){return r.json().catch(function(){return []})}).then(function(r){
+ rows.textContent="";(Array.isArray(r)?r:[]).forEach(function(s){
+ var el=function(t,cls,text){var e=document.createElement(t);if(cls)e.className=cls;if(text)e.textContent=text;return e};
+ var url=location.origin+"/share/"+s.id,open=s.alive&&s.enabled,card=el("div","card"),h=el("h2","",s.label),st=el("span","state"),dot=el("span","dot "+(open?"on":"off"));
+ st.appendChild(dot);st.appendChild(document.createTextNode(s.alive?(s.enabled?"Open":"Switched off"):"Ended"));h.appendChild(st);card.appendChild(h);
+ card.appendChild(el("p","mono",url));
+ card.appendChild(el("p","hint",grantSummary(s)+". "+(s.expires_at?"Ends "+fmt(s.expires_at)+".":"No end date.")+(s.owner?" From "+s.owner+".":"")));
+ var row=el("div","row"),more=el("details","more"),mrow=el("div","row");more.appendChild(el("summary","","More"));more.appendChild(mrow);
+ var mk=function(to,t,fn,cls){var b=el("button",cls||"",t);b.addEventListener("click",fn);to.appendChild(b);return b};
+ mk(row,"What it may do",function(){openGrants(s)});
+ var cp=mk(row,"Copy link",function(){navigator.clipboard.writeText(url).then(function(){cp.textContent="Copied"},function(){prompt("Copy this link:",url)})});
+ mk(row,s.enabled?"Switch off":"Switch on",function(){post("api/shares",{action:s.enabled?"disable":"enable",id:s.id}).then(load)});
+ mk(mrow,"What it has learned",function(){loadMem(s)});
+ mk(mrow,"New password",function(){if(!confirm("Make a new password? Guests who are signed in now have to enter it."))return;post("api/shares",{action:"rotate",id:s.id}).then(function(d){if(d)showPw(d.password,url)})});
+ mk(mrow,"Change end date",function(){var v=prompt("Ends in how many days? 0 means never.","30");if(v===null)return;v=parseInt(v,10);if(!(v>=0)){alert("Enter a number of days.");return}post("api/shares",{action:"expiry",id:s.id,days:v}).then(load)});
+ mk(mrow,"Delete",function(){if(!confirm("Delete this link with its chats and everything it has learned? This cannot be undone."))return;post("api/shares",{action:"delete",id:s.id}).then(load)},"bad");
+ card.appendChild(row);card.appendChild(more);rows.appendChild(card)})})}
 document.getElementById("createBtn").addEventListener("click",function(){var label=document.getElementById("label").value.trim();
- if(!label){alert("a label is required");return}
+ if(!label){alert("Give the link a name first.");return}
  var days=parseInt(document.getElementById("days").value||"0",10)||0;
  var inc=document.getElementById("inc_mem").checked;
  post("api/shares",{action:"create",label:label,days:days,include_memories:inc}).then(function(d){if(!d)return;
@@ -12234,12 +12221,12 @@ HELP_INDEX = [
 _HELP_TITLE = {s: t for s, t, _ in HELP_INDEX}
 
 HELP_CSS = """<style>
-:root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#5f7896; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); --user:#11394a; --assistant:#0c1524; --tool:#0a1322; }
-[data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#888; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); --user:#2a2a55; --assistant:#0f3460; --tool:#1d1d38; }
+:root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#8da2be; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); --user:#11394a; --assistant:#0c1524; --tool:#0a1322; }
+[data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#a6a9ba; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); --user:#2a2a55; --assistant:#0f3460; --tool:#1d1d38; }
 [data-theme="ember"]  { --bg:#1c1310; --surface:#2a1c16; --border:#4a2c1e; --text:#f0e0d8; --dim:#a08878; --accent:#ff7849; --accent2:#ff7849; --glow:rgba(255,120,73,0.07); --glow2:rgba(255,120,73,0.04); --user:#5a2e24; --assistant:#3a221a; --tool:#2e1d16; }
 [data-theme="paper"]  { --bg:#f6f1e7; --surface:#fffdf8; --border:#d8cdb8; --text:#2b2620; --dim:#7a6f60; --accent:#b5482e; --accent2:#b5482e; --glow:rgba(181,72,46,0.06); --glow2:rgba(181,72,46,0.03); --user:#e8dcc4; --assistant:#ece4d2; --tool:#e4dcc9; }
 [data-theme="goblin"] { --bg:#101710; --surface:#1a241a; --border:#2f4a2f; --text:#dce8dc; --dim:#8aa08a; --accent:#7ac74f; --accent2:#7ac74f; --glow:rgba(122,199,79,0.07); --glow2:rgba(122,199,79,0.04); --user:#2c4a2c; --assistant:#1f331f; --tool:#243024; }
-[data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#6e6e6e; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); --user:#241019; --assistant:#0a0a0a; --tool:#101010; }
+[data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#9c9c9c; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); --user:#241019; --assistant:#0a0a0a; --tool:#101010; }
 [data-theme="miku"] { --bg:#070c16; --surface:#111a29; --border:#2e6488; --text:#eaf2fb; --dim:#8ea3bd; --accent:#43cfe8; --accent2:#f4477c; --glow:rgba(67,207,232,0.10); --glow2:rgba(244,71,124,0.05); --user:#143248; --assistant:#0f1725; --tool:#14263c; }
 [data-theme="cyberpunk"] { --bg:#120a04; --surface:#1f1208; --border:#4a2a10; --text:#ffe8d1; --dim:#b08a68; --accent:#ff6a1a; --accent2:#ff9e3d; --glow:rgba(255,106,26,0.08); --glow2:rgba(255,158,61,0.05); --user:#5a2c10; --assistant:#2b1a0d; --tool:#241609; }
 [data-theme="dendra"] { --bg:#0d0714; --surface:#170d24; --border:#33204d; --text:#ece4f7; --dim:#9c8ab8; --accent:#b967ff; --accent2:#ff4fd8; --glow:rgba(185,103,255,0.08); --glow2:rgba(255,79,216,0.05); --user:#3a1f5c; --assistant:#1c1230; --tool:#251638; }
@@ -12267,6 +12254,21 @@ dt{font-weight:600;margin-top:12px;color:var(--accent)}dd{margin-left:0;font-siz
 .wrap{overflow-wrap:break-word}td code,li code,p code{overflow-wrap:anywhere}
 @media (max-width:640px){table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}.wrap{padding:16px 14px 64px}}
 </style>"""
+
+WEB_UI_SHARES = (WEB_UI_SHARES.replace("__HELP_CSS__", HELP_CSS).replace("__PAGE_CSS__", """
+.page{max-width:760px;margin:0 auto;padding:0 20px 24px}.bar{display:flex;justify-content:space-between;gap:12px;padding:12px 0}.bar a{color:var(--dim);text-decoration:none;font-size:14px;padding:8px 0}.bar a:hover{color:var(--text)}
+h1{font-size:24px;margin:6px 0 4px}.about{color:var(--dim);margin:0 0 10px}.card h2{display:flex;align-items:center;gap:8px;font-size:16px;color:var(--text);margin:0 0 8px;overflow-wrap:anywhere}.card{padding:18px 20px;margin:14px 0}
+.state{margin-left:auto;font-size:13px;font-weight:400;color:var(--dim);white-space:nowrap}
+button,.btn{background:none;color:var(--accent);border:1px solid var(--border);border-radius:10px;padding:0 16px;font:inherit;font-size:14px;font-weight:600;cursor:pointer;min-height:42px}button:hover{border-color:var(--accent)}
+button.main{background:var(--accent);color:var(--bg);border-color:var(--accent)}button.bad{color:var(--accent2)}button:disabled{opacity:.5}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=text],input[type=number],textarea,select{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px;min-height:44px}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;height:18px;flex:none;margin-top:2px}
+label.f{display:block;margin:12px 0 5px;font-size:14px}label.c{display:flex;gap:12px;align-items:flex-start;margin:12px 0;font-size:14px;cursor:pointer}.toolgrid label{display:flex!important;gap:10px;align-items:center;font-size:14px;break-inside:avoid;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0 0}.hint{color:var(--dim);font-size:13px}.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;word-break:break-all}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#7a7a7a;margin-right:7px}.dot.on{background:#3ddc84}.dot.off{background:#ff5c6c}
+.card details{margin-top:10px}.card summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}.ver{color:var(--dim);font-size:11.5px;margin-top:28px}
+"""))
 
 HELP_BODIES = {
 "vault": """
@@ -20356,7 +20358,7 @@ WEB_UI_CHAT = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" id="themeColor" content="#05070d">
 <base href="/mara/">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem('cairn-theme')||'neon';}catch(e){}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('cairn-theme')||'neon';if(localStorage.getItem('cairn-side-off'))document.documentElement.classList.add('side-off');}catch(e){}</script>
 <title>NOIR</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="static/color.png">
@@ -20365,12 +20367,12 @@ WEB_UI_CHAT = """<!DOCTYPE html>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <style>
-:root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#5f7896; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); --user:#11394a; --assistant:#0c1524; --tool:#0a1322; }
-[data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#888; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); --user:#2a2a55; --assistant:#0f3460; --tool:#1d1d38; }
+:root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#8da2be; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); --user:#11394a; --assistant:#0c1524; --tool:#0a1322; }
+[data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#a6a9ba; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); --user:#2a2a55; --assistant:#0f3460; --tool:#1d1d38; }
 [data-theme="ember"]  { --bg:#1c1310; --surface:#2a1c16; --border:#4a2c1e; --text:#f0e0d8; --dim:#a08878; --accent:#ff7849; --accent2:#ff7849; --glow:rgba(255,120,73,0.07); --glow2:rgba(255,120,73,0.04); --user:#5a2e24; --assistant:#3a221a; --tool:#2e1d16; }
 [data-theme="paper"]  { --bg:#f6f1e7; --surface:#fffdf8; --border:#d8cdb8; --text:#2b2620; --dim:#7a6f60; --accent:#b5482e; --accent2:#b5482e; --glow:rgba(181,72,46,0.06); --glow2:rgba(181,72,46,0.03); --user:#e8dcc4; --assistant:#ece4d2; --tool:#e4dcc9; }
 [data-theme="goblin"] { --bg:#101710; --surface:#1a241a; --border:#2f4a2f; --text:#dce8dc; --dim:#8aa08a; --accent:#7ac74f; --accent2:#7ac74f; --glow:rgba(122,199,79,0.07); --glow2:rgba(122,199,79,0.04); --user:#2c4a2c; --assistant:#1f331f; --tool:#243024; }
-[data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#6e6e6e; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); --user:#241019; --assistant:#0a0a0a; --tool:#101010; }
+[data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#9c9c9c; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); --user:#241019; --assistant:#0a0a0a; --tool:#101010; }
 [data-theme="miku"] { --bg:#070c16; --surface:#111a29; --border:#2e6488; --text:#eaf2fb; --dim:#8ea3bd; --accent:#43cfe8; --accent2:#f4477c; --glow:rgba(67,207,232,0.10); --glow2:rgba(244,71,124,0.05); --user:#143248; --assistant:#0f1725; --tool:#14263c; }
 [data-theme="cyberpunk"] { --bg:#120a04; --surface:#1f1208; --border:#4a2a10; --text:#ffe8d1; --dim:#b08a68; --accent:#ff6a1a; --accent2:#ff9e3d; --glow:rgba(255,106,26,0.08); --glow2:rgba(255,158,61,0.05); --user:#5a2c10; --assistant:#2b1a0d; --tool:#241609; }
 [data-theme="dendra"] { --bg:#0d0714; --surface:#170d24; --border:#33204d; --text:#ece4f7; --dim:#9c8ab8; --accent:#b967ff; --accent2:#ff4fd8; --glow:rgba(185,103,255,0.08); --glow2:rgba(255,79,216,0.05); --user:#3a1f5c; --assistant:#1c1230; --tool:#251638; }
@@ -20669,46 +20671,129 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   .chat{padding:24px 24px 12px}
   .msg{font-size:15.5px}
 }
+
+/* ── layout: the chat list stays open beside the chat where there is room (also on a tablet or an unfolded phone) ── */
+:root{--side:clamp(232px,27vw,288px)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.topbar{background:var(--bg);border-bottom:1px solid transparent;gap:6px;min-height:56px}
+.convpill,.convpill.show{display:flex;flex:1;min-width:0;max-width:none;margin:0;padding:0 6px;border:0;border-radius:0;background:none;gap:1px}
+.convpill .cpt{font-size:15px;font-weight:600}
+.convpill .ctxmeter{font-family:inherit;font-size:12px}
+.ctxmeter:empty{display:none}
+.drawer-head{padding:12px 10px 8px 14px}
+.brand .logo{height:28px;width:28px}
+.brand-name{overflow:hidden;text-overflow:ellipsis}
+.drawer-new{display:flex;align-items:center;gap:10px;margin:0 10px 8px;padding:0 12px;min-height:44px}
+button.drawer-new:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:var(--accent);color:var(--bg);border-color:var(--accent);border-radius:10px;font-size:14px;min-height:44px}
+.drawer-new svg,.drawer-links svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+#convFilter{width:100%;background:var(--bg);border:1px solid var(--border);border-radius:10px;color:var(--text);font:inherit;font-size:14px;padding:10px 12px}
+.conv-day{padding:14px 10px 5px;font-size:12px;font-weight:600;color:var(--dim)}
+.conv-list{padding:0 8px 16px}
+.conv-item{padding:0 4px 0 10px;min-height:42px;border-radius:9px;margin-bottom:1px;border:0}
+.conv-item:hover{background:rgba(127,127,127,.12)}
+.conv-item.active{background:rgba(127,127,127,.2);box-shadow:inset 3px 0 0 var(--accent)}
+.conv-open:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){flex:1;min-width:0;background:none;border:0;color:var(--text);font-weight:400;font-size:14px;text-align:left;padding:0;min-height:42px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conv-item .conv-del:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border:0;color:var(--dim);opacity:0;min-height:36px;width:36px;padding:0;font-size:17px;line-height:1}
+.conv-item:hover .conv-del,.conv-item:focus-within .conv-del,.conv-item.active .conv-del{opacity:1!important}
+@media (hover:none){.conv-item.active .conv-del{opacity:.8!important}}
+.drawer-links{border-top:1px solid var(--border);padding:8px 8px 0}
+.ver{padding:6px 18px calc(10px + env(safe-area-inset-bottom));font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.drawer-links a{display:flex;align-items:center;gap:12px;min-height:42px;padding:0 10px;border-radius:9px;color:var(--text);text-decoration:none;font-size:14px}
+.drawer-links a svg{color:var(--dim)}
+.drawer-links a:hover{background:rgba(127,127,127,.12)}
+@media (min-width:700px) and (min-height:480px){
+html:not(.side-off) body{padding-left:var(--side)}
+html:not(.side-off) .drawer{transform:none;width:var(--side);box-shadow:none;transition:none}
+html:not(.side-off) .backdrop{display:none}
+html:not(.side-off) #topNew,html:not(.side-off) #menuBtn{display:none}
+html:not(.side-off) .convpill{padding-left:14px}
+}
+/* half-open foldable in book posture: the list on one half, the chat on the other */
+@media (horizontal-viewport-segments:2){:root{--side:env(viewport-segment-right 0 0,50vw)}html:not(.side-off) body{padding-left:env(viewport-segment-left 1 0,50vw)}}
+/* ── messages: your text in a bubble, the reply as plain readable text ── */
+.chat-col{max-width:780px;gap:14px}
+.composer-col,.attach-chips,.flashnote{max-width:780px}
+.msg{line-height:1.6}
+.msg.user{max-width:80%;border-radius:18px;border-bottom-right-radius:6px;padding:10px 16px}
+.msg.assistant{background:none;border:0;padding:4px 0;max-width:100%;width:100%;gap:12px}
+.msg.cont{margin-top:-8px}
+.toolrow,.thinkcard,.thinking{max-width:100%}
+.msg .md-p{margin:0 0 .75em}.msg .md-p:last-child,.msg.user .md-p{margin-bottom:0}
+.msg ul,.msg ol{margin:.2em 0 .8em;padding-left:1.6em}.msg li{margin:.25em 0}.msg li>ul,.msg li>ol{margin:.2em 0}
+.msg li.task{list-style:none;margin-left:-1.3em}.msg li.task input{margin-right:.5em;vertical-align:-2px}
+.msg h1,.msg h2,.msg h3,.msg h4,.msg h5,.msg h6{margin:1em 0 .45em}.msg-text>:first-child{margin-top:0}
+.md-table{overflow-x:auto;margin:.5em 0 1em;border:1px solid var(--border);border-radius:10px}
+.md-table table{border-collapse:collapse;width:100%;white-space:normal;font-size:.95em}
+.md-table th,.md-table td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top;min-width:70px}
+.md-table th{font-weight:600;background:rgba(127,127,127,.1)}.md-table tr:last-child td{border-bottom:0}
+.md-code{margin:.5em 0 1em;border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--tool)}
+.md-code>div{display:flex;align-items:center;justify-content:space-between;padding:0 6px 0 12px;min-height:36px;font-size:12px;color:var(--dim);border-bottom:1px solid var(--border)}
+.msg .md-code pre{margin:0;border:0;border-radius:0;background:none;padding:12px}
+.quiet:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border:0;color:var(--dim);font-weight:400;font-size:12.5px;min-height:32px;padding:0 8px;border-radius:7px}
+.quiet:hover{color:var(--text)!important;background:rgba(127,127,127,.14)!important}
+.msg-acts{display:flex;align-items:flex-start;flex-wrap:wrap;gap:2px 6px;margin:2px 0 0 -8px}
+.msg-acts .replyuse{margin:0;font-size:12.5px;padding-left:8px}.msg-acts .replyuse summary{min-height:32px;line-height:32px}
+@media (hover:hover){.msg-acts .replyuse{opacity:0;transition:opacity .15s}.msg:hover .replyuse,.replyuse:focus-within,.replyuse[open]{opacity:1!important}}
+/* ── message box: one box with everything in it ── */
+.composer{background:var(--bg);border-top:0;padding:4px 14px calc(12px + env(safe-area-inset-bottom))}
+.composer-col{gap:2px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:20px;padding:4px 6px 6px;transition:border-color .15s}
+.composer-col:focus-within{border-color:var(--accent)}
+#msgInput,#msgInput:focus{background:none;border:0;box-shadow:none;outline:none;padding:10px 12px 6px;max-height:min(38vh,260px)}
+#chatModelBar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#chatModelLabel{position:relative;max-width:100%;background:none;color:var(--dim);border:0;padding:8px 22px 8px 10px;font-size:13px;border-radius:8px}
+#chatModelLabel:hover{color:var(--text);background:rgba(127,127,127,.14)}
+#chatModelLabel::after{content:"";position:absolute;right:9px;top:50%;width:6px;height:6px;border-right:1.6px solid currentColor;border-bottom:1.6px solid currentColor;transform:translateY(-70%) rotate(45deg)}
+#chatModelNote:not([hidden]){padding:8px;border-top:1px solid var(--border)}
+.composer-col:has(#chatModelNote:not([hidden])) #chatModelBar{flex:1 1 100%;order:-1}
+.send-btn:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){width:40px;height:40px;min-height:40px;padding:0;border-radius:50%;background:var(--accent);color:var(--bg);border:0}
+.send-btn:disabled{opacity:.4}
+.composer.grabbable:not(.expanded){padding-top:4px}.composer.grabbable:not(.expanded)::before{display:none}
+.composer.expanded .composer-col{background:none;border:0;max-width:none}
+.pop button,.cpop button{font-family:inherit}
+.cpop-item:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border:0;border-radius:9px;color:var(--text);font-weight:400;font-size:14px;min-height:42px}
+.cpop-item:not(.btn):hover,.cpop-item.on:not(.btn){background:rgba(127,127,127,.14)!important}
+#cmpExpand{margin-left:auto}
+#cmDefault{background:none;color:var(--accent);border:1px solid var(--border)}
+.pop,.cpop{border-radius:14px;padding:6px}.pop-item{border-radius:9px;padding:0 14px}
+.pop .cpop-head{padding:10px 14px 4px!important}
+.cpop-head{text-transform:none;letter-spacing:0;font-size:12px}
+.cpop-note{padding:6px 14px 8px;font-size:12px;color:var(--dim);max-width:280px;line-height:1.45}
+.empty-title{font-size:22px}.empty-hint{font-size:14px;max-width:380px}
+.chip:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border-radius:999px;color:var(--text);font-weight:400;font-size:13.5px;min-height:40px;padding:0 16px}
+#older47{color:var(--dim)!important}
+@media (max-width:640px){.composer{padding-left:8px;padding-right:8px}.msg.user{max-width:88%}.msg.assistant{max-width:100%;gap:0}.msg.assistant>.msg-avatar{display:none}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
 </style>
 </head>
 <body>
 <header class="topbar">
-  <button id="menuBtn" class="icon-btn" aria-label="Conversations">
+  <button id="menuBtn" class="icon-btn" aria-label="Chat list" title="Chat list">
     <svg viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
   </button>
-  <div class="brand"><img class="logo" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" alt=""><span class="brand-name">NOIR</span></div>
   <span id="convPill" class="convpill" title="current conversation"><span class="cpt" id="convPillTitle">New chat</span><span id="ctxMeter" class="ctxmeter"></span></span>
-  <button id="exportBtn" class="icon-btn" title="Conversation menu" hidden>
+  <button id="exportBtn" class="icon-btn" title="Options for this chat" aria-label="Options for this chat" hidden>
     <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
   </button>
-  <a href="shares" class="icon-btn" aria-label="Shares" title="Shares — invite a guest to talk to a copy of your agent">
-    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h8M12 8v8"/></svg>
-  </a>
-  <a href="groups" class="icon-btn" aria-label="Group chats" title="Group chats — several people and their AIs">
-    <svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3 19c0-3.3 2.7-5.4 6-5.4s6 2.1 6 5.4M16 6.2a3 3 0 0 1 0 5.7M17.5 14.2c2.1.7 3.5 2.4 3.5 4.8"/></svg>
-  </a>
-  <a href="settings" class="icon-btn" aria-label="Settings" title="Settings">
-    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>
-  </a>
-  <a href="help" class="icon-btn" aria-label="Help Center" title="Help Center — how this instance stores, records, and protects your data">
-    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.7 9.4a2.5 2.5 0 1 1 3.4 2.3c-.8.3-1.1 1-1.1 1.8v.4"/><path d="M12 17.2h.01"/></svg>
-  </a>
+  <button id="topNew" class="icon-btn" title="New chat" aria-label="New chat"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
 </header>
 
 <div id="backdrop" class="backdrop"></div>
 <aside id="drawer" class="drawer" aria-label="Conversations">
   <div class="drawer-head">
-    <h2>Conversations</h2>
-    <button id="newChatBtn" class="btn-small">+ New chat</button>
+  <div class="brand"><img class="logo" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" alt=""><span class="brand-name">NOIR</span></div>
+    <button id="sideOff" class="icon-btn" title="Hide the chat list" aria-label="Hide the chat list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M16 10l-2 2 2 2"/></svg></button>
   </div>
-  <div style="padding:0 14px 10px">
-    <input id="convFilter" placeholder="Search conversations..." autocomplete="off" style="width:100%;box-sizing:border-box;background:var(--bg);border:1px solid var(--border);border-radius:10px;color:var(--text);font-size:13px;padding:9px 12px;outline:none">
-  </div>
+  <button id="newChatBtn" class="drawer-new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
+  <div style="padding:0 10px 6px"><input id="convFilter" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off"></div>
   <div id="convList" class="conv-list"></div>
   <div id="msgResults" style="display:none"></div>
-  <div style="padding:10px 14px 14px;border-top:1px solid var(--border)">
-    <a href="settings" class="btn-small" style="display:block;width:100%;box-sizing:border-box;text-align:center;text-decoration:none;line-height:38px">Settings</a>
-  </div>
+  <nav class="drawer-links" aria-label="More">
+    <a href="groups"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3 19c0-3.3 2.7-5.4 6-5.4s6 2.1 6 5.4M16 6.2a3 3 0 0 1 0 5.7M17.5 14.2c2.1.7 3.5 2.4 3.5 4.8"/></svg>Group chats</a>
+    <a href="shares"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>Guest links</a>
+    <a href="settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>Settings</a>
+    <a href="help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.7 9.4a2.5 2.5 0 1 1 3.4 2.3c-.8.3-1.1 1-1.1 1.8v.4"/><path d="M12 17.2h.01"/></svg>Help</a>
+  </nav>
+  <div class="ver">__NOIR_VER__</div>
 </aside>
 
 <main id="chatArea" class="chat">
@@ -20716,7 +20801,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <div id="emptyState" class="empty">
       <img class="empty-logo" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" alt="">
       <p class="empty-title">What are we building?</p>
-      <p class="empty-hint">Ask me anything — I have my memory, the rock's tools, and the whole house's logs.</p>
+      <p class="empty-hint">Ask anything. Your agent can use its tools and remembers what matters to you.</p>
       <div class="chips">
         <button class="chip" data-q="Status of the house?">Status of the house?</button>
         <button class="chip" data-q="What did we get done today?">What did we get done today?</button>
@@ -20738,29 +20823,29 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <button id="mpCairn" class="cpop-item"><svg viewBox="0 0 24 24"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>Chat files</button>
   </div>
   <div id="modelPop" class="cpop" hidden style="left:10px">
-    <div class="cpop-head">saved models</div>
+    <div class="cpop-head">Model for this chat</div>
     <div id="mpList"></div>
   </div>
   <div id="qsPop" class="cpop" hidden style="left:52px">
-    <div class="cpop-head">quick settings</div>
+    <div class="cpop-head">Tools for your next messages</div>
     <!-- U-PARK (K80 2026-10-04): Thinking toggle hidden pending a semantics
          discussion (hide vs. actually suppress reasoning). Server off_think
          path stays in the daemon, dormant: no client ever sends off_think. -->
     <button id="qsWeb" class="cpop-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Web Search<span class="qsw">on</span></button>
     <button id="qsShell" class="cpop-item"><svg viewBox="0 0 24 24"><path d="M4 17l6-6-6-6"/><path d="M12 19h8"/></svg>Shell<span class="qsw">on</span></button>
-    <button id="qsRoll" class="cpop-item" title="dim the rows this chat's context no longer carries (Agora-style roll-out view)"><svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 11-11 11-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>Context Roll-Out<span class="qsw">off</span></button>
-    <button id="qsCompact" class="cpop-item" title="fold this chat's older history into a continuity handoff, now"><svg viewBox="0 0 24 24"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg>Context Compact</button>
-    <div class="cpop-head">switching one off restricts your next messages - it never grants</div>
+    <button id="qsRoll" class="cpop-item" title="Older messages that only reach the AI as a summary are shown dimmed"><svg viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 11-11 11-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>Dim what the AI no longer sees<span class="qsw">off</span></button>
+    <button id="qsCompact" class="cpop-item" title="Your model sums up the older part, so more fits. Nothing is deleted."><svg viewBox="0 0 24 24"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg>Shorten this chat now</button>
+    <div class="cpop-note">This can only switch tools off. What is allowed at all is in Settings.</div>
   </div>
   <div id="loopPill" class="looppill" hidden><span class="lpico">\u21c6</span><span id="loopPillTxt" class="lptxt"></span><button id="loopGo" class="lpstop" type="button" hidden>go on</button><button id="loopStop" class="lpstop" type="button">stop</button></div>
   <div class="composer-col">
-    <button id="attachBtn" class="icon-btn" title="Attach">
+    <button id="attachBtn" class="icon-btn" title="Add photos or files" aria-label="Add photos or files">
       <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
     </button>
-    <button id="qsBtn" class="icon-btn" title="Quick settings for this chat">
-      <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+    <button id="qsBtn" class="icon-btn" title="Tools for this chat" aria-label="Tools for this chat">
+      <svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>
     </button>
-    <div id="chatModelBar" style="min-width:0;font-size:12px;color:var(--dim);display:flex;gap:6px;align-items:center;flex-wrap:wrap">  <!-- PATCH51/U34: flex:1 moved to #chatModelBar rule; inline flex:1 was un-overridable in the expanded sheet --><span id="chatModelLabel" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><button id="chatModelEdit" class="btn" style="padding:0 9px;height:24px;font-size:11px;border-radius:999px;background:transparent;color:var(--dim);border:1px solid var(--border)" title="Change the model for this chat">model</button><span id="chatModelNote" hidden><select id="cmProv" style="max-width:150px;font-size:12px"></select><input id="cmModel" list="cmModelList" placeholder="model id (blank = provider default)" style="max-width:230px;font-size:12px" autocomplete="off"><datalist id="cmModelList"></datalist><button id="cmApply" class="btn" style="padding:0 8px;height:22px;font-size:12px">Apply</button><button id="cmDefault" class="btn" style="padding:0 8px;height:22px;font-size:12px" title="Also save these as my account default">set as my default</button><span id="cmChips" style="display:flex;gap:4px;flex-wrap:wrap;width:100%"></span><span id="cmHits" style="display:flex;gap:4px;flex-wrap:wrap;width:100%"></span></span></div>
+    <div id="chatModelBar"><span id="chatModelLabel" role="button" tabindex="0" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><button id="chatModelEdit" type="button" hidden title="Change the model for this chat">model</button><span id="chatModelNote" hidden><select id="cmProv" style="max-width:150px;font-size:12px"></select><input id="cmModel" list="cmModelList" placeholder="model id (blank = provider default)" style="max-width:230px;font-size:12px" autocomplete="off"><datalist id="cmModelList"></datalist><button id="cmApply" class="btn" style="padding:0 8px;height:22px;font-size:12px">Apply</button><button id="cmDefault" class="btn" style="padding:0 8px;height:22px;font-size:12px" title="Use it for all chats without a model of their own">Use it everywhere</button><span id="cmChips" style="display:flex;gap:4px;flex-wrap:wrap;width:100%"></span><span id="cmHits" style="display:flex;gap:4px;flex-wrap:wrap;width:100%"></span></span></div>
     <input type="file" id="filePick" multiple hidden>
     <input type="file" id="camPick" accept="image/*" capture="environment" hidden>
     <textarea id="msgInput" rows="1" placeholder="Message your agent..." autocomplete="off"></textarea>
@@ -20775,24 +20860,23 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 </footer>
 
 <div id="exportPop" class="pop" hidden>
-  <button id="cmSearch" class="pop-item">Search in conversation</button>
-  <button id="cmSys" class="pop-item">System prompt (this chat)</button>
-  <button id="cmFork" class="pop-item">Fork conversation</button>
+  <button class="pop-item" id="renameBtn">Rename this chat</button>
+  <button id="cmSearch" class="pop-item">Search in this chat</button>
+  <button id="cmSys" class="pop-item">Instructions for this chat</button>
+  <button id="cmFork" class="pop-item">Duplicate this chat</button>
   <button id="cmLong" class="pop-item" title="a long task, step by step, also while you are away">Work until it is done</button>
-  <button id="cmLoop" class="pop-item" title="repeat a prompt in this chat every N seconds (Agora-style loop)">Run loop (repeat this chat)</button>
-  <a href="shares" class="pop-item" style="display:block;line-height:44px;text-decoration:none">Share (guest access)</a>
-  <a href="groups" class="pop-item" style="display:block;line-height:44px;text-decoration:none">Group chats</a>
-  <div class="cpop-head" style="padding:6px 18px">export</div>
+  <button id="cmLoop" class="pop-item" title="Send the same message again and again, with a pause in between">Repeat a message</button>
+  <div class="cpop-head">Save as a file</div>
   <button id="mdBtn" class="pop-item">Markdown (.md)</button>
   <button id="jsonBtn" class="pop-item">JSON (.json)</button>
 </div>
 <div id="convSearch" class="pop" hidden style="width:min(340px,90vw)">
-  <input id="csQ" placeholder="Search this conversation..." autocomplete="off" style="width:100%;box-sizing:border-box;background:none;border:none;border-bottom:1px solid var(--border);color:var(--text);font-size:14px;padding:12px 14px;outline:none">
+  <input id="csQ" placeholder="Search this chat" autocomplete="off" style="width:100%;box-sizing:border-box;background:none;border:none;border-bottom:1px solid var(--border);color:var(--text);font-size:14px;padding:12px 14px;outline:none">
   <div id="csMsg" style="padding:8px 14px;font-size:12px;color:var(--dim)" hidden></div>
   <div id="csRes" style="max-height:50vh;overflow-y:auto"></div>
 </div>
 <div id="sysPop" class="pop" hidden style="width:min(420px,92vw)">
-  <div class="cpop-head" style="padding:10px 14px 2px">system notes - this chat only</div>
+  <div class="cpop-head" style="padding:10px 14px 2px">Instructions for this chat only</div>
   <textarea id="sysTxt" rows="6" placeholder="Extra standing instructions for this chat (blank clears; applied to your next messages)" style="width:calc(100% - 28px);margin:8px 14px;box-sizing:border-box;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px;padding:8px 10px;font-family:inherit"></textarea>
   <div style="display:flex;align-items:center;gap:10px;padding:0 14px 12px">
     <button id="sysSave" class="btn-small">Save</button>
@@ -20901,11 +20985,11 @@ function f21Parse(raw) { if (!raw) return null; try { const o = JSON.parse(raw);
 function f21Label() {
   const lab = $('chatModelLabel'); if (!lab) return;
   const ov = currentConv ? f21Convs.get(currentConv) : null;
-  if (ov && (ov.provider || ov.model)) {
-    lab.textContent = 'this chat: ' + (f21ProvNames[ov.provider] || ov.provider || 'account default') + (ov.model ? ' - ' + ov.model : ' - provider default model');
-  } else {
-    lab.textContent = 'default: ' + (f21ProvNames[f21Acct.provider] || f21Acct.provider) + (f21Acct.model ? ' - ' + f21Acct.model : '');
-  }
+  const own = !!(ov && (ov.provider || ov.model));
+  const prov = (own && ov.provider) || f21Acct.provider, model = own ? ov.model : f21Acct.model;
+  const saved = f21Saved.find((m) => m.provider === prov && m.model === model);
+  lab.textContent = (saved && saved.label) || String(model || '').split('/').pop() || f21ProvNames[prov] || prov;
+  lab.title = (own ? 'Only this chat: ' : 'Your usual model: ') + (f21ProvNames[prov] || prov) + (model ? ', ' + model : '');
 }
 async function f21Init() {
   try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Saved = Array.isArray(s.saved_models) ? s.saved_models : []; } } catch (e) {}
@@ -21038,10 +21122,20 @@ function applyTheme(t) {
 }
 
 /* ── drawer ── */
-function openDrawer() { drawer.classList.add('open'); backdrop.classList.add('show'); }
+const sideWide = window.matchMedia('(min-width:700px) and (min-height:480px)');
+function sideOff(off) {
+  document.documentElement.classList.toggle('side-off', off);
+  try { localStorage.setItem('cairn-side-off', off ? '1' : ''); } catch (e) {}
+}
+function openDrawer() {
+  if (sideWide.matches) { sideOff(!document.documentElement.classList.contains('side-off')); return; }
+  drawer.classList.add('open'); backdrop.classList.add('show');
+}
 function closeDrawer() { drawer.classList.remove('open'); backdrop.classList.remove('show'); }
 menuBtn.addEventListener('click', openDrawer);
 backdrop.addEventListener('click', closeDrawer);
+$('sideOff').addEventListener('click', () => { if (sideWide.matches) sideOff(true); else closeDrawer(); });
+$('topNew').addEventListener('click', () => newChat());
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 
 /* ── conversations ── */
@@ -21067,6 +21161,11 @@ async function _fetchRetry48(url, tries) {
   }
   throw lastErr;
 }
+function convDay(ts) {
+  const at = new Date(); at.setHours(0, 0, 0, 0);
+  const days = Math.ceil((at.getTime() / 1000 - (ts || 0)) / 86400);
+  return days <= 0 ? 'Today' : days === 1 ? 'Yesterday' : days <= 7 ? 'Last 7 days' : days <= 30 ? 'Last 30 days' : 'Older';
+}
 async function loadConversations() {
   let data = [];
   const seq = ++convSeq;
@@ -21086,32 +21185,35 @@ async function loadConversations() {
   if (!data.length) {
     const el = document.createElement('div');
     el.className = 'conv-empty';
-    el.textContent = convQuery ? 'No conversations match.' : 'No conversations yet.';
+    el.textContent = convQuery ? 'No chat has this in its title.' : 'Your chats will be here.';
     convList.appendChild(el);
     return data;
   }
+  let day = '';
   data.forEach((c) => {
+    const d = convDay(c.updated_at);
+    if (d !== day) {
+      day = d;
+      const h = document.createElement('div'); h.className = 'conv-day'; h.textContent = d;
+      convList.appendChild(h);
+    }
     const el = document.createElement('div');
     el.className = 'conv-item' + (c.id === currentConv ? ' active' : '');
     f21Convs.set(c.id, f21Parse(c.model_override));
     convTitles.set(c.id, c.title || 'New chat');
-    const body = document.createElement('div');
-    body.className = 'conv-body';
-    const t = document.createElement('div');
-    t.className = 'ct';
-    t.textContent = c.title || 'New chat';
-    const m = document.createElement('div');
-    m.className = 'cm';
-    m.textContent = relTime(c.updated_at);
-    body.appendChild(t);
-    body.appendChild(m);
+    const body = document.createElement('button');
+    body.className = 'conv-open';
+    body.textContent = c.title || 'New chat';
+    body.title = (c.title || 'New chat') + ', ' + relTime(c.updated_at);
+    if (c.id === currentConv) body.setAttribute('aria-current', 'true');
     const del = document.createElement('button');
     del.className = 'conv-del';
-    del.title = 'Delete conversation';
+    del.title = 'Delete this chat';
+    del.setAttribute('aria-label', 'Delete ' + (c.title || 'New chat'));
     del.textContent = '×';
     del.addEventListener('click', async (ev) => {
       ev.stopPropagation();
-      if (!confirm('Delete this conversation and its files? This cannot be undone.')) return;
+      if (!confirm('Delete "' + (c.title || 'New chat') + '" and its files? This cannot be undone.')) return;
       try {
         const r = await fetch('api/conversations/' + c.id + '/delete', { method: 'POST' });
         const j = await r.json().catch(() => ({}));
@@ -21229,6 +21331,68 @@ function mdIsOrdered(t) {
   if (t.charAt(i) !== '.' && t.charAt(i) !== ')') return false;
   return t.charAt(i + 1) === ' ';
 }
+function mdCells(t) {
+  t = t.trim(); if (t.charAt(0) === '|') t = t.slice(1);
+  if (t.slice(-1) === '|') t = t.slice(0, -1);
+  var out = [], cur = '', code = false;
+  for (var i = 0; i < t.length; i++) {
+    var ch = t.charAt(i);
+    if (ch.charCodeAt(0) === 92 && t.charAt(i + 1) === '|') { cur += '|'; i++; continue; }
+    if (ch === '`') code = !code;
+    if (ch === '|' && !code) { out.push(cur.trim()); cur = ''; } else cur += ch;
+  }
+  out.push(cur.trim()); return out;
+}
+function mdIsTable(lines, i) {
+  if (i + 1 >= lines.length || lines[i].indexOf('|') < 0 || lines[i + 1].indexOf('-') < 0) return false;
+  var rule = mdCells(lines[i + 1]);
+  return rule.length === mdCells(lines[i]).length && rule.every(function (x) { return /^:?-+:?$/.test(x); });
+}
+function mdCopy(btn, get) {
+  btn.type = 'button'; btn.className = 'quiet'; btn.textContent = 'Copy';
+  btn.addEventListener('click', async function () {
+    var ok = false, text = get();
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+      var ta = document.createElement('textarea'); ta.value = text; ta.style.cssText = 'position:fixed;opacity:0';
+      document.body.appendChild(ta); ta.select(); try { ok = document.execCommand('copy'); } catch (e2) {} ta.remove();
+    }
+    btn.textContent = ok ? 'Copied' : 'Not possible here';
+    setTimeout(function () { btn.textContent = 'Copy'; }, 1600);
+  });
+  return btn;
+}
+/* A list with everything that is indented below its entries. Returns the line after it. */
+function mdListInto(el, lines, i) {
+  var depth = function (l) { return l.replace(/\\t/g, '    ').search(/[^ ]/); };
+  var base = depth(lines[i]), ordered = mdIsOrdered(lines[i].trim());
+  var list = document.createElement(ordered ? 'ol' : 'ul');
+  if (ordered) { var from = parseInt(lines[i].trim(), 10); if (from > 1) list.start = from; }
+  while (i < lines.length) {
+    var lt = lines[i].trim();
+    if (depth(lines[i]) !== base || !(ordered ? mdIsOrdered(lt) : mdIsBullet(lt)) || mdIsHr(lt)) break;
+    var li = document.createElement('li'), text = lt.slice(lt.indexOf(' ') + 1).trim(), sub = [];
+    var box = /^\\[([ xX])\\] /.exec(text);
+    if (box) {
+      var cb = document.createElement('input'); cb.type = 'checkbox'; cb.disabled = true; cb.checked = box[1] !== ' ';
+      li.className = 'task'; li.appendChild(cb); text = text.slice(4);
+    }
+    i++;
+    while (i < lines.length) {
+      var next = i;
+      while (next < lines.length && !lines[next].trim()) next++;
+      if (next >= lines.length || depth(lines[next]) <= base) { if (next > i && next < lines.length && depth(lines[next]) === base && (ordered ? mdIsOrdered(lines[next].trim()) : mdIsBullet(lines[next].trim()))) i = next; break; }
+      sub.push(lines[i]); i++;
+    }
+    mdInlineInto(li, text);
+    if (sub.length) {
+      var cut = Math.min.apply(null, sub.filter(function (l) { return l.trim(); }).map(depth));
+      mdBlocksInto(li, sub.map(function (l) { return l.replace(/\\t/g, '    ').slice(cut); }).join(MD_NL));
+    }
+    list.appendChild(li);
+  }
+  el.appendChild(list);
+  return i;
+}
 function mdStartsBlock(t) {
   return t.indexOf('```') === 0 || t.indexOf('~~~') === 0 || t.charAt(0) === '#' || t.charAt(0) === '>' || mdIsHr(t) || mdIsBullet(t) || mdIsOrdered(t);
 }
@@ -21243,7 +21407,11 @@ function mdBlocksInto(el, src) {
       var pre = document.createElement('pre');
       var pc = document.createElement('code');
       pc.textContent = body.join(MD_NL);
-      pre.appendChild(pc); el.appendChild(pre);
+      pre.appendChild(pc);
+      var cwrap = document.createElement('div'), chead = document.createElement('div'), clang = document.createElement('span');
+      cwrap.className = 'md-code'; clang.textContent = t.replace(/^[`~]+/, '').trim().split(' ')[0] || 'Text';
+      chead.appendChild(clang); chead.appendChild(mdCopy(document.createElement('button'), (function (x) { return function () { return x.textContent; }; })(pc)));
+      cwrap.appendChild(chead); cwrap.appendChild(pre); el.appendChild(cwrap);
       i = j + 1; continue;
     }
     if (t.charAt(0) === '#') {
@@ -21267,24 +21435,24 @@ function mdBlocksInto(el, src) {
       el.appendChild(q); continue;
     }
     if (mdIsBullet(t) || mdIsOrdered(t)) {
-      var ordered = mdIsOrdered(t);
-      var list = document.createElement(ordered ? 'ol' : 'ul');
-      while (i < lines.length) {
-        var lt = lines[i].trimStart();
-        if (!lt) break;
-        var isO = mdIsOrdered(lt), isB = mdIsBullet(lt);
-        if (ordered ? !isO : !isB) break;
-        var li = document.createElement('li');
-        var content = ordered ? lt.slice(lt.indexOf(' ') + 1) : lt.slice(2);
-        mdInlineInto(li, content);
-        list.appendChild(li); i++;
-      }
-      el.appendChild(list); continue;
+      i = mdListInto(el, lines, i); continue;
+    }
+    if (mdIsTable(lines, i)) {
+      var tw = document.createElement('div'), tb = document.createElement('table'), width = mdCells(lines[i]).length;
+      tw.className = 'md-table';
+      var trow = function (line, tag) {
+        var tr = document.createElement('tr'), cells = mdCells(line);
+        for (var x = 0; x < width; x++) { var td = document.createElement(tag); mdInlineInto(td, cells[x] || ''); tr.appendChild(td); }
+        tb.appendChild(tr);
+      };
+      trow(lines[i], 'th'); i += 2;
+      while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') >= 0) { trow(lines[i], 'td'); i++; }
+      tw.appendChild(tb); el.appendChild(tw); continue;
     }
     var pbuf = [];
     while (i < lines.length) {
       var pt = lines[i].trimStart().trimEnd();
-      if (!pt || mdStartsBlock(pt)) break;
+      if (!pt || (pbuf.length && (mdStartsBlock(pt) || mdIsTable(lines, i)))) break;
       pbuf.push(lines[i]); i++;
     }
     var p = document.createElement('div');
@@ -21378,7 +21546,7 @@ function _paintCtx27(c) {
   var _req = (typeof c.request_est === 'number') ? c.request_est : c.est_tokens;
   var _near = c.compact_at && _req >= c.compact_at;
   var _pct = c.context_budget ? Math.round(100 * _req / c.context_budget) : 0;
-  ctxMeter.textContent = (_near ? '\u26a0 ' : '') + '~' + (c.est_tokens / 1000).toFixed(1) + 'K / ' + ((c.context_budget || 0) / 1000).toFixed(0) + 'K tokens';
+  ctxMeter.textContent = !c.context_budget ? '' : _near ? 'Nearly full, older messages will be summed up soon' : 'Memory of this chat ' + (_pct || 1) + '% full';
   ctxMeter.style.color = _near ? '#e0a030' : '';
   ctxMeter.title = (c.compact_at ? ('this conversation: ~' + (c.est_tokens / 1000).toFixed(1) + 'K \u00b7 system prompt adds ~' + ((c.prompt_tokens || 0) / 1000).toFixed(0) + 'K \u00b7 compaction fires when they pass ~' + (c.compact_at / 1000).toFixed(0) + 'K (' + _pct + '% of the window now) \u00b7 ' + (c.has_summary ? 'continuity handoff exists' : 'no handoff yet')) : '')
     + (cachePct(chatCache) ? ' \u00b7 ' + cachePct(chatCache) + ' of the input came from the cache' : '')
@@ -21450,8 +21618,19 @@ const CACHE_WHY = {
 };
 let chatCache = null;
 const cachePct = (c) => c && c.told ? Math.round(100 * c.cached / c.told) + '%' : null;
+function replyActs(b) {
+  let acts = b.body.parentElement.querySelector('.msg-acts');
+  if (!acts) {
+    acts = document.createElement('div'); acts.className = 'msg-acts';
+    acts.appendChild(mdCopy(document.createElement('button'), () => (MD_RAW && MD_RAW.get(b.body)) || b.body.innerText));
+    b.body.parentElement.appendChild(acts);
+  }
+  return acts;
+}
 function replyUse(b, use) {
-  if (!b || !use || !use.in) return;
+  if (!b) return;
+  const acts = replyActs(b);
+  if (!use || !use.in) return;
   const box = document.createElement('details'), sum = document.createElement('summary');
   box.className = 'replyuse';
   const pct = cachePct(use);
@@ -21467,7 +21646,7 @@ function replyUse(b, use) {
     if (!lines.length) lines.push('The part from the cache is cheaper and answered faster.');
     lines.forEach((t) => { const p = document.createElement('p'); p.textContent = t; box.appendChild(p); });
   };
-  b.body.parentElement.appendChild(box);
+  acts.appendChild(box);
 }
 
 async function renderMsgs47(id, data, fresh) {
@@ -21612,7 +21791,17 @@ function newChat() {
   loadConversations();
   msgInput.focus();
 }
-newChatBtn.addEventListener('click', newChat);
+newChatBtn.addEventListener('click', () => { newChat(); closeDrawer(); });
+$('renameBtn').addEventListener('click', async () => {
+  const id = currentConv; if (!id) return;
+  const name = prompt('Name of this chat', convTitles.get(id) || '');
+  if (name === null || !name.trim()) return;
+  try {
+    const r = await fetch('api/conversations/' + id + '/title', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: name }) });
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+    convTitles.set(id, j.title); pillRefresh(); loadConversations();
+  } catch (e) { flashNote('Could not rename this chat: ' + e.message); }
+});
 
 let userScrolling = false;
 let scrollIdleTimer = null;
@@ -21624,7 +21813,7 @@ function pillRefresh() {
   if (!pill) return;
   if ($('cmLong')) $('cmLong').hidden = !currentConv;
   if ($('cmLoop')) $('cmLoop').hidden = !currentConv;  // PATCH61/U44: loops need a real chat
-  if (!currentConv) { pill.classList.remove('show'); return; }
+  if (!currentConv) { $('convPillTitle').textContent = 'New chat'; return; }
   $('convPillTitle').textContent = convTitles.get(currentConv) || 'New chat';
   pill.classList.add('show');
 }
@@ -22468,19 +22657,14 @@ function cpRenderModels() {
     b.addEventListener('click', function () { closeCpops(); fn(); });
     box.appendChild(b);
   }
-  cpRow('Account default', (f21ProvNames[f21Acct.provider] || f21Acct.provider) + (f21Acct.model ? ' / ' + f21Acct.model : ''), (!ov || !(ov.provider || ov.model)), function () { cpModelSet('', ''); });
+  cpRow('Your usual model', (f21ProvNames[f21Acct.provider] || f21Acct.provider) + (f21Acct.model ? ' / ' + f21Acct.model : ''), (!ov || !(ov.provider || ov.model)), function () { cpModelSet('', ''); });
   f21Saved.forEach(function (m) {
     cpRow(f21ChipName(m), f21ProvNames[m.provider] || m.provider, (m.provider === curP && m.model === curM), function () { cpModelSet(m.provider, m.model); });
   });
-  if (!f21Saved.length) {
-    const d = document.createElement('div');
-    d.className = 'cpop-head';
-    d.textContent = 'no saved models yet - add them in Settings';
-    box.appendChild(d);
-  }
+  cpRow('Another model\\u2026', '', false, function () { $('chatModelEdit').click(); });
 }
 const cmLabel = $('chatModelLabel');
-if (cmLabel) { cmLabel.title = 'pick a model for this chat'; cmLabel.addEventListener('click', function (e) { e.stopPropagation(); toggleCpop(modelPop); }); }
+if (cmLabel) { cmLabel.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cmLabel.click(); } }); cmLabel.addEventListener('click', function (e) { e.stopPropagation(); toggleCpop(modelPop); }); }
 document.addEventListener('click', function (e) {
   if (e.target && e.target.closest && (e.target.closest('.cpop') || e.target.closest('#attachBtn') || e.target.closest('#qsBtn') || e.target.closest('#chatModelLabel'))) return;
   closeCpops();
@@ -22850,7 +23034,7 @@ function send() {
           sweepArgChips();
           if (payload.conversation_id) currentConv = payload.conversation_id;
           if (payload.usage) replyUse(ensureBubble(), payload.usage);
-          if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .ct'); if (_f16el) _f16el.textContent = payload.title; }
+          if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .conv-open'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
           if (payload.est_tokens) { ctxBudget = payload.context_budget || ctxBudget; _refreshCtx27(currentConv); }  // PATCH43/U27: badge = context usage from the daemon painter, not the prompt-inclusive turn est
@@ -23018,7 +23202,7 @@ async function attachStream(id) {
           sweepArgChips();
           if (payload.conversation_id) currentConv = payload.conversation_id;
           if (payload.usage) replyUse(ensureBubble(), payload.usage);
-          if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .ct'); if (_f16el) _f16el.textContent = payload.title; }
+          if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .conv-open'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
           if (payload.est_tokens) { ctxBudget = payload.context_budget || ctxBudget; _refreshCtx27(currentConv); }  // PATCH43/U27: badge = context usage from the daemon painter, not the prompt-inclusive turn est
@@ -23372,7 +23556,7 @@ WEB_UI_LOCKBOX = """
 <link rel="apple-touch-icon" href="static/color.png">
 <title>NOIR // Lockbox</title>
 <style>
-:root{--bg:#05070d;--surface:#0b111c;--border:#1c2b45;--text:#dfe9f5;--dim:#5f7896;--accent:#00e5ff;--ok:#3ddc84;--warn:#ffb020;--bad:#ff5c6c;color-scheme:dark}
+:root{--bg:#05070d;--surface:#0b111c;--border:#1c2b45;--text:#dfe9f5;--dim:#8da2be;--accent:#00e5ff;--ok:#3ddc84;--warn:#ffb020;--bad:#ff5c6c;color-scheme:dark}
 *{margin:0;padding:0;box-sizing:border-box}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;background:var(--bg);color:var(--text);padding:16px 16px 48px;min-height:100vh;-webkit-font-smoothing:antialiased}
 .wrap{max-width:720px;margin:0 auto}
@@ -23558,12 +23742,12 @@ WEB_UI_SETTINGS = """
 <link rel="apple-touch-icon" href="static/color.png">
 <title>NOIR // Settings</title>
 <style>
-:root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#5f7896; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); }
-[data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#888; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); }
+:root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#8da2be; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); }
+[data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#a6a9ba; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); }
 [data-theme="ember"]  { --bg:#1c1310; --surface:#2a1c16; --border:#4a2c1e; --text:#f0e0d8; --dim:#a08878; --accent:#ff7849; --accent2:#ff7849; --glow:rgba(255,120,73,0.07); --glow2:rgba(255,120,73,0.04); }
 [data-theme="paper"]  { --bg:#f6f1e7; --surface:#fffdf8; --border:#d8cdb8; --text:#2b2620; --dim:#7a6f60; --accent:#b5482e; --accent2:#b5482e; --glow:rgba(181,72,46,0.06); --glow2:rgba(181,72,46,0.03); }
 [data-theme="goblin"] { --bg:#101710; --surface:#1a241a; --border:#2f4a2f; --text:#dce8dc; --dim:#8aa08a; --accent:#7ac74f; --accent2:#7ac74f; --glow:rgba(122,199,79,0.07); --glow2:rgba(122,199,79,0.04); }
-[data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#6e6e6e; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); }
+[data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#9c9c9c; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); }
 [data-theme="miku"] { --bg:#070c16; --surface:#111a29; --border:#2e6488; --text:#eaf2fb; --dim:#8ea3bd; --accent:#43cfe8; --accent2:#f4477c; --glow:rgba(67,207,232,0.10); --glow2:rgba(244,71,124,0.05); }
 [data-theme="cyberpunk"] { --bg:#120a04; --surface:#1f1208; --border:#4a2a10; --text:#ffe8d1; --dim:#b08a68; --accent:#ff6a1a; --accent2:#ff9e3d; --glow:rgba(255,106,26,0.08); --glow2:rgba(255,158,61,0.05); }
 [data-theme="dendra"] { --bg:#0d0714; --surface:#170d24; --border:#33204d; --text:#ece4f7; --dim:#9c8ab8; --accent:#b967ff; --accent2:#ff4fd8; --glow:rgba(185,103,255,0.08); --glow2:rgba(255,79,216,0.05); }
@@ -23722,9 +23906,9 @@ body{padding:10px;padding-bottom:44px}
 .taskTop b{font-size:15px}.taskWhen{color:var(--accent);font-size:13.5px;margin-top:3px}.off .taskWhen{color:var(--dim)}
 .taskText{color:var(--dim);font-size:12.5px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .taskActs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.taskActs .del{color:var(--accent2);margin-left:auto}
-input[type=checkbox].switch{appearance:none;-webkit-appearance:none;flex:none;width:42px;height:24px;margin:0;border:1px solid var(--border);border-radius:12px;background:var(--surface);cursor:pointer;position:relative;transition:background .15s}
-input[type=checkbox].switch::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--dim);transition:transform .15s}
-input[type=checkbox].switch:checked{background:var(--accent)}input[type=checkbox].switch:checked::after{transform:translateX(18px);background:var(--bg)}
+:is(input[type=checkbox].switch,.check>input[type=checkbox]){appearance:none;-webkit-appearance:none;flex:none;width:42px;height:24px;margin:0;border:1px solid var(--border);border-radius:12px;background:var(--surface);cursor:pointer;position:relative;transition:background .15s}
+:is(input[type=checkbox].switch,.check>input[type=checkbox])::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--dim);transition:transform .15s}
+:is(input[type=checkbox].switch,.check>input[type=checkbox]):checked{background:var(--accent)}:is(input[type=checkbox].switch,.check>input[type=checkbox]):checked::after{transform:translateX(18px);background:var(--bg)}
 .taskField{margin:14px 0}.taskField>label:first-child,.taskField>.cap{display:block;font-size:13px;color:var(--dim);margin-bottom:6px}
 .taskField>input:not([type=checkbox]),.taskField>textarea,.taskField>select{width:100%}
 .taskBits{display:flex;flex-wrap:wrap;gap:8px;align-items:center}#taskForm [hidden],#taskForm[hidden]{display:none!important}.taskField>label.check{display:flex}
@@ -23734,11 +23918,6 @@ input[type=checkbox].switch:checked{background:var(--accent)}input[type=checkbox
 .taskDays input:checked+span{background:var(--accent);border-color:var(--accent);color:var(--bg);font-weight:600}.taskDays input:focus-visible+span{outline:2px solid var(--accent2)}
 .card details{border-top:1px solid var(--border);margin-top:14px;padding-top:12px}.card summary{cursor:pointer;font-size:13.5px;color:var(--text)}
 a.btn{display:inline-flex;align-items:center;text-decoration:none}
-@media (min-width:1000px){
-.sdrawer{transform:none;width:260px}
-#secBtn,#secClose{display:none}
-body{padding-left:276px}
-}
 .card details.conn{margin-top:0;padding:0}.card details.conn:first-of-type{margin-top:12px}
 .conn>summary{display:flex;align-items:center;gap:10px;padding:14px 0}.conn>summary .conn-pill{margin-left:auto}
 .conn>summary::before{content:"\\203A";color:var(--dim);font-size:18px;line-height:1;transition:transform .15s}.conn[open]>summary::before{transform:rotate(90deg)}
@@ -23750,16 +23929,68 @@ body{padding-left:276px}
 .conn code{word-break:break-all}
 .cxChips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.cxChips .btn{margin:0}.cxActs{margin:0 0 6px!important;padding:0!important;border:0!important}.cxActs>summary{color:var(--dim)!important;font-size:12.5px!important}.cxCert{display:block;margin:10px 0;font-size:12px}#cxPick [hidden],#cxPick[hidden],#cxAdd[hidden],#cxLocked[hidden]{display:none!important}
 .conn .cap,#cxPick .cap{font-weight:600;margin:16px 0 4px}#cxPick{margin-top:14px;border-top:1px solid var(--border);padding-top:14px}.conn select{max-width:230px}
-.btn.alt.cxDel{color:var(--warn);margin-left:auto}#cxAdd{margin-top:12px}.row input[type=checkbox].switch{min-height:0;height:24px;width:42px;padding:0}
+.btn.alt.cxDel{color:var(--warn);margin-left:auto}#cxAdd{margin-top:12px}.row :is(input[type=checkbox].switch,.check>input[type=checkbox]){min-height:0;height:24px;width:42px;padding:0}
+/* ── layout ── */
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body{line-height:1.5}
+.wrap{max-width:760px;display:flex;flex-direction:column}
+#f22Wrap,#updWrap,#apWrap{display:contents}
+.sbar{order:-3;position:sticky;border:0;border-radius:0;box-shadow:none;background:var(--bg);padding:8px 0;margin:-16px 0 8px}
+.pagehead{order:-2;margin:0 0 18px}.pagehead h1{font-size:24px;font-weight:650;line-height:1.25}.pagehead p{color:var(--dim);font-size:14px;margin-top:4px}
+.card{padding:20px 22px;margin-bottom:16px;transition:none}
+.card:hover{border-color:var(--border);box-shadow:none;transform:none}
+.card h2{font-size:16px;color:var(--text);text-transform:none;letter-spacing:0;margin-bottom:12px}
+.card h2::before{display:none}
+.hint,.lead,.status{font-size:13px;line-height:1.55}
+.hint a,.lead a,.status a{color:var(--accent)}
+.row{justify-content:flex-start;gap:8px 14px;margin-bottom:12px}
+.row label{color:var(--text);font-size:14px}
+.kv .k,.fields label,.taskField>label:first-child,.taskField>.cap{color:var(--text)}
+.kv{font-size:14px}
+@media (min-width:641px){
+.row>label:first-child:not(.check):not(.chk){flex:0 0 190px;overflow-wrap:anywhere}
+.row>label:first-child+input:not(:last-child):not([type=file]){margin-left:0}
+.row input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=number]):not([style*="width"]),.row select:not([style*="width"]){flex:0 1 340px}
+.row:has(>textarea)>label:first-child:not(.check):not(.chk){flex:none}
+.row input[type=number]:not([style*="width"]){width:130px}
+}
+/* a switch at the end of its line */
+.row label.check,.check{flex-direction:row-reverse;justify-content:space-between;gap:20px;min-height:40px;font-size:14px;color:var(--text);cursor:pointer}
+.row label.check,.check>*{min-width:0}
+.check input[type=checkbox]{width:42px;height:24px}
+.hint+.check,.lead+.check{margin-top:10px}
+.memory-file{font-size:14px;color:var(--text);border:1px solid var(--border);border-radius:10px}
+.memory-file .sz{font-size:12.5px}
+.conn summary,.card summary{min-height:40px;align-items:center}.card details:not(.conn)>summary{padding:9px 0}
+/* ── side menu: always open where there is room (also on a tablet or an unfolded phone) ── */
+.sdrawer-head h2{font-size:18px;color:var(--text);text-transform:none;letter-spacing:0}
+.secchatbox{display:flex;gap:8px;margin:0 12px 6px}.secchat,.sechelp{display:flex;align-items:center;margin:0;padding:0 10px;min-height:38px;border:0;border-radius:9px;color:var(--dim);font-size:14px;font-weight:400}.sechelp b{color:inherit;font-weight:400}
+.secchat:hover,.sechelp:hover{color:var(--text);background:rgba(127,127,127,.12)}
+.secgroup,.secgroup:first-child{margin:16px 0 4px;padding-left:12px;font-size:12px;font-weight:600;letter-spacing:0;text-transform:none;opacity:1}
+.secnav a{display:flex;align-items:center;min-height:40px;padding:4px 12px;font-size:14px;border-radius:9px;margin-bottom:1px}
+.secnav a:hover{background:rgba(127,127,127,.12);color:var(--text)}
+.secnav a.active{background:rgba(127,127,127,.2);color:var(--text);box-shadow:inset 3px 0 0 var(--accent)}
+.ver{padding:8px 16px calc(10px + env(safe-area-inset-bottom));font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (min-width:700px) and (min-height:480px){
+:root{--side:clamp(214px,25vw,264px)}
+.sdrawer{transform:none;width:var(--side);transition:none}
+.sbar,#secClose,.sbackdrop{display:none}
+body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
+}
+@media (horizontal-viewport-segments:2){:root{--side:env(viewport-segment-right 0 0,50vw)}body{padding-left:calc(env(viewport-segment-left 1 0,50vw) + 16px)}}
+@media (max-width:640px){.sbar{margin-top:-10px}.card{padding:16px}.pagehead h1{font-size:22px}.row{gap:6px 10px}}
+@media (min-width:1400px){.wrap{max-width:760px}.card{padding:22px 24px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}}
 </style>
 </head>
 <body>
 <div class="sbackdrop" id="secBackdrop"></div>
 <aside class="sdrawer" id="secDrawer" aria-label="Settings sections">
-<div class="sdrawer-head"><h2>Settings sections</h2><button id="secClose" aria-label="Close menu">&#10005;</button></div>
+<div class="sdrawer-head"><h2>Settings</h2><button id="secClose" aria-label="Close menu">&#10005;</button></div>
 <span class="secchatbox"><a class="secchat" href="." onclick="secClose()">&#8592; Back to chat</a><a class="sechelp" href="help" onclick="secClose()"><b>Help</b></a></span>
   <input class="secfind" id="secFind" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off">
-  <div class="secnav" id="secNav"></div>
+  <nav class="secnav" id="secNav"></nav>
+  <div class="ver">__NOIR_VER__</div>
 </aside>
 <div class="wrap">
 <div class="sbar">
@@ -23767,6 +23998,8 @@ body{padding-left:276px}
   <div class="sbar-title">NOIR<span class="slash">//</span>Settings</div>
   <span class="sbar-title" style="margin-left:auto;color:var(--dim);font-weight:400;font-size:12.5px"><a href="." style="color:var(--dim);text-decoration:none">Chat</a></span>
 </div>
+
+<header class="pagehead"><h1 id="secTitle">Settings</h1><p id="secAbout"></p></header>
 
 <div class="card" data-sec="personal">
   <h2>Model</h2>
@@ -23952,7 +24185,7 @@ body{padding-left:276px}
 </div>
 
 <div class="card" id="compactionCard" style="display:none" data-sec="personal">
-  <h2>Compaction</h2>
+  <h2>Long chats</h2>
   <p class="lead">When a chat no longer fits into the context window, your model sums up the older part and keeps the newest messages. You can change what the summary should contain, and how full the window may get before that (0.8 is 80%).</p>
   <div class="row"><label>Compaction prompt</label>
     <textarea id="compaction_prompt" rows="8" style="width:100%;max-width:520px;font-family:monospace;font-size:12px" placeholder="empty: the built-in prompt"></textarea>
@@ -23981,7 +24214,7 @@ body{padding-left:276px}
   <div class="status" id="spStatus"></div>
 </div>
 <div class="card" id="tier0Card" style="display:none" data-sec="owner">
-  <h2>Tier 0 — the constitution</h2>
+  <h2>House rules (Tier 0)</h2>
   <div class="row" style="margin:0 0 8px"><label>Scope</label>
     <select id="t0Scope" onchange="loadTier0()">
       <option value="global">Instance — binds everyone except you</option>
@@ -23996,7 +24229,7 @@ body{padding-left:276px}
 </div>
 
 <div class="card" data-sec="personal">
-  <h2>Advanced — model parameters</h2>
+  <h2>Advanced</h2>
   <p class="lead">Leave a field empty to use what the provider thinks is best. Not every model accepts every value: if replies fail after a change, empty the field again.</p>
   <div class="row"><label>Temperature</label><input id="temperature" type="number" step="0.1" min="0" max="2" placeholder="default" style="max-width:180px"></div>
   <div class="hint">0 is sober and repeatable, 2 is wild.</div>
@@ -26430,18 +26663,18 @@ async function doLogoutAll() {
    lists cards that this account can see. */
 const s$ = (id) => document.getElementById(id);
 const SEC_PAGES = [
-  ["AI model", ["Model", "Advanced — model parameters", "Compaction"]],
-  ["Persona & memory", ["Your persona", "Conversation memory", "Your Memory Files", "Your Skills", "System prompt", "Tier 0 — the constitution"]],
-  ["Scheduled tasks", ["Scheduled Tasks"]],
-  ["Tools", ["Tools", "Web Search", "Media generation"]],
-  ["Connections", ["NOIR app", "Connectors", "MCP Servers"]],
-  ["Passwords & approvals", ["Signing in", "Links", "Credential Approvals", "Credential Vault", "Vaultwarden"]],
-  ["Appearance", ["Agent face", "Appearance"]],
-  ["Usage", ["Usage"]],
-  ["Backup & data", ["After a merge", "Automatic backups", "Backup to this device", "Restore", "Export / Import"]],
-  ["People", ["Pending Access", "Invites"]],
-  ["Two servers", ["High availability"]],
-  ["System", ["System", "Session", "Connection & TLS", "Updates", "Instance Logs"]]
+  ["AI model", ["Model", "Context limits", "Spending limits", "Long chats", "Advanced"], "Your agent", "Which model answers, and how much it may read, write and cost."],
+  ["Persona & memory", ["Your persona", "Your Memory Files", "Your Skills", "Conversation memory", "System prompt", "House rules (Tier 0)"], "Your agent", "Who your agent is and what it knows about you."],
+  ["Tools", ["Tools", "Web Search", "Media generation"], "Your agent", "What your agent may use for its answers."],
+  ["Scheduled tasks", ["Scheduled Tasks"], "Your agent", "Work that happens by itself, at the times you choose."],
+  ["Connections", ["NOIR app", "Connectors", "MCP Servers"], "Your agent", "Your phone, and the services your agent can work with."],
+  ["Passwords & approvals", ["Credential Approvals", "Signing in", "Links", "Credential Vault", "Vaultwarden"], "Your account", "How you sign in, and what needs your OK."],
+  ["Appearance", ["Appearance", "Agent face"], "Your account", "Colours, chat names and the face of your agent."],
+  ["Usage", ["Usage"], "Your account", "How much your models have read and written."],
+  ["Backup & data", ["After a merge", "Export / Import", "Automatic backups", "Copy in Nextcloud", "Backup to this device", "Restore"], "This server", "Keep a copy, move your data or get it back."],
+  ["People", ["Pending Access", "Invites"], "This server", "Who may use this server."],
+  ["Two servers", ["High availability"], "This server", "A second server that takes over when this one fails."],
+  ["System", ["System", "Updates", "Connection & TLS", "Session", "Instance Logs"], "This server", "The state of this server, updates and logs."]
 ];
 let secRole = 'user', secPageNow = SEC_PAGES[0][0];
 const secSlug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -26466,10 +26699,19 @@ function renderSecNav() {
   const nav = s$('secNav'), pages = secCards(), find = s$('secFind').value.trim().toLowerCase();
   if (!(pages.get(secPageNow) || []).length) secPageNow = SEC_PAGES[0][0];
   nav.textContent = '';
-  let found = 0;
+  let found = 0, group = '';
+  const shown = SEC_PAGES.find((g) => g[0] === secPageNow);
+  s$('secTitle').textContent = find ? 'Search' : secPageNow;
+  s$('secAbout').textContent = find ? '' : (shown && shown[3]) || '';
   document.querySelectorAll('.card.sec-on').forEach((c) => c.classList.remove('sec-on'));
   pages.forEach((cards, name) => {
     if (!cards.length) return;
+    const page = SEC_PAGES.find((g) => g[0] === name);
+    if (page && page[2] !== group && !find) {
+      group = page[2];
+      const h = document.createElement('div'); h.className = 'secgroup'; h.textContent = group;
+      nav.appendChild(h);
+    }
     const a = document.createElement('a');
     a.href = '#' + secSlug(name);
     a.textContent = name;
@@ -26477,6 +26719,8 @@ function renderSecNav() {
     a.onclick = (ev) => { ev.preventDefault(); s$('secFind').value = ''; secSetPage(name); };
     nav.appendChild(a);
     cards.forEach((c) => {
+      const at = page ? String(1 + page[1].indexOf(c.querySelector('h2').textContent.trim())) : '';
+      if (c.style.order !== at) c.style.order = at;
       const on = find ? c.textContent.toLowerCase().indexOf(find) >= 0 : name === secPageNow;
       if (on) { c.classList.add('sec-on'); found++; }
     });
@@ -29323,13 +29567,13 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not self._auth_user():
                 self._redirect_login()
                 return
-            self._html(200, WEB_UI_SHARES)
+            self._html(200, WEB_UI_SHARES.replace("__NOIR_VER__", NOIR_VERSION_LINE))
             return
         if path == "/groups":
             if not self._auth_user():
                 self._redirect_login()
                 return
-            self._html(200, WEB_UI_GROUPS)
+            self._html(200, WEB_UI_GROUPS.replace("__NOIR_VER__", NOIR_VERSION_LINE))
             return
         if path == "/share" or path.startswith("/share/"):
             _share_route_get(self, path)
@@ -29368,7 +29612,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             if _f20_welcome_gate(self):
                 return
-            self._html(200, WEB_UI_CHAT)
+            self._html(200, WEB_UI_CHAT.replace("__NOIR_VER__", NOIR_VERSION_LINE))
         elif path == "/vault-key":
             # 0.7a lockbox page. Owner-only: this is where the master key
             # lives; a resident must never see the plumbing of their own cage.
@@ -29393,7 +29637,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             if not self._auth_user():
                 self._redirect_login()
                 return
-            self._html(200, WEB_UI_SETTINGS)
+            self._html(200, WEB_UI_SETTINGS.replace("__NOIR_VER__", NOIR_VERSION_LINE))
         elif path.split("?")[0] == "/help" or path.split("?")[0].startswith("/help/"):
             # F13 Help Center. SCAR: path keeps its query string (rstrip("/")
             # does not strip it), so match on the split form; _help_route
@@ -30753,6 +30997,8 @@ class MaraHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/chat":
             self._handle_chat()
+        elif path.startswith("/api/conversations/") and path.endswith("/title"):
+            self._handle_conv_title(path[len("/api/conversations/"):-len("/title")])
         elif path.startswith("/api/conversations/") and path.endswith("/delete"):
             self._handle_conv_delete(path[len("/api/conversations/"):-len("/delete")])
         elif path == "/api/memory":
@@ -32744,6 +32990,23 @@ class MaraHandler(BaseHTTPRequestHandler):
             self._handle_openai_compat()
         else:
             self._json(404, {"error": "not found"})
+
+    def _handle_conv_title(self, cid):
+        """Rename one of the caller's own chats."""
+        u = self._need_user()
+        if not u:
+            return
+        body = self._json_object_body(4096)
+        if body is None:
+            return
+        title = " ".join("".join(ch if ch.isprintable() else " " for ch in str(body.get("title") or "")).split())[:120]
+        if not title:
+            self._json(400, {"error": "a chat needs a name"})
+            return
+        with sqlite3.connect(DB_PATH) as db:
+            done = _valid_conv_id(cid) and db.execute("UPDATE conversations SET title=? WHERE id=? AND user_id=?",
+                                                      (title, cid, u["username"])).rowcount
+        self._json(200 if done else 404, {"title": title} if done else {"error": "not found"})
 
     def _handle_conv_delete(self, cid):
         # S4f6: delete one conversation - the caller's own only (foreign
