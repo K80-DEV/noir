@@ -39241,7 +39241,7 @@ _FW = (
         "Save. If it does not work, check that UPnP does not use the same port."],
      "<b>Settings &gt; Internet</b>, choose the WAN, <b>Dynamic DNS &gt; Create New Dynamic DNS</b>.", "https://help.ui.com/hc/en-us/articles/235723207-UniFi-Gateway-Port-Forwarding", ""),
     ("provider", "AT&amp;T", "BGW and CGW gateways", [
-        "Open <code>http://192.168.1.254</code>, then <b>Firewall &gt; NAT/Gaming</b>. It asks for the access code on the label.",
+        "Open <code>http://192.0.2.254</code>, then <b>Firewall &gt; NAT/Gaming</b>. It asks for the access code on the label.",
         "<b>Custom Services</b>: name it, global port range <b>{port}</b> to <b>{port}</b>, base host port <b>{port}</b>, protocol <b>TCP</b>, and add it.",
         "Go back, choose the new service and the server under <b>Needed by Device</b>, and add it."],
      "", "https://www.att.com/support/article/internet/KM1206322/", "From the pages for sister models. On your box the names may differ a little."),
@@ -39260,7 +39260,7 @@ _FW = (
         "Use a VPN instead, or let somebody else host the group."],
      "", "https://www.t-mobile.com/community/discussions/troubleshooting/nat-forwarding-in-t-mobile-gateway/117072/replies/117094", "Only from the forum of T-Mobile. There was no official page to check it."),
     ("provider", "Verizon Fios", "CR1000A and similar", [
-        "Open <code>https://192.168.1.1</code>, then <b>Advanced &gt; Security &amp; Firewall &gt; Port Forwarding</b>.",
+        "Open <code>https://192.0.2.11</code>, then <b>Advanced &gt; Security &amp; Firewall &gt; Port Forwarding</b>.",
         "Name: anything. Both ports: <b>{port}</b>. Device: the server ({server}). Protocol: <b>TCP</b>.",
         "<b>Add to list</b>, then <b>Apply changes</b>."],
      "", "https://www.verizon.com/content/dam/verizon/support/consumer/documents/internet/verizon-router-guide.pdf", ""),
@@ -39294,7 +39294,7 @@ forward the port twice: from the first router to the second, and from there to t
 <h2>3. Forward the port</h2>
 <div class="card" id="pick" style="display:none"><p><label for="fk">What do you have?</label><br><select id="fk"></select></p><p><label for="fb">Brand</label><br><select id="fb"></select></p>
 <p><label for="fv">Version</label><br><select id="fv"></select></p><p><label for="fp">Port of the group chats (Group chats, Port and addresses)</label><br><input id="fp" inputmode="numeric" maxlength="5"></p>
-<p><label for="fs">Address of the server at home</label><br><input id="fs" maxlength="45" placeholder="192.168.1.20"></p></div>
+<p><label for="fs">Address of the server at home</label><br><input id="fs" maxlength="45" placeholder="192.0.2.30"></p></div>
 <style>#pick select,#pick input{width:100%;max-width:420px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:9px;font:inherit;font-size:16px}
 .fw{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:10px 16px;margin:10px 0}.fw h3{font-size:15px}.src{font-size:12px;color:var(--dim)}</style>
 """]
