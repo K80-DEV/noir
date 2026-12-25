@@ -14,9 +14,9 @@ lives at `updates/<version>/cairn.py` inside its tag, and its bytes are
 attested by the signed manifest that shipped with it
 (`updates/manifest.json` at that tag):
 ```bash
-curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7t/updates/0.7t/cairn.py
+curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v0.7u/updates/0.7u/cairn.py
 sha256sum cairn.py
-# expected: e44472913ddcf70a640868698b8a796294fce148ff68390a509631128c5fcfff  cairn.py (2748705 bytes)
+# expected: 499c0a8758ac384484656052ed724ff92bec051ca06007194708b58d2fa930b4  cairn.py (2769989 bytes)
 ```
 
 Since 0.7q the published `cairn.py` is a PACKED file: the connectors folder rides inside it

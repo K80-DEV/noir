@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7t",
+  "version": "0.7u",
   "min_allowed_version": "0.6",
-  "nonce": 37,
-  "released_utc": "2026-12-25T19:05:13Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7t/",
+  "nonce": 38,
+  "released_utc": "2026-12-25T20:29:07Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7u/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "e44472913ddcf70a640868698b8a796294fce148ff68390a509631128c5fcfff",
-      "bytes": 2748705
+      "sha256": "499c0a8758ac384484656052ed724ff92bec051ca06007194708b58d2fa930b4",
+      "bytes": 2769989
     }
   ],
-  "notes": "NOIR 0.7t - second sign-in step and passkeys, updates that cover every NOIR on the machine, group chats, a router guide with a picker, and logins from Vaultwarden or Bitwarden that the agent can use but never sees. The second step (authenticator app, recovery codes) and passkeys are off until a person switches them on for their own account; passkeys need https with a trusted certificate and a name. Update coverage: the instance that is updated first asks the others one after the other; each checks the signature, makes its own backup, tests itself and goes back on a failure - instances running as different users need NOIR_SIBLINGS pointing at a folder they all write. Group chats put several people and their AIs in one chat; hosting needs the cryptography package 48 or newer (INSTALL part 8c puts one next to NOIR only). Vaultwarden logins are owner-only, the agent sees names and usernames but never passwords, and each use asks (INSTALL part 8d). The published file stays packed: the connectors folder rides inside it. Nonce 37.",
-  "sig": "9qtWufg+zDaEFOTo51jrQm35JRb5hh+f92tRA7digBp/vlIkMTv2yxocjmWHtbKkKAPFXYeO5YUJvazhFxa5AA=="
+  "notes": "NOIR 0.7u - copies of the automatic backups in your Nextcloud. Every automatic backup also goes to a folder in your Nextcloud; connect once in the browser and never type your Nextcloud password into NOIR. Only encrypted backups leave: Nextcloud sees when a backup was made and how large it is, not what is in it. Large backups go in 16 MB parts and only the missing parts are sent after an interruption. NOIR checks the size of the copy and only then deletes its own oldest ones, keeping 7 unless you choose another number. When it does not work, NOIR says why and tries again. The server uses the folder NOIR/Server; every phone gets its own folder. With two servers each one makes and sends its own backups - that combination is not tested. The published file stays packed: the connectors folder, away.py included, rides inside it. Nonce 38.",
+  "sig": "Hst4JL7p0NC/bw45OoODhM1BVL+AHTrCaQqkYwZtxdowJ/0rK37hBho3Kw1raFg5nHNwT4GYogWJyFguDqZsCQ=="
 }
