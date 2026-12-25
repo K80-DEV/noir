@@ -6474,7 +6474,7 @@ COMMAND_TOOLS = frozenset(("execute_shell", "write_file", "edit_file", "create_t
 _INSIDE_TOOLS = COMMAND_TOOLS | frozenset((
     "read_file", "glob_files", "grep_files", "list_shell_jobs", "get_shell_job", "wait_for_job",
     "stop_shell_job", "memory", "list_conversations", "list_tasks", "delete_task", "start_loop",
-    "stop_loop", "list_loops", "list_skill_files", "read_skill_file", "delete_skill_file",
+    "stop_loop", "list_loops", "long_task", "list_skill_files", "read_skill_file", "delete_skill_file",
     "generate_image", "generate_speech", "send_file", "vault_list", "google_connect", "ms_connect",   # the last five are in old chats
     "github_connect", "ha_connect", "opnsense_connect"))
 _NETWORK_COMMAND = re.compile(r"://|\b(curl|wget|git|ssh|scp|sftp|rsync|nc|ncat|telnet|ftp|lynx|w3m)\b")
@@ -8688,8 +8688,18 @@ def _f18_tick(now=None):
 
 
 def _f18_loop():
+    after = time.monotonic() + F18_TICK_SECONDS
     while True:
-        time.sleep(F18_TICK_SECONDS)
+        if _loop_wake.wait(F18_TICK_SECONDS):      # a step of a long task is over, and the next one may begin
+            _loop_wake.clear()
+            try:
+                if _ha_runs_jobs():
+                    _u44_tick()
+            except Exception:
+                log.exception("U44 loop tick failed (continuing)")
+            if time.monotonic() < after:
+                continue
+        after = time.monotonic() + F18_TICK_SECONDS
         try:
             _ha_standby_tasks()
             if _ha_runs_jobs():
@@ -9448,6 +9458,224 @@ def _u44_ensure(db):
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS loops_one_active_per_conv"
                " ON loops(conv_id) WHERE status='active'")
     db.execute("CREATE INDEX IF NOT EXISTS loops_tick ON loops(status, next_fire)")
+    have = {row[1] for row in db.execute("PRAGMA table_info(loops)")}
+    for name, kind in (("goal", "TEXT"), ("notes", "TEXT"), ("ends", "REAL"), ("fails", "INTEGER"), ("idle", "INTEGER"), ("why", "TEXT")):
+        if name not in have:
+            db.execute("ALTER TABLE loops ADD COLUMN %s %s" % (name, kind))
+
+# --- Long tasks -----------------------------------------------------------------
+# A loop with a goal: one step follows the other until the AI says that it is done. One answer has
+# an end (the output limit, a full context, a restart); a step ends there and the next one goes on
+# from the notes that the AI keeps in the row, outside of the chat.
+LONG_STEPS = 50                # until the user is asked whether it should go on
+LONG_STEPS_MAX = 1000
+LONG_HOURS = 24
+LONG_HOURS_MAX = 24 * 30
+LONG_PER_ACCOUNT = 5
+LONG_GOAL_CHARS = 20000
+LONG_NOTES_CHARS = 12000
+_LONG_RETRY = (60, 300, 900, 1800, 3600)      # after a step that failed, in seconds
+_LONG_IDLE = 3                 # steps in a row without a tool and without new notes
+_long_cancel = {}              # loop id -> Event of the step that runs
+_long_said = {}                # loop id -> what the AI reported in the step that runs
+_loop_wake = _u44_threading.Event()
+
+
+def _long_end(username, conv_id, status, steps, why):
+    log_event(username, "longtask.end", conv_id=conv_id, status=status, steps=steps)
+    _push_long(username, conv_id, status, why)
+
+
+def _long_text(L):
+    """What the AI reads with every step. It is not kept in the chat."""
+    left = max(0.0, (L["ends"] or 0) - time.time()) / 3600
+    return ("\n\n[NOIR: This is step %d of at most %d of a long task; %s left. You work alone, the user may be away. "
+            "After your answer the next step starts by itself, so you do not have to finish now.\n"
+            "- Work on the task with your tools. Do not only announce what you will do.\n"
+            "- Call long_task with status \"working\" and your notes whenever something is finished, and before a step gets long: what is done, "
+            "what is left, where files are, what did not work. Older parts of this chat may be missing later; the notes are always there.\n"
+            "- Call long_task with status \"done\" only when everything is finished and you have checked it. Then write the result for the user.\n"
+            "- Call long_task with status \"blocked\" if only the user can help, and say what you need.\n"
+            "- If you have to wait for something, call it with status \"working\" and wait_minutes.\n"
+            "The task:\n%s\n\nYour notes so far:\n%s]"
+            % (L["cycles_done"], L["max_cycles"], "%d hours" % left if left >= 2 else "%d minutes" % (left * 60),
+               L["goal"], (L["notes"] or "").strip() or "(none yet)"))
+
+
+def _long_tool(args, username, conv_id):
+    """long_task: start, working, done or blocked."""
+    if not username or _is_share_principal(username):
+        return "Error: long tasks need a signed-in account."
+    args = args if isinstance(args, dict) else {}
+    status, text = str(args.get("status") or "").strip().lower(), str(args.get("notes") or "").strip()
+    conv = str(conv_id or "").strip()
+    if not conv:
+        return "Error: a long task needs a chat."
+    if status == "start":
+        code, said = _long_start(username, {"conv_id": conv, "goal": args.get("goal"), "max_steps": args.get("max_steps"),
+                                            "hours": args.get("hours"), "notes": text})
+        return "Error: " + said["error"] if code >= 400 else \
+            "Started. Now end your turn with one short sentence; the first step begins right after it."
+    if status not in ("working", "done", "blocked"):
+        return "Error: status must be start, working, done or blocked."
+    with sqlite3.connect(DB_PATH) as db:
+        _u44_ensure(db)
+        row = db.execute("SELECT id, notes FROM loops WHERE conv_id=? AND owner=? AND status='active' AND goal IS NOT NULL",
+                         (conv, username)).fetchone()
+        if row is None:
+            return "Error: no long task runs in this chat. Start one with status \"start\" and a goal."
+        if text:
+            if len(text) > LONG_NOTES_CHARS:
+                return "Error: the notes are too long (%d characters, at most %d). Keep long material in a file and note its path." % (len(text), LONG_NOTES_CHARS)
+            db.execute("UPDATE loops SET notes=? WHERE id=?", (text, row[0]))
+    said = {"status": status, "why": text, "noted": bool(text) and text != row[1]}
+    wait = args.get("wait_minutes")
+    if status == "working" and isinstance(wait, (int, float)) and wait > 0:
+        said["wait"] = min(float(wait), 7 * 1440) * 60
+    if row[0] in _long_cancel:               # a step runs; it counts when the step ends
+        before = _long_said.get(row[0]) or {}
+        _long_said[row[0]] = {**said, "noted": said["noted"] or before.get("noted", False)}
+    elif status != "working":                # said in a normal answer between two steps
+        _long_close(row[0], status, text or "", username, conv)
+    return {"working": "Noted." + (" The next step starts in %d minutes, so end your turn now." % (said["wait"] / 60) if said.get("wait") else " Go on."),
+            "done": "Noted. Write the result for the user now.", "blocked": "Noted. Tell the user now what you need."}[status]
+
+
+def _long_close(lid, status, why, username, conv):
+    status = "done" if status == "done" else "paused"
+    with sqlite3.connect(DB_PATH) as db:
+        got = db.execute("UPDATE loops SET status=?, why=?, next_fire=0, lease_until=NULL WHERE id=? AND status='active'",
+                         (status, why[:1000], lid))
+        steps = db.execute("SELECT cycles_done FROM loops WHERE id=?", (lid,)).fetchone()
+    if got.rowcount:
+        _long_end(username, conv, status, steps[0], why)
+
+
+def _long_number(value, usual, most):
+    if value in (None, ""):
+        return usual
+    value = int(value)
+    if not 1 <= value <= most:
+        raise ValueError
+    return value
+
+
+def _long_start(username, body):
+    """Starts a long task, or continues one that waits. Returns (http code, payload)."""
+    conv, goal = str(body.get("conv_id") or "").strip(), str(body.get("goal") or "").strip()
+    try:
+        steps, hours = _long_number(body.get("max_steps"), LONG_STEPS, LONG_STEPS_MAX), _long_number(body.get("hours"), LONG_HOURS, LONG_HOURS_MAX)
+    except (TypeError, ValueError, OverflowError):
+        return 400, {"error": "max_steps must be between 1 and %d, and hours between 1 and %d" % (LONG_STEPS_MAX, LONG_HOURS_MAX)}
+    now = time.time()
+    with sqlite3.connect(DB_PATH) as db:
+        _u44_ensure(db)
+        row = db.execute("SELECT user_id FROM conversations WHERE id=?", (conv,)).fetchone()
+        if row is None or row[0] != username:
+            return 404, {"error": "conversation not found"}
+        waits = None
+        if body.get("again"):
+            waits = db.execute("SELECT id FROM loops WHERE conv_id=? AND owner=? AND goal IS NOT NULL AND status='paused'"
+                               " ORDER BY created_at DESC LIMIT 1", (conv, username)).fetchone()
+            if waits is None:
+                return 404, {"error": "no long task waits in this chat"}
+        elif not goal or len(goal) > LONG_GOAL_CHARS:
+            return 400, {"error": "describe the task (at most %d characters)" % LONG_GOAL_CHARS}
+        if db.execute("SELECT 1 FROM loops WHERE conv_id=? AND status='active'", (conv,)).fetchone():
+            return 409, {"error": "a loop or a long task runs in this chat already - stop it first"}
+        if db.execute("SELECT COUNT(*) FROM loops WHERE owner=? AND status='active' AND goal IS NOT NULL", (username,)).fetchone()[0] >= LONG_PER_ACCOUNT:
+            return 409, {"error": "at most %d long tasks run at the same time" % LONG_PER_ACCOUNT}
+        try:
+            if waits:
+                lid = waits[0]
+                db.execute("UPDATE loops SET status='active', next_fire=?, max_cycles=cycles_done+?, ends=?, fails=0, idle=0, why=NULL,"
+                           " lease_until=NULL WHERE id=?", (now, steps, now + 3600 * hours, lid))
+            else:
+                lid = str(uuid.uuid4())
+                db.execute("UPDATE loops SET status='stopped' WHERE conv_id=? AND goal IS NOT NULL AND status='paused'", (conv,))
+                db.execute("INSERT INTO loops (id, owner, conv_id, prompt, interval_secs, max_cycles, cycles_done, next_fire, status,"
+                           " created_at, goal, notes, ends, fails, idle) VALUES (?,?,?,'',?,?,0,?,'active',?,?,?,?,0,0)",
+                           (lid, username, conv, U44_MIN_INTERVAL, steps, now, now, goal, str(body.get("notes") or "")[:LONG_NOTES_CHARS], now + 3600 * hours))
+        except sqlite3.IntegrityError:
+            return 409, {"error": "a loop or a long task runs in this chat already - stop it first"}
+    log_event(username, "longtask.start", conv_id=conv, max_steps=steps, hours=hours)
+    _loop_wake.set()
+    return 200, {"ok": True, "id": lid}
+
+
+def _long_after(L, ok, res):
+    """What follows on a step: the next one, a pause or the end."""
+    said, now = _long_said.pop(L["id"], None) or {}, time.time()
+    with sqlite3.connect(DB_PATH) as db:
+        db.row_factory = sqlite3.Row
+        row = db.execute("SELECT * FROM loops WHERE id=? AND lease_token=? AND status='active'", (L["id"], L["lease_token"])).fetchone()
+        if row is None:
+            return                            # stopped, or another server took over
+        fails = 0 if ok else (row["fails"] or 0) + 1
+        idle = 0 if not ok or said.get("noted") or said.get("wait") or "| tools:" in (res or "") else (row["idle"] or 0) + 1
+        status, why, after = "active", None, now
+        if said.get("status") in ("done", "blocked"):
+            status, why = "done" if said["status"] == "done" else "paused", said["why"]
+        elif (res or "").startswith("conversation is gone"):
+            status, why = "stopped", res
+        elif fails > len(_LONG_RETRY):
+            status, why = "paused", "The model did not answer %d times in a row: %s" % (fails, res)
+        elif idle >= _LONG_IDLE:
+            status, why = "paused", "Nothing happened in the last %d steps." % idle
+        elif row["cycles_done"] >= row["max_cycles"]:
+            status, why = "paused", "%d steps are used up." % row["cycles_done"]
+        elif now >= (row["ends"] or 0):
+            status, why = "paused", "The time for this task is over."
+        elif not ok:
+            after = now + _LONG_RETRY[fails - 1]
+        else:
+            after = now + said.get("wait", 0)
+        db.execute("UPDATE loops SET last_fire=?, last_result=?, lease_until=NULL, status=?, why=?, next_fire=?, fails=?, idle=? WHERE id=?",
+                   (now, (res or "")[:400] + ("" if ok else " [error]"), status, (why or "")[:1000] or None,
+                    after if status == "active" else 0, fails, idle, L["id"]))
+    if status in ("done", "paused"):
+        _long_end(L["owner"], L["conv_id"], status, row["cycles_done"], why or "")
+    elif after == now:
+        _loop_wake.set()
+
+
+def _long_run(L):
+    try:
+        ok, res = _u44_cycle(L)
+    except Exception:
+        log.exception("long task: a step failed")
+        ok, res = False, "worker crashed"
+    finally:
+        _long_cancel.pop(L["id"], None)
+    try:
+        _long_after(L, ok, res)
+    except Exception:
+        log.exception("long task: a step was not recorded")     # the lease ends by itself, then it goes on
+    finally:
+        with _u44_inflight_lock:
+            _u44_inflight.discard(L["id"])
+        _loop_wake.set()
+
+
+def _long_boot():
+    """After a restart the step that was cut off is not waited for."""
+    if _ha_on() and not _ha_active():
+        return
+    with sqlite3.connect(DB_PATH) as db:
+        _u44_ensure(db)
+        db.execute("UPDATE loops SET lease_until=NULL, next_fire=MIN(next_fire, ?) WHERE goal IS NOT NULL AND status='active' AND lease_until IS NOT NULL",
+                   (time.time() + 20,))
+
+
+def _long_working():
+    """True while a long task runs that began less than a day ago."""
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            _u44_ensure(db)
+            return db.execute("SELECT 1 FROM loops WHERE goal IS NOT NULL AND status='active' AND created_at>?",
+                              (time.time() - _F20_JOB_AGE,)).fetchone() is not None
+    except sqlite3.Error:
+        return False
 
 def _u44_record(loop_id, lease_token, ok, res, when=None):
     """Record a finished cycle. V16 lease-token discipline: the update rides
@@ -9491,8 +9719,10 @@ def _u44_cycle(L):
                              (conv_id, owner)).fetchone()
             if row is None:
                 return False, "conversation is gone - loop closed"
-            label = "[Loop \u00b7 cycle %d/%d]\n\n%s" % (
-                cyc, mx, (L["prompt"] or "Continue."))
+            if L.get("goal"):
+                label = "[Long task \u00b7 step %d]\n\n%s" % (cyc, L["goal"] if cyc == 1 else "Go on.")
+            else:
+                label = "[Loop \u00b7 cycle %d/%d]\n\n%s" % (cyc, mx, (L["prompt"] or "Continue."))
             db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
                        (str(uuid.uuid4()), conv_id, "user", label, now))
             db.row_factory = sqlite3.Row
@@ -9503,7 +9733,7 @@ def _u44_cycle(L):
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
-        cfg, err = model_config(owner)
+        cfg, err = model_config(owner, override=_f21_conv_override(conv_id))
         if cfg is None:
             return False, "model unavailable: " + (err or "?")
         # Same fences as a scheduled task (P1-A/C1 + P1-C/F7): the cycle runs
@@ -9514,6 +9744,14 @@ def _u44_cycle(L):
         tools = effective_tool_names(owner) if _allow else frozenset()
         msgs = build_api_messages(conv_id, history, cfg, username=owner,
                                   tool_names=tools, tools_allowed=_allow)
+        if L.get("goal"):
+            for m in reversed(msgs):
+                if m.get("role") == "user":
+                    if isinstance(m.get("content"), list):
+                        m["content"] = m["content"] + [{"type": "text", "text": _long_text(L)}]
+                    else:
+                        m["content"] = str(m.get("content") or "") + _long_text(L)
+                    break
         errs = []
         def _sink(ev_type, data):
             if ev_type == "error":
@@ -9525,7 +9763,7 @@ def _u44_cycle(L):
                "owner": owner, "full": False, "blocks": [], "bmap": {}}
         files, usage = [], {}
         text, reasoning, tool_log = agent_loop(
-            msgs, cfg, lambda et, da: (_sink(et, da), _p1i_dispatch(rec, (et, da))),
+            msgs, cfg, lambda et, da: (_sink(et, da), _p1i_dispatch(rec, (et, da))), _long_cancel.get(L["id"]),
             username=owner, allow_tools=_allow, tool_names=tools,
             conv_id=conv_id, files_sink=files, usage=usage)
         blocks_json = None
@@ -9542,18 +9780,18 @@ def _u44_cycle(L):
         except Exception:
             blocks_json = None
         with sqlite3.connect(DB_PATH) as db:
-            if text:
+            if text or L.get("goal") and tool_log:
                 db.execute(
                     "INSERT INTO messages (id, conv_id, role, content, reasoning,"
                     " tool_calls, blocks, stopped, ts, attachments, usage)"
                     " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                    (str(uuid.uuid4()), conv_id, "assistant", text, reasoning or None,
+                    (str(uuid.uuid4()), conv_id, "assistant", text or "(This step ended without a text.)", reasoning or None,
                      json.dumps(tool_log) if tool_log else None, blocks_json,
                      0, time.time(), json.dumps(files) if files else None,
                      json.dumps(usage) if usage else None))
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
             db.commit()
-        if not text:
+        if not text and not (L.get("goal") and tool_log):
             return False, ("model error: " + errs[0]) if errs else "empty reply"
         res = "ok | " + str(messages_token_count(msgs)) + " tok"
         if errs:
@@ -9574,13 +9812,18 @@ def _u44_tick(now=None):
     with sqlite3.connect(DB_PATH) as db:
         _u44_ensure(db)
         cols = ("id", "owner", "name", "conv_id", "prompt", "interval_secs",
-                "max_cycles", "cycles_done", "next_fire", "status", "created_at")
+                "max_cycles", "cycles_done", "next_fire", "status", "created_at", "goal", "notes", "ends")
         rows = [dict(zip(cols, r)) for r in db.execute(
             "SELECT id, owner, '', conv_id, prompt, interval_secs, max_cycles,"
-            " cycles_done, next_fire, status, created_at FROM loops"
+            " cycles_done, next_fire, status, created_at, goal, notes, ends FROM loops"
             " WHERE status='active' AND next_fire<=? ORDER BY next_fire LIMIT 16",
             (now_e,)).fetchall()]
         for L in rows:
+            if L["goal"] and (L["conv_id"] in _CANCEL_EVENTS or _f20_wants.is_set() and L["created_at"] <= now_e - _F20_JOB_AGE):
+                continue       # the user talks to the AI in this chat, or an update waits for the gap between two steps
+            if L["goal"] and L["cycles_done"] >= L["max_cycles"]:
+                _long_close(L["id"], "paused", "%d steps are used up." % L["cycles_done"], L["owner"], L["conv_id"])
+                continue
             if L["cycles_done"] >= L["max_cycles"]:
                 # closed bookkeeping (a crash between record and close must
                 # not strand a 'done' loop as 'active')
@@ -9613,6 +9856,19 @@ def _u44_tick(now=None):
             due.append(L)
     fired = []
     for L in due:
+        if L["goal"]:
+            with _u44_inflight_lock:
+                if L["id"] in _u44_inflight:
+                    continue
+                _u44_inflight.add(L["id"])
+            _long_cancel[L["id"]] = _u44_threading.Event()
+            _long_said.pop(L["id"], None)
+            if _u44_pool is None:
+                _long_run(L)
+            else:                  # not in the pool: a step can take long, and scheduled tasks need their places
+                _u44_threading.Thread(target=_long_run, args=(L,), daemon=True, name="long-task").start()
+            fired.append({"id": L["id"], "cycles_done": L["cycles_done"], "pending": _u44_pool is not None})
+            continue
         if _u44_pool is None:
             ok, res = _u44_cycle(L)
             _u44_record(L["id"], L["lease_token"], ok, res)
@@ -9648,6 +9904,7 @@ def _u44_start(pool):
     global _u44_pool
     _u44_pool = pool
     try:
+        _long_boot()
         with sqlite3.connect(DB_PATH) as db:
             _u44_ensure(db)
             db.commit()
@@ -9692,7 +9949,9 @@ def _u44_api_start(h):
     if body is None:
         return
     action = str(body.get("action") or "start").strip().lower()
-    if action == "stop":
+    if action == "long":
+        code, payload = _long_start(u["username"], body)
+    elif action == "stop":
         code, payload = _u45_stop_core(u["username"], body.get("conv_id"))
     else:
         code, payload = _u45_start_core(u["username"], body)
@@ -9768,13 +10027,18 @@ def _u45_stop_core(username, conv):
         return 400, {"error": "conv_id required"}
     with sqlite3.connect(DB_PATH) as db:
         _u44_ensure(db)
+        ids = [row[0] for row in db.execute("SELECT id FROM loops WHERE conv_id=? AND owner=? AND goal IS NOT NULL"
+                                            " AND status IN ('active','paused')", (conv, username))]
         cur = db.execute(
             "UPDATE loops SET status='stopped', next_fire=0, lease_until=NULL"
-            " WHERE conv_id=? AND owner=? AND status='active'",
+            " WHERE conv_id=? AND owner=? AND (status='active' OR status='paused' AND goal IS NOT NULL)",
             (conv, username))
         db.commit()
-        if cur.rowcount == 0:
-            return 404, {"error": "no active loop on this conversation"}
+    for lid in ids:
+        if lid in _long_cancel:
+            _long_cancel[lid].set()          # also ends the step that runs
+    if cur.rowcount == 0:
+        return 404, {"error": "no active loop on this conversation"}
     log_event(username, "loop.stop", conv_id=conv)
     return 200, {"ok": True, "stopped": cur.rowcount}
 def _u45_get_core(username, conv):
@@ -9783,7 +10047,7 @@ def _u45_get_core(username, conv):
         _u44_ensure(db)
         rows = db.execute(
             "SELECT id, owner, conv_id, prompt, interval_secs, max_cycles,"
-            " cycles_done, next_fire, status, created_at, last_fire, last_result"
+            " cycles_done, next_fire, status, created_at, last_fire, last_result, goal, notes, ends, why"
             " FROM loops WHERE conv_id=? AND owner=?"
             " ORDER BY created_at DESC LIMIT 5", (conv, username)).fetchall()
     out = []
@@ -9791,6 +10055,7 @@ def _u45_get_core(username, conv):
         d = dict(r)
         d["last_result"] = (d["last_result"] or "")[:200]
         d["prompt"] = (d["prompt"] or "")[:200]
+        d["running"] = d["id"] in _u44_inflight
         out.append(d)
     return 200, {"loops": out, "now": time.time()}
 def _u45_loop_tool(name, args, username, conv_id):
@@ -15137,6 +15402,25 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "long_task",
+            "description": "Work on something in this chat until it is finished, over many steps and hours, also while the user is away. NOIR starts one step after the other by itself. Use status \"start\" when the user wants something that does not fit into one answer. During a long task report with \"working\" (with notes), \"done\" or \"blocked\".",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["start", "working", "done", "blocked"]},
+                    "goal": {"type": "string", "description": "Only for start: the whole task, and how you can tell that it is finished."},
+                    "notes": {"type": "string", "description": "Everything you need to go on without the chat: what is done, what is left, where files are, what did not work. Replaces the earlier notes. For done or blocked: the result, or what you need."},
+                    "wait_minutes": {"type": "number", "description": "Only for working: pause this long before the next step."},
+                    "max_steps": {"type": "integer", "description": "Only for start: steps until the user is asked whether it should go on, 1 - 1000 (default 50)."},
+                    "hours": {"type": "integer", "description": "Only for start: hours until the user is asked, 1 - 720 (default 24)."}
+                },
+                "required": ["status"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "start_loop",
             "description": "Start a self-running loop on a conversation: every interval an agent turn posts in that chat and continues the prompt's work, on the conversation owner's model and tools. Runs while everyone is away; stop anytime. One active loop per chat.",
             "parameters": {
@@ -17198,6 +17482,8 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
             # fence lives in the cores - the same ones the REST API has
             # always used. Unknown principals fail closed inside.
             return _u45_loop_tool(name, args, username, conv_id)
+        elif name == "long_task":
+            return _long_tool(args, username, conv_id)
         elif name.startswith("mcp__"):
             # U14 (patch22): MCP call. Every failure inside returns a clean
             # string - the turn survives a dead or rude server.
@@ -18167,7 +18453,7 @@ _NOIR_SAFE_SETTINGS = frozenset({
     "max_tokens", "mediagen_max_mb", "model", "model_params",
     "ms_client_id",
     "search_n", "search_provider", "temperature", "theme",
-    "timezone", "title_gen", "title_prompt", "tool_notes", "tools_disabled", "top_p",
+    "timezone", "title_gen", "title_prompt", "tool_notes", "tools_disabled", "top_p", "keep_going",
 })
 # P1-D/B1 (round-3 audit): DESTINATION keys are OFF this list - ha_url,
 # opnsense_url, model_custom, model_provider, imagegen_base, audiogen_base,
@@ -19501,6 +19787,62 @@ def _p26_pinger(wfile, wlock, stop):
         except Exception:
             return  # connection gone; the owning handler will notice too
 
+KEEP_GOING_CUT = 12        # how often one turn goes on after the output limit
+KEEP_GOING_SAID = 2        # how often in a row the AI is reminded that it only announced something
+_DONE_WORD = "[done]"
+_GOES_ON = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|now|next|first|then|alright|great|perfect|good|right|so|and|also|but)\b[\s,:;.!-]*)*"
+    r"(?:let me\b(?! know)|let['\u2019]s\b|i['\u2019]ll\b|i will\b|i['\u2019]m (?:now )?going to\b|i am (?:now )?going to\b|i(?:['\u2019]m| am) (?:now )?(?:checking|running|starting|looking|reading|creating|writing|updating|fixing)\b"
+    r"|time to\b|moving on\b|proceeding\b|continuing\b|(?:jetzt |nun |als n\u00e4chstes )?(?:ich werde|werde ich|lass mich|ich (?:pr\u00fcfe|schaue|starte|mache|lese|schreibe))\b"
+    r"|(?:ahora )?(?:voy a|d\u00e9jame|vamos a)\b|(?:maintenant,? )?(?:je vais|laisse[zs]?-moi)\b|(?:agora )?(?:vou|deixe?-me|deixa eu)\b|(?:adesso |ora )?(?:vado a|lasciami|procedo)\b)", re.I)
+_WAITS = re.compile(
+    r"\?|\b(?:if you|when you|once you|whenever|as soon as you|after you|unless|let me know|tell me|your (?:reply|answer|go|ok|approval|call)|wait(?:ing)? (?:for|until)|be here|remember|"
+    r"keep (?:that|this|it) in mind|wenn du|sobald du|falls|sag (?:mir )?bescheid|si (?:quieres|me|tu|vous)|cuando|quand|quando|se (?:quiser|vuoi))\b", re.I)
+
+
+def _only_announced(text):
+    """True if an answer ends with something the AI is about to do, although it called no tool for it."""
+    text = (text or "").rstrip()
+    if not text or text.endswith("```"):
+        return False
+    last = re.split(r"\n\s*\n|\n(?=\s*(?:[-*\u2022#]|\d+[.)]))", text)[-1].strip()
+    sentence = re.split(r"(?<=[.!?\u3002\uff01\uff1f])\s+", last)[-1].strip(" *_`")
+    if _WAITS.search(sentence):
+        return False
+    return sentence.endswith((":", "\uff1a", "\u2026", "...")) or bool(_GOES_ON.match(sentence))
+
+
+def _keep_going_note(why, cut_tool=False):
+    if why == "said":
+        return ("[NOIR, not the user: Your turn is about to end because you called no tool, but you wrote that you would go on. "
+                "Do it now by calling the tool. If nothing is left to do, or you need the user first, answer only %s.]" % _DONE_WORD)
+    if why == "empty":
+        return ("[NOIR, not the user: You ended your turn without writing an answer. Go on with the work if something is left, "
+                "or write the answer now.]")
+    if cut_tool:
+        return ("[NOIR, not the user: You reached the output limit in the middle of a tool call, so it was not run. "
+                "Do the same in smaller pieces, for example write a long file in several parts.]")
+    return ("[NOIR, not the user: You reached the output limit. Go on exactly where you stopped, in the middle of the word if needed. "
+            "Repeat nothing, and do not mention this.]")
+
+
+def _shorten_tool_results(messages, keep=6):
+    """Makes room within a turn: old results and long arguments shrink, the newest stay whole. True if something shrank."""
+    tools = [i for i, m in enumerate(messages) if m.get("role") == "tool"]
+    edge = tools[-keep] if len(tools) > keep else 0
+    changed = False
+    for m in messages[:edge]:
+        text = m.get("content")
+        if m.get("role") == "tool" and isinstance(text, str) and len(text) > 700:
+            m["content"] = text[:500] + "\n[NOIR shortened this older result to save space. Call the tool again if you need all of it.]"
+            changed = True
+        for call in m.get("tool_calls") or []:
+            if len(call["function"].get("arguments") or "") > 2000:
+                call["function"]["arguments"] = json.dumps({"_shortened": call["function"]["arguments"][:300]})
+                changed = True
+    return changed
+
+
 def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None, tool_log=None, own_params=True, usage=None, gate=None):
     """
     Run the agent loop: send to model, execute tools, loop until final text.
@@ -19593,6 +19935,10 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 first_token["done"] = True
 
         final_text = ""
+        kept = []             # what was written before the turn went on by itself
+        cuts = reminders = 0
+        hold = None           # start of an answer that may be only _DONE_WORD
+        keep_going = get_setting("keep_going", "on", username) != "off"
         reasoning_acc = []
         backups = tool_log is not None
         tool_log = tool_log if backups else []
@@ -19652,6 +19998,12 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             if username is not None and iteration > 0:
                 _cg_est = messages_token_count(messages)
                 _cg_lim = int(ctx_budget(username) * compaction_threshold_for(username))
+                for newest in (6, 3, 1) if keep_going else ():
+                    # Down to 3/4 of the limit, so that this does not happen (and empty the provider's cache) every round.
+                    if _cg_est > (_cg_lim if newest == 6 else _cg_lim * 3 // 4) and _shorten_tool_results(messages, newest):
+                        log.info("CTXGUARD: shortened old tool results for conv %s at iteration %d (est %d > %d)",
+                                 conv_id or "?", iteration, _cg_est, _cg_lim)
+                        _cg_est = messages_token_count(messages)
                 if _cg_est > _cg_lim:
                     log.info("CTXGUARD: ended agent turn for conv %s at iteration %d (est %d > %d)",
                              conv_id or "?", iteration, _cg_est, _cg_lim)
@@ -19723,6 +20075,9 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 # That is the stop the person asked for, not "Chat failed".
                 if cancel is not None and cancel.is_set():
                     break
+                if kept and not backups:      # the first part is a good answer already
+                    send_event("status", {"phase": "The model did not go on after the output limit."})
+                    return "".join(kept), "".join(reasoning_acc), tool_log
                 raise
             with _b7_resp as resp:
                 resp_ref["r"] = resp
@@ -19761,8 +20116,16 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                         if _p1g_c[0] > 10485760:
                             raise RuntimeError("provider response exceeded the 10 MB content byte budget (P1-G/T)")
                         _mark_first()
-                        full_content.append(delta["content"])
-                        send_event("message", {"content": delta["content"]})
+                        piece = delta["content"]
+                        if hold is not None:
+                            hold += piece
+                            if _DONE_WORD.startswith(hold.strip().lower()):
+                                piece = ""
+                            else:
+                                piece, hold = "\n\n" + hold.lstrip(), None
+                        if piece:
+                            full_content.append(piece)
+                            send_event("message", {"content": piece})
 
                     # Accumulate tool calls (only complete fragments, so nothing
                     # is sent to the client until the turn actually ends on them)
@@ -19801,11 +20164,12 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
 
             if cancel is not None and cancel.is_set():
                 send_event("stopped", {})
-                return "".join(full_content), "".join(reasoning_acc), tool_log
+                return "".join(kept + full_content), "".join(reasoning_acc), tool_log
 
             if backups and not ended and not finish_reason:
                 raise ConnectionError("the answer broke off")
 
+            hold = None
             # Check if model wants to call tools (P3.3 S2: never for non-admins)
             # T-C4: some providers end a tool turn with "stop"/None; only a
             # truncated or filtered turn is NOT a tool turn.
@@ -19934,10 +20298,28 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 if reasoning_acc:
                     reasoning_acc.append(_rsep)
                 tseq += 1
+                kept, reminders = [], 0
                 continue  # Next iteration: send tool results back to model
 
-            # No tool calls — this is the final response (already streamed live)
-            final_text = "".join(full_content)
+            # No tool calls. Either this is the answer, or the AI was cut off or stopped halfway.
+            part, why = "".join(full_content), None
+            if keep_going and iteration < MAX_TOOL_ITERATIONS - 1:
+                if finish_reason == "length":
+                    why = "length" if cuts < KEEP_GOING_CUT else None
+                    cuts += 1
+                elif "tools" in payload and finish_reason != "content_filter" and reminders < KEEP_GOING_SAID:
+                    why = "said" if _only_announced(part) else "empty" if tool_log and not (kept or part.strip()) else None
+                    reminders += why is not None
+            if why:
+                if part:
+                    kept.append(part)
+                    messages.append({"role": "assistant", "content": part})
+                messages.append({"role": "user", "content": _keep_going_note(why, bool(tool_calls_acc))})
+                hold = "" if why == "said" else None
+                log.info("  the turn goes on (%s), conv %s", why, conv_id or "?")
+                log_event(username, "chat.keep_going", reason=why)
+                continue
+            final_text = "".join(kept) + part
             messages.append({"role": "assistant", "content": final_text})
             first_token["done"] = True
             hb.join(timeout=0)
@@ -19947,7 +20329,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             first_token["done"] = True
             hb.join(timeout=0)
             send_event("stopped", {})
-            return final_text, "".join(reasoning_acc), tool_log
+            return "".join(kept) or final_text, "".join(reasoning_acc), tool_log
 
         # Max iterations reached
         first_token["done"] = True
@@ -20065,6 +20447,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .loerr{padding:6px 16px;font-size:12px;color:#e06060;min-height:16px}
 .loacts{display:flex;gap:8px;padding:10px 16px 16px}
 .loacts .btn{flex:1}
+#tsheetBody input,#tsheetBody textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 11px;font:inherit}
 .queuebar{display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:12px;color:var(--accent);background:var(--surface);border:1px dashed var(--border);border-radius:10px;cursor:pointer}
 .queuebar[hidden]{display:none}
 .chat-col{width:100%;max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
@@ -20369,7 +20752,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
     <button id="qsCompact" class="cpop-item" title="fold this chat's older history into a continuity handoff, now"><svg viewBox="0 0 24 24"><path d="M4 14h6v6"/><path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M3 21l7-7"/></svg>Context Compact</button>
     <div class="cpop-head">switching one off restricts your next messages - it never grants</div>
   </div>
-  <div id="loopPill" class="looppill" hidden><span class="lpico">\u21c6</span><span id="loopPillTxt" class="lptxt"></span><button id="loopStop" class="lpstop" type="button">stop</button></div>
+  <div id="loopPill" class="looppill" hidden><span class="lpico">\u21c6</span><span id="loopPillTxt" class="lptxt"></span><button id="loopGo" class="lpstop" type="button" hidden>go on</button><button id="loopStop" class="lpstop" type="button">stop</button></div>
   <div class="composer-col">
     <button id="attachBtn" class="icon-btn" title="Attach">
       <svg viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
@@ -20395,6 +20778,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
   <button id="cmSearch" class="pop-item">Search in conversation</button>
   <button id="cmSys" class="pop-item">System prompt (this chat)</button>
   <button id="cmFork" class="pop-item">Fork conversation</button>
+  <button id="cmLong" class="pop-item" title="a long task, step by step, also while you are away">Work until it is done</button>
   <button id="cmLoop" class="pop-item" title="repeat a prompt in this chat every N seconds (Agora-style loop)">Run loop (repeat this chat)</button>
   <a href="shares" class="pop-item" style="display:block;line-height:44px;text-decoration:none">Share (guest access)</a>
   <a href="groups" class="pop-item" style="display:block;line-height:44px;text-decoration:none">Group chats</a>
@@ -21238,6 +21622,7 @@ const convTitles = new Map();
 function pillRefresh() {
   const pill = $('convPill');
   if (!pill) return;
+  if ($('cmLong')) $('cmLong').hidden = !currentConv;
   if ($('cmLoop')) $('cmLoop').hidden = !currentConv;  // PATCH61/U44: loops need a real chat
   if (!currentConv) { pill.classList.remove('show'); return; }
   $('convPillTitle').textContent = convTitles.get(currentConv) || 'New chat';
@@ -22740,6 +23125,32 @@ function cmLoopOpen() {
   cx.addEventListener('click', function () { closeSheet(); });
   bar.appendChild(go); bar.appendChild(cx); b.appendChild(bar);
 }
+/* A long task: one step after the other until the AI says that it is done. */
+function cmLongOpen(old) {
+  if (!currentConv) { flashNote('send a message first - a long task needs a chat to run in'); return; }
+  var bg = sheetBg(); bg.classList.add('on');
+  var b = document.getElementById('tsheetBody'); b.textContent = '';
+  b.appendChild(toolSheetEl('tsheet-title', old ? 'Long task' : 'Work until it is done'));
+  b.appendChild(toolSheetEl('tsheet-sub', old ? (old.why || 'It waits for you.') + ' You can write in the chat first, for example to answer a question.'
+    : 'The AI works on this step by step, also while you are away. When an answer reaches its limit, the next step goes on from its notes. It uses your model and your tools, and every step costs tokens.'));
+  function field(text, el) { var l = toolSheetEl('tlabel', text), n = document.createElement('label'); n.style.display = 'block'; n.style.marginTop = '10px'; n.appendChild(l); el.style.width = '100%'; el.style.boxSizing = 'border-box'; n.appendChild(el); b.appendChild(n); return el; }
+  function number(text, v, most) { var i = document.createElement('input'); i.type = 'number'; i.min = '1'; i.max = String(most); i.value = String(v); return field(text, i); }
+  var goal = null;
+  if (!old) { goal = document.createElement('textarea'); goal.rows = 5; goal.maxLength = 20000; goal.placeholder = 'What should be finished, and how can the AI tell that it is?'; field('Task', goal); }
+  var steps = number('Ask me after this many steps (1 - 1000)', 50, 1000), hours = number('Ask me after this many hours (1 - 720)', 24, 720);
+  var er = document.createElement('div'); er.className = 'loerr'; er.setAttribute('role', 'alert'); b.appendChild(er);
+  var bar = document.createElement('div'); bar.className = 'loacts';
+  function button(text, fn) { var k = document.createElement('button'); k.className = 'btn'; k.type = 'button'; k.textContent = text; k.addEventListener('click', fn); bar.appendChild(k); }
+  button(old ? 'Go on' : 'Start', function () {
+    fetch('api/loops/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conv_id: currentConv, action: 'long', again: !!old, goal: goal ? goal.value : '', max_steps: Number(steps.value || 0), hours: Number(hours.value || 0) }) })
+      .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+      .then(function (x) { if (!x.ok) { er.textContent = (x.j && x.j.error) || 'That did not work.'; return; } closeSheet(); u44Poll(true); })
+      .catch(function () { er.textContent = 'NOIR does not answer.'; });
+  });
+  button('Cancel', function () { closeSheet(); });
+  b.appendChild(bar);
+  if (goal) goal.focus();
+}
 function u44fmt(iv) {
   iv = Math.max(0, Math.round(iv));
   var d = Math.floor(iv / 86400), h = Math.floor((iv % 86400) / 3600), m = Math.floor((iv % 3600) / 60), s = iv % 60;
@@ -22750,10 +23161,17 @@ function u44fmt(iv) {
 function u44renderPill() {
   var pill = $('loopPill'), tx = $('loopPillTxt');
   if (!pill || !tx) return;
-  var L = _u44State && _u44State.status === 'active' ? _u44State : null;
+  var L = _u44State && (_u44State.status === 'active' || _u44State.goal && _u44State.status === 'paused') ? _u44State : null;
+  $('loopGo').hidden = !(L && L.status === 'paused');
   if (!L) { pill.classList.remove('show'); pill.hidden = true; return; }
   pill.hidden = false; pill.classList.add('show');
   var left = Math.max(0, Math.round((L.next_fire || 0) - Date.now() / 1000));
+  if (L.goal) {
+    var step = 'step ' + (L.cycles_done || 0);
+    tx.textContent = L.status === 'paused' ? 'Long task waits \u00b7 ' + (L.why || step).slice(0, 80) : 'Long task \u00b7 ' + (L.running ? step + ' is running' : left > 1 ? 'next step in ' + u44fmt(left) : step);
+    tx.title = L.goal.slice(0, 400) + (L.notes ? '\\n\\nNotes of the AI:\\n' + L.notes.slice(0, 2000) : '');
+    return;
+  }
   tx.textContent = 'Next in ' + u44fmt(left) + ' \u00b7 Cycle ' + (L.cycles_done || 0) + '/' + L.max_cycles;
   tx.title = 'prompt: ' + ((L.prompt || 'Continue.').slice(0, 200) + ((L.prompt || '').length > 200 ? '\u2026' : '')) + ' \u00b7 every ' + u44fmt(L.interval_secs) + ' \u00b7 last: ' + (L.last_result || 'not run yet');
 }
@@ -22764,13 +23182,13 @@ async function u44Poll(force) {
     if (!r.ok) return;
     const j = await r.json();
     if (!j || !currentConv) return;
-    var act = (j.loops || []).filter(function (L) { return L.status === 'active'; })[0] || null;
+    var act = (j.loops || []).filter(function (L) { return L.status === 'active'; })[0] || (j.loops || []).filter(function (L) { return L.goal && L.status === 'paused'; })[0] || null;
     var prev = _u44State; _u44State = act;
     if (force || (act && (!prev || prev.id !== act.id))) u44renderPill();
     if (act) {
       // a cycle landed since the last look -> reload, but never stomp a live
       // stream on this tab (the stream already paints the turn).
-      if (prev && prev.id === act.id && (act.cycles_done || 0) > (prev.cycles_done || 0) && !streaming) loadMessages(currentConv);
+      if (prev && prev.id === act.id && ((act.cycles_done || 0) > (prev.cycles_done || 0) || act.goal && (act.last_fire !== prev.last_fire || act.status !== prev.status)) && !streaming) loadMessages(currentConv);
     } else if (force) {
       u44renderPill();
     } else if (prev && prev.id && !streaming) {
@@ -22783,6 +23201,8 @@ async function u44Poll(force) {
 setInterval(function () { u44renderPill(); }, 1000);      // pure clock math - cheap
 setInterval(function () { if (currentConv) u44Poll(false); }, 5000);
 if ($('cmLoop')) $('cmLoop').addEventListener('click', function () { exportPop.hidden = true; cmLoopOpen(); });
+if ($('cmLong')) $('cmLong').addEventListener('click', function () { exportPop.hidden = true; cmLongOpen(_u44State && _u44State.goal && _u44State.status === 'paused' ? _u44State : null); });
+if ($('loopGo')) $('loopGo').addEventListener('click', function () { if (_u44State) cmLongOpen(_u44State); });
 if ($('loopStop')) $('loopStop').addEventListener('click', function () {
   if (!_u44State) { u44Poll(true); return; }
   fetch('api/loops/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conv_id: _u44State.conv_id, action: 'stop' }) })
@@ -23582,8 +24002,10 @@ body{padding-left:276px}
   <div class="hint">0 is sober and repeatable, 2 is wild.</div>
   <div class="row"><label>Top P</label><input id="top_p" type="number" step="0.05" min="0" max="1" placeholder="default" style="max-width:180px"></div>
   <div class="hint">How many of the likely next words are considered. 0.9 is a common start.</div>
-  <div class="row"><label>Max Tokens</label><input id="max_tokens" type="number" step="128" min="1" placeholder="default" style="max-width:180px"></div>
-  <div class="hint">The longest reply, in tokens of about 4 characters.</div>
+  <div class="row"><label>Max Tokens</label><input id="max_tokens" type="number" step="1" min="1" list="maxTokensList" placeholder="default" style="max-width:180px">
+    <datalist id="maxTokensList"><option value="8192"><option value="16384"><option value="32768"><option value="65536"><option value="131072"><option value="262144"><option value="524288"><option value="1048576"></datalist></div>
+  <div class="hint">The longest reply, in tokens of about 4 characters. NOIR sets no limit of its own. Your model has one: if replies fail after a change, choose less.</div>
+  <label class="check"><input id="keep_going" type="checkbox"> Go on by itself when a reply is cut off at this limit, or when the AI says that it will do something and then stops</label>
   <div class="row"><label>Custom parameters</label>
     <textarea id="model_params" rows="3" style="width:100%;max-width:520px" placeholder='JSON object, e.g. {"presence_penalty": 1.0} — merged into the model request (max 4KB)'></textarea>
 </div>
@@ -24716,6 +25138,7 @@ async function loadSettings() {
     document.getElementById('temperature').value = s.temperature || '';
     document.getElementById('max_tokens').value = s.max_tokens || '';
     document.getElementById('top_p').value = s.top_p || '';
+    document.getElementById('keep_going').checked = s.keep_going !== false;
     document.getElementById('model_params').value = s.model_params || '';
     const th = document.getElementById('theme');
     th.value = s.theme || THEME_DEFAULT;
@@ -25236,6 +25659,7 @@ async function saveSettings(btn) {
   const card = btn.closest('.card'), say = card.querySelector('.saveRow .status'), body = {};
   const el = (id) => { const e = document.getElementById(id); return e && card.contains(e) ? e : null; };
   CARD_FIELDS.forEach((id) => { const e = el(id); if (e && !e.disabled) body[id] = e.value; });
+  if (el('keep_going')) body.keep_going = el('keep_going').checked;
   if (el('model_key') && modelKeyTouched) body.model_key = el('model_key').value;
   if (el('v1_token') && v1KeyTouched) body.v1_token = el('v1_token').value;
   if (el('title_gen')) body.title_gen = el('title_gen').checked ? 'on' : 'off';
@@ -28442,6 +28866,19 @@ def _push_command(aid, item):
         log.exception("push messages could not be prepared")
 
 
+def _push_long(username, conv_id, status, text):
+    """Tells the user's own phones that a long task is done or waits."""
+    try:
+        with sqlite3.connect(DB_PATH) as db:
+            row = db.execute("SELECT title FROM conversations WHERE id=?", (conv_id,)).fetchone()
+        message = {"type": "long_task", "status": status, "chat": conv_id, "title": str(row[0] if row else "")[:200], "text": (text or "")[:600]}
+        for device in _push_devices():
+            if device["username"] == username:
+                Thread(target=_push_deliver, args=(device, message, time.time() + 3600), daemon=True).start()
+    except Exception:
+        log.exception("push messages could not be prepared")
+
+
 def _mobile_push_handler(handler, user, action, write):
     """GET /push, POST /push (register this phone), /push/remove and /push/test."""
     if user["role"] not in ("owner", "admin"):
@@ -29418,6 +29855,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 "temperature": get_setting("temperature", "", u["username"]) or "",
                 "max_tokens": get_setting("max_tokens", "", u["username"]) or "",
                 "top_p": get_setting("top_p", "", u["username"]) or "",
+                "keep_going": get_setting("keep_going", "on", u["username"]) != "off",
                 "model_params": get_setting("model_params", "", u["username"]) or "",
                 "theme": get_setting("theme", "neon", u["username"]),
                "title_gen": get_setting("title_gen", "on", u["username"]),
@@ -30779,6 +31217,8 @@ class MaraHandler(BaseHTTPRequestHandler):
                         self._json(400, {"error": "max_tokens must be a positive integer (no ceiling - small local models included)"})
                         return
                 muts.append(("max_tokens", v, u["username"]))
+            if "keep_going" in body:
+                muts.append(("keep_going", "on" if body["keep_going"] in (True, "on", "1") else "off", u["username"]))
             if "top_p" in body:
                 v = str(body["top_p"] or "").strip()
                 if v:
@@ -33882,7 +34322,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             max_tokens = int(body.get("max_tokens", get_setting("max_tokens", DEFAULT_MAX_TOKENS, DAEMON_OWNER)))
         except (TypeError, ValueError):
             max_tokens = int(DEFAULT_MAX_TOKENS)
-        max_tokens = max(1, min(max_tokens, 131072))  # P1-A: clamp caller absurdity
+        max_tokens = max(1, min(max_tokens, 2000000))  # P1-A: clamp caller absurdity
         stream = body.get("stream", False)
 
         payload = {
@@ -34851,6 +35291,7 @@ def _f20_auto_drop(man):
 
 _f20_posts = {}           # number -> time.monotonic() of the requests that change something and are not done
 _f20_post_no = itertools.count()
+_f20_wants = _f20_th.Event()  # set while an update waits: a long task older than a day makes room between two steps
 _f20_hold = _f20_th.Event()   # set for the last seconds before a restart: nothing new begins
 _F20_LONG_POST = 10
 _F20_PATIENCE = 1800         # one round of waiting; then it looks at the lists again
@@ -34884,7 +35325,7 @@ def _f20_jobs():
 
 def _f20_waits_for():
     """Why an update without a click does not begin now. Empty: it may."""
-    return _f20_work() + (["a command in the background"] if _f20_jobs() else [])
+    return _f20_work() + (["a command in the background"] if _f20_jobs() else []) + (["a long task"] if _long_working() else [])
 
 
 def _f20_ready():
@@ -34902,11 +35343,17 @@ def _f20_ready():
 def _f20_wait(limit):
     """Waits until the AI is done. False if that takes longer than limit seconds."""
     end = _f20_time.monotonic() + limit
-    while _f20_waits_for():
-        if _f20_time.monotonic() > end:
-            return False
-        _f20_time.sleep(5)
-    return True
+    try:
+        while True:
+            work = _f20_waits_for()
+            if not work:
+                return True
+            (_f20_wants.set if work == ["a loop"] else _f20_wants.clear)()
+            if _f20_time.monotonic() > end:
+                return False
+            _f20_time.sleep(5)
+    finally:
+        _f20_wants.clear()
 
 
 def _f20_post_gate(original):
@@ -35921,8 +36368,41 @@ LOG_CATALOG["share.approval.decided"] = ("basic", "info", "The share owner decid
 LOG_CATALOG["task.fire"] = ("verbose", "info", "A background task fired (activity, not integrity - records only at verbose level)", "task_id, name, ok, duration_ms")
 LOG_CATALOG["task.save"] = ("basic", "info", "A background task was created or edited", "task_id, name, cron")
 LOG_CATALOG["loop.start"] = ("basic", "info", "A conversation loop was started (PATCH61/U44)", "conv_id, interval_secs, max_cycles")
+LOG_CATALOG["longtask.start"] = ("basic", "info", "A long task was started or continued", "conv_id, max_steps, hours")
+LOG_CATALOG["longtask.end"] = ("basic", "info", "A long task is done, or it waits for the user", "conv_id, status, steps")
+LOG_CATALOG["chat.keep_going"] = ("verbose", "info", "A reply went on by itself after it was cut off or stopped halfway", "reason")
 LOG_CATALOG["loop.stop"] = ("basic", "info", "A conversation loop was stopped (PATCH61/U44)", "conv_id")
 
+HELP_INDEX.append(("long-tasks", "Long tasks", "let your AI work until something is finished"))
+_HELP_TITLE.update({"long-tasks": "Long tasks"})
+HELP_BODIES["long-tasks"] = """
+<p>One answer has an end: the output limit of the model, a full context or a restart. A long task does not. Your AI works in
+<b>steps</b>, and the next one begins by itself when a step ends, for whatever reason.</p>
+<h2>Start one</h2>
+<ul>
+<li>In the menu of a chat: <b>Work until it is done</b>. Describe the task and how one can tell that it is finished.</li>
+<li>Or ask your AI. It has a tool for this, for example: "Sort all of these files as a long task."</li>
+</ul>
+<h2>How it goes on</h2>
+<ul>
+<li>Your AI keeps <b>notes</b>: what is done, what is left, where files are. NOIR stores them outside of the chat and gives them to
+every step. That is why a full context or a restart does no harm.</li>
+<li>It ends only when your AI reports that everything is done and checked. If it needs you, it pauses and says why.</li>
+<li>You can write in the chat meanwhile. The next step waits for the answer and reads what you wrote.</li>
+<li>If the model does not answer, NOIR tries again after 1, 5, 15, 30 and 60 minutes, then it pauses.</li>
+<li><b>Stop</b> above the message field ends the step that is running, too.</li>
+</ul>
+<h2>Limits</h2>
+<p>After 50 steps or 24 hours NOIR pauses and asks you. You can choose up to 1000 steps and 30 days. It also pauses when three steps
+in a row did nothing. Each step costs tokens like a normal message, so start with a small number if your provider is expensive.
+Questions before commands work as in any chat: a step waits for your answer until the question runs out.</p>
+<h2>Loops</h2>
+<p>A loop is something else: it sends the same message every few seconds, minutes or days. Use it to look at something regularly.</p>
+<h2>Replies that stop too early</h2>
+<p>This also works without a long task. If a reply is cut off at the output limit, NOIR lets the model go on from there, up to twelve
+times. If your AI writes that it will do something and then stops, NOIR reminds it once or twice. When a turn fills the context, old
+results of tools are shortened. You can turn this off in the settings, under "Advanced", where you also set the output limit.</p>
+"""
 HELP_INDEX.append(("updates", "Updates", "security updates, automatic updates and what the updater will never do"))
 _HELP_TITLE.update({"updates": "Updates"})
 HELP_BODIES["updates"] = """
@@ -35958,7 +36438,8 @@ does not update. You choose how many snapshots stay.</li>
 </ol>
 <p>It never cuts work off, however long that takes, and that is true for security updates as well. The settings show what it waits
 for. A command in the background counts for 24 hours. After that NOIR takes it for a service that is meant to keep running;
-it goes on through the restart. The Install button does not wait.</p>
+it goes on through the restart. A long task also counts for 24 hours; one that takes longer pauses between two steps for the
+update and goes on right after it. The Install button does not wait.</p>
 <h2>If an update fails</h2>
 <p>If the new version ends at the start, keeps ending or does not answer, <b>the old version comes back by itself</b>, also when
 you installed the new one with the button. The databases stay as they are, so nothing gets lost. Only if the old version cannot
