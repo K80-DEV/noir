@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7s",
+  "version": "0.7t",
   "min_allowed_version": "0.6",
-  "nonce": 36,
-  "released_utc": "2026-12-25T02:25:56Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7s/",
+  "nonce": 37,
+  "released_utc": "2026-12-25T19:05:13Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7t/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "700eaa6f745c1d8c1f99daeac04d56e708e6a335d5cbc9cbf86d6b614bdc7da1",
-      "bytes": 2530761
+      "sha256": "e44472913ddcf70a640868698b8a796294fce148ff68390a509631128c5fcfff",
+      "bytes": 2748705
     }
   ],
-  "notes": "NOIR 0.7s - two servers as one. High availability: a second server with a complete copy can take over, a tiny witness on a third device keeps them from disagreeing, and updates run one after the other with checks and a way back on each side. Nothing changes on a server without a second one except the new settings page. The witness never sees chats, names or passwords; UDP 8472, LAN only. state/ha.json holds the key between the servers - treat it like a password. A second server is not a backup: what is deleted on one is deleted on both. HA_DATA guards schema changes across versions and tests/test_ha_rules.py fails if a migration is forgotten. The published file stays packed: the connectors folder rides inside it. Nonce 36.",
-  "sig": "AI58QAAUTV2EEKtp5sCVziDqLX9KG4G7VUQ0Kxt2kqTiiNOzgfgQbjdfQRUxGKOWiypXhYPIiVkuVfMFZv1vCw=="
+  "notes": "NOIR 0.7t - second sign-in step and passkeys, updates that cover every NOIR on the machine, group chats, a router guide with a picker, and logins from Vaultwarden or Bitwarden that the agent can use but never sees. The second step (authenticator app, recovery codes) and passkeys are off until a person switches them on for their own account; passkeys need https with a trusted certificate and a name. Update coverage: the instance that is updated first asks the others one after the other; each checks the signature, makes its own backup, tests itself and goes back on a failure - instances running as different users need NOIR_SIBLINGS pointing at a folder they all write. Group chats put several people and their AIs in one chat; hosting needs the cryptography package 48 or newer (INSTALL part 8c puts one next to NOIR only). Vaultwarden logins are owner-only, the agent sees names and usernames but never passwords, and each use asks (INSTALL part 8d). The published file stays packed: the connectors folder rides inside it. Nonce 37.",
+  "sig": "9qtWufg+zDaEFOTo51jrQm35JRb5hh+f92tRA7digBp/vlIkMTv2yxocjmWHtbKkKAPFXYeO5YUJvazhFxa5AA=="
 }
