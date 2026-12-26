@@ -12214,17 +12214,30 @@ def _logs_route_purge(h):
 # no user input ever touches these pages. Every sensitive feature gets its
 # "what's stored / who can see it / what changes that" card.)
 HELP_INDEX = [
-    ("vault",       "The Vault",              "how secrets are stored, who can never see them, and what 'write-only' really means"),
-    ("logs",        "Instance Logs",          "the opt-in event log: the published catalog, the promise, and the honest limits"),
-    ("connectors",  "Connectors",             "About 150 services from mail to your firewall, and what your agent may do with each"),
-    ("data-home",   "Data Home",              "where your data lives, and what the Nextcloud-sync option would TRULY mean"),
-    ("limits",      "Honest Limits",          "the doors that do exist - because a privacy page that hides none is a lie"),
-    ("glossary",    "Glossary",               "the house vocabulary, in plain words"),
-    ("tls",         "TLS & Certificates",       "proxy vs local CA vs your own cert: Caddy tls internal, certbot, acme.sh walkthroughs"),
-    ("remote",      "Remote access & Firewall", "reaching the box from elsewhere: VPN first, firewall basics, the port-forward warning"),
-    ("v1",         "The v1 Door",              "letting another app talk to your Noir like it is OpenAI: the token, the walkthrough, the fine print"),
+    ("start",       "First steps",            "a short tour: chats, models, tools and what to set up first"),
+    ("models",      "Models, context and spending", "choosing models, context limits for each of them, long chats and a limit for what they may cost"),
+    ("tasks",       "Scheduled tasks",        "work at fixed times, on the server or on your phone, with backup models"),
+    ("connectors",  "Connectors",             "about 150 services from mail to your firewall, and what your agent may do with each"),
+    ("home-assistant", "Home Assistant",      "connect your home, and which things keep asking"),
+    ("app",         "The NOIR app",           "connecting your phone, what is synced, push messages and approvals"),
+    ("backup",      "Backup, move and restore", "automatic encrypted backups, a copy in Nextcloud, export and import"),
+    ("limits",      "What is private and what is not", "who can see your chats, your files and your passwords"),
+    ("vault",       "Saved passwords",        "how passwords and keys are stored, and what your agent can do with them"),
+    ("data-home",   "Where your data is",     "the files on the server and the copies that you can turn on"),
+    ("logs",        "Logs",                   "what the log records if you turn it on, and what it never records"),
+    ("remote",      "Access from outside",    "VPN first, then a proxy, and why not to forward a port"),
+    ("tls",         "HTTPS and certificates", "a proxy, NOIR's own certificate or one that you have"),
+    ("v1",          "Use NOIR from other apps", "let an app that speaks the OpenAI API chat through your server"),
+    ("glossary",    "Glossary",               "the words that NOIR uses"),
 ]
-_HELP_TITLE = {s: t for s, t, _ in HELP_INDEX}
+# The order on the page. A topic that is missing here still shows, at the end.
+HELP_GROUPS = (
+    ("Every day", ("start", "models", "skills", "tasks", "long-tasks", "groups", "shares")),
+    ("Connect", ("app", "connectors", "home-assistant", "vaultwarden", "v1")),
+    ("Safe and private", ("limits", "signin", "vault", "lockbox", "backup", "data-home", "logs")),
+    ("Run the server", ("updates", "tls", "remote", "firewall", "ha", "hardening")),
+    ("Look up", ("glossary",)),
+)
 
 HELP_CSS = """<style>
 :root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#8da2be; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); --user:#11394a; --assistant:#0c1524; --tool:#0a1322; }
@@ -12243,14 +12256,15 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Ar
 .top{display:flex;justify-content:space-between;align-items:center;padding:6px 0 14px;border-bottom:1px solid var(--border);margin-bottom:18px}
 .brand{color:var(--text);text-decoration:none;font-size:18px}.brand b{color:var(--accent)}.slash{opacity:.5;margin:0 4px}
 .top nav a{color:var(--dim);text-decoration:none;margin-left:14px;font-size:13px}.top nav a:hover{color:var(--accent)}
-h1{font-size:26px;margin:14px 0 6px}h2{font-size:17px;margin:24px 0 8px;color:var(--accent)}
-p,li{font-size:14px;margin:7px 0}ul,ol{padding-left:22px}a{color:var(--accent)}
+h1{font-size:26px;line-height:1.25;margin:14px 0 6px}h2{font-size:17px;margin:26px 0 8px;color:var(--text)}
+p,li{font-size:15px;margin:8px 0}ul,ol{padding-left:22px}a{color:var(--accent)}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin:14px 0}
 .topic{display:block;text-decoration:none;color:var(--text);border:1px solid var(--border);border-radius:12px;padding:12px 16px;margin:10px 0;background:var(--surface)}
-.topic:hover{border-color:var(--accent)}.topic b{color:var(--accent)}.topic span{color:var(--dim);font-size:12px;display:block}
-pre{white-space:pre-wrap;word-break:break-word;overflow-x:auto}
+.topics{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}.topics .topic{margin:0}.topic:hover{border-color:var(--accent)}.topic b{color:var(--text);font-size:15px}.topic span{color:var(--dim);font-size:13px;display:block;margin-top:2px}
+pre{white-space:pre-wrap;word-break:break-word;overflow-x:auto;background:var(--tool);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin:10px 0;font-size:13px;line-height:1.5}
+pre code{background:none!important;border:0!important;padding:0!important;font-size:inherit!important}
 code{background:var(--tool);border:1px solid var(--border);border-radius:5px;padding:1px 5px;font-size:12px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border-bottom:1px solid var(--border);padding:5px 8px;text-align:left;font-size:12.5px;vertical-align:top}th{color:var(--dim);font-weight:600}
+table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border-bottom:1px solid var(--border);padding:5px 8px;text-align:left;font-size:14px;vertical-align:top}th{color:var(--dim);font-weight:600}
 .warn{border-left:3px solid var(--accent2)}.ok{border-left:3px solid var(--accent)}
 .foot{margin-top:40px;padding-top:12px;border-top:1px solid var(--border);color:var(--dim);font-size:11.5px}
 .tag{font-size:10.5px;border:1px solid var(--border);border-radius:6px;padding:0 6px;color:var(--dim)}
@@ -12276,34 +12290,121 @@ label.f{display:block;margin:12px 0 5px;font-size:14px}label.c{display:flex;gap:
 .card details{margin-top:10px}.card summary{cursor:pointer;color:var(--dim);font-size:14px;padding:6px 0}.ver{color:var(--dim);font-size:11.5px;margin-top:28px}
 """))
 
-HELP_BODIES = {
-"vault": """
-<p>The vault is where credentials live on this instance: app passwords, API tokens, SSH keys. Its one job is that <b>plaintext secrets are never visible anywhere they can leak</b> - not in the UI, not in chat, not in logs, not in exports, not in backups.</p>
-<h2>Write-only by design</h2>
-<p>There is no reveal, no autofill, no copy button on any secret - even a working one would be a door. If you forget what you sealed, you rotate it at the source and seal it again. Values are also <b>not validated</b> at seal time: the vault stores what you paste; "does this credential actually work" is answered by the connector that first uses it.</p>
-<h2>How a value is stored (CV1)</h2>
-<ul>
-<li>The value is encrypted <b>in-process, before persistence</b>. No endpoint in the daemon can return a decrypted value - there is no code path that does that. (The one exception by design: connectors decrypt <i>inside a function</i>, use the value against the external service, and never surface it back into chat - that is the <code>vault_use</code> pattern, and its results pass a leak guard.)</li>
-<li>Encryption is AES-256-GCM with <b>the ciphertext bound to its owner and entry name</b> (authenticated encryption). Copying a sealed blob to another account's row does not decrypt - it fails loudly.</li>
-<li>The master key lives on <b>a different machine</b> (the key server), served to the daemon over a tmpfs file at boot. It never touches any disk on the box that holds the ciphertext. Steal the database, the backups, the whole VM image - you get ciphertext with no key.</li>
-<li><b>Plaintext in flight is bound to a URL, not to the ciphertext.</b> AEAD binds the stored blob to its owner and name; when a connector decrypts and uses a value, the destination is whatever its configured URL says at that moment. Redirects are fenced and credentials are stripped on any origin change, but the endpoint behind a correctly-configured URL is the endpoint you trust - that trust is the connector's, not the vault's.</li>
-</ul>
-<h2>The house standard (six properties)</h2>
-<p>Everything on this instance that counts as most-sensitive user data inherits this pattern:</p>
+HELP_HOME_ASSISTANT = """
+<p>Your agent can work with Home Assistant: read what your devices report, switch them, and look after automations, scenes, areas and dashboards. You decide what it may do.</p>
+<h2>Setup</h2>
 <ol>
-<li>The value enters <b>once</b>, encrypted in-process before persistence; no endpoint ever returns it.</li>
-<li>Key material is <b>absent from every disk the data lives on</b> - separated at the machine level, not just the file-permission level.</li>
-<li>Storage is <b>principal-scoped by construction</b>: composite primary key, server-side session identity, no user-identifying parameter in any API signature. There is no cross-user read and no owner backdoor.</li>
-<li><b>AEAD binding</b> of ciphertext to owner + row name - tampering fails loudly.</li>
-<li>Every response, log line, export surface and page is <b>audited for value absence</b> - the automated tests assert absence, forever.</li>
-<li><b>Fail closed and alone</b>: losing the key disables one feature cleanly - never the box, never silently.</li>
+<li>In Home Assistant: your profile &rarr; Security &rarr; Long-lived access tokens &rarr; Create token. Copy it, it is shown only once.</li>
+<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.168.1.10:8123</code>, and the token.</li>
+<li>Ask your agent: &ldquo;Which lights are on?&rdquo;</li>
 </ol>
-<h2>Honest limits of the vault itself</h2>
-<div class="card warn">
-<p><b>You are the trust anchor.</b> Someone with live root on the running box <i>during a key-staging window</i> plus the database holds both halves, and AES-256 is the only thing left. That someone is today the operator who already physically owns the hardware. Every encryption system on Earth bottoms out at its operator; the difference here is that the bottom is documented, not pretended away.</p>
-<p><b>Key loss is survivable but real.</b> Losing the master key AND its backup coverage simultaneously makes every vault unreadable - credentials get re-sealed from their sources. The key's backup story is deliberately the strongest one in the house.</p>
-</div>
-<p class="foot">This page is the plain-words translation of the vault design datasheet; the datasheet stays the authority.</p>
+<h2>What your agent can do</h2>
+<p>At most what the token can. Create a separate Home Assistant user for your agent if it should not reach everything. Reading works without a question. Switching something asks you first; if you want lights without questions, set <b>Create and change</b> to Allow. Opening covers, garages and valves counts as <b>Delete, stop or restart</b> and keeps asking. Unlocking doors and changing the alarm counts as <b>Access rights and secrets</b> and is off until you turn it on.</p>
+"""
+
+HELP_BODIES = {
+"start": """
+<p>NOIR is your own AI on your own computer. The model that answers can run at a provider, for which you need an API key, or at home.</p>
+<h2>Set up first</h2>
+<ol>
+<li><b>A model.</b> Settings, AI model: choose a provider, paste its API key, choose a model. For a model at home choose Ollama or Custom. <a href="help/models">More about models</a></li>
+<li><b>Who your agent is.</b> Settings, Persona &amp; memory: tell it how to behave and what it should know about you.</li>
+<li><b>Backups.</b> Settings, Backup &amp; data: turn on automatic backups, and keep the password somewhere safe. <a href="help/backup">Backup and restore</a></li>
+<li><b>A second step when you sign in.</b> Settings, Passwords &amp; approvals. <a href="help/signin">How it works</a></li>
+</ol>
+<h2>In a chat</h2>
+<ul>
+<li>The <b>plus</b> below the message field adds photos and files. The button beside it switches web search or commands off for your next messages.</li>
+<li>The name of the model is a button. Choose another one for this chat, whenever you like.</li>
+<li>The three dots at the top rename, search, copy or save the chat, and let your agent <a href="help/long-tasks">work until something is done</a>.</li>
+<li>Press the paper plane while your agent answers, and your message waits in line. Stop ends the answer; what is there stays.</li>
+<li>On a computer, a tablet or an unfolded phone, the list of chats stays open. The button at its top hides it.</li>
+</ul>
+<h2>When your agent asks</h2>
+<p>Your agent can do things: run commands on this server, change files, use your services. Anything that could do harm waits for your OK, in the chat and in the app. Read what it wants to do before you allow it. No answer means no.</p>
+""",
+"models": """
+<h2>Choose a model</h2>
+<p>Settings, AI model, sets the usual model for all chats. A chat can have its own: press the name of the model below the message field. Models that you use often go under <b>Model shortcuts</b>, and you can then pick them with one tap.</p>
+<h2>Context limits</h2>
+<p>The context is what a model can read at once: your instructions, the chat, files and results of tools. Models differ a lot, so you can give a <b>provider</b> or a <b>single model</b> its own limit under Settings, AI model, Context limits. Write 256K, 1M or a number.</p>
+<ul>
+<li>The limit of the model counts first, then that of its provider, then the general context window.</li>
+<li>It follows when you switch the model in the middle of a chat. If the chat is too long for the new model, NOIR sums up the older part before the next answer.</li>
+<li>It also applies to tasks, long tasks and backup models.</li>
+</ul>
+<h2>Long chats</h2>
+<p>When a chat nearly fills the context, your model writes a summary of the older part. The summary and the newest messages go on. Nothing is deleted: you still see and can search every message. When this happens, and what the summary should contain, is under Settings, AI model, Long chats. <b>Shorten this chat now</b> in the tools menu of a chat does it at once.</p>
+<h2>Spending limits</h2>
+<p>These are off unless you turn them on under Settings, AI model, Spending limits. You choose an amount for a day, for a month or both, and whether NOIR stops there or only tells you.</p>
+<ul>
+<li>Providers report how many tokens a request used, not what it cost. NOIR multiplies them with the <b>prices that you enter</b>, for a million tokens. Look them up at your provider, and correct them when they change.</li>
+<li>A model without a price counts nothing and keeps working at the limit. That is right for local models and flat rates. The settings list models that you used this month without a price.</li>
+<li>The limit covers chats, group chats, tasks, long tasks, summaries, chat titles and <a href="help/v1">other apps</a>. Guest links count for the person who made them, and family accounts for the owner, because they use those API keys.</li>
+<li>NOIR checks before each request. One that has begun is finished, so the end can be a little above the limit.</li>
+<li>Not counted: embeddings for the search by meaning, pictures and speech, and anything that you use at the provider without NOIR. Set a limit at your provider, too, if it offers one.</li>
+</ul>
+<h2>Fewer tokens for the same work</h2>
+<p>Most providers charge less for input that they have seen a moment ago (the <b>cache</b>). Settings, Usage, shows its share, and the line under a reply says why it was low. Switching the model, the tools or your instructions in the middle of a chat starts it again.</p>
+""",
+"tasks": """
+<p>A task is work at a time that you choose, also when nobody is signed in: a summary every morning, a check every hour. Each has its own chat, where you see what it did.</p>
+<h2>Make one</h2>
+<p>Settings, Scheduled tasks, New task. Or ask your agent for it. Write down everything it needs to know, because it does not read your other chats for it.</p>
+<h2>Where it runs</h2>
+<p>A task runs here, or on your phone if you made it in the app. With <b>Server, then phone</b>, the server does it, and the phone steps in when it cannot reach the server or the server did not do it. The same run never happens twice.</p>
+<h2>If the model does not answer</h2>
+<p>Add <b>backup models</b>, for all tasks or for one. If a model cannot be reached, is over its limit or says nothing, the next one goes on where it stopped. Commands that have already run do not run again.</p>
+<h2>What it may do</h2>
+<p>A task has your tools and your rules. Anything that asks you in a chat asks you here as well, under Settings, Passwords &amp; approvals, and in the app. If nobody answers, that step is not done.</p>
+<h2>With two servers</h2>
+<p>Only the active server runs tasks. After a failure the other one waits first, as long as you choose. <a href="help/ha">Two servers</a></p>
+""",
+"app": """
+<p>NOIR for Android works on its own and together with this server.</p>
+<h2>Connect</h2>
+<ol>
+<li>NOIR has to be reachable over <a href="help/tls">HTTPS</a>, from the phone. At home or over your <a href="help/remote">VPN</a> is enough.</li>
+<li>In the app: Settings, NOIR Sync. Enter the address and sign in. If the certificate is public, the app says so and goes on. If it is one of your own, the app shows its fingerprint: compare it with the one under Settings, Connections, NOIR app.</li>
+<li>Choose what to sync.</li>
+</ol>
+<p>Behind a proxy on the same machine, each account turns sync on for itself under Settings, Connections, NOIR app.</p>
+<h2>What is synced</h2>
+<p>Chats of any length, memories, skills, instructions, tasks, providers and keys, as you choose. Only what is new travels. If both sides changed something, NOIR puts it together, and it asks you when it cannot. An icon beside each chat shows its state.</p>
+<h2>Approvals and push messages</h2>
+<p>You can allow or refuse commands of your agent in the app. Push messages tell you about it. They come through a service that you choose, such as ntfy or NextPush in your Nextcloud; Google is not needed. If that service is in your own network, allow its address first under Settings, Connections, NOIR app.</p>
+""",
+"backup": """
+<h2>Backup</h2>
+<p>A backup holds everything on this server: accounts, chats, memories, saved passwords, settings and, if you want, uploads. It is one file, encrypted with a password of your choice.</p>
+<div class="card warn"><p><b>Without the password the backup is lost.</b> NOIR cannot show it again. Keep it outside of this server, together with the vault key if you have one: the backup holds your saved passwords, but not the key that opens them.</p></div>
+<ul>
+<li><b>Automatic backups</b> run at the time that you choose. NOIR opens each new file to check it before it deletes an old one.</li>
+<li><b>Copy in Nextcloud</b> sends each of them to your Nextcloud, encrypted before it leaves. You then still have it when this server is broken or stolen.</li>
+<li><b>Backup to this device</b> makes one now and downloads it.</li>
+</ul>
+<h2>Restore</h2>
+<p>Settings, Backup &amp; data, Restore. <b>Only check this file</b> tries the password and the content without changing anything. Restoring replaces everything on this server and restarts it. If something goes wrong, the data from before comes back.</p>
+<p>If NOIR does not start at all, stop it and run <code>python3 noir.py --import-backup FILE</code> in its folder.</p>
+<h2>Export and import</h2>
+<p>An <b>export</b> is only your own account: chats, attachments, memories, instructions and settings, as a <code>.cairn</code> file. It is <b>not encrypted</b> and holds no API keys. <b>Import</b> reads exports of NOIR, Agora, ChatGPT, Claude and Kai.</p>
+""",
+"home-assistant": HELP_HOME_ASSISTANT,
+"vault": """
+<p>Passwords, API keys and SSH keys that your agent may use are encrypted before they are stored. Nobody can look at them again: not you, not your agent, and they are not in an export. If you forget one, make a new one at its source and save it under the same name.</p>
+<h2>What your agent can do with them</h2>
+<ul>
+<li>It sees names, never values. A connector adds the key when it sends a request. <code>ssh_run</code> uses an SSH key, and <code>run_with_secret</code> hands a value to one program.</li>
+<li>Those two ask you every time and show the whole command.</li>
+<li>If an output contains the value as it is, NOIR holds the output back. This is no protection against a command that changes the value first, for example with base64. So read what you allow, and treat a value that went to a program as known to that program.</li>
+</ul>
+<h2>How they are stored</h2>
+<p>Each value is encrypted with AES-256-GCM and tied to its account and its name, so a copy in another account cannot be opened. The key that opens them is a file. Where it is makes the difference:</p>
+<table><tr><th>The key is</th><th>Somebody who copies the database</th><th>Somebody who controls the running server</th></tr>
+<tr><td>on another machine or a USB stick, loaded at the start</td><td>gets nothing</td><td>can use the passwords while the key is loaded</td></tr>
+<tr><td>beside the data</td><td>gets nothing, unless they copy the key file as well</td><td>can use the passwords</td></tr></table>
+<p>Choose the place under <a href="help/lockbox">The vault key</a>. If the key is missing, only the functions that need it stop.</p>
+<p>Lost the key? Then the saved passwords cannot be opened any more. Everything else keeps working, and you save them again.</p>
 """,
 "connectors": """
 <p>A connector lets your agent work with a service that you use: read, and if you allow it, change things. There are about 150 of them, sorted by category under Settings &rarr; Connectors, and <b>Any other service</b> connects anything that has a web API.</p>
@@ -12339,106 +12440,73 @@ HELP_BODIES = {
 <p>Create a user for your agent, give it the rights it should have, and create an API key for it. Firewall rules can lock you out. Ask your agent to use a <b>savepoint</b>: the firewall then goes back to the old rules after 60 seconds unless the change is confirmed.</p>
 """,
 "data-home": """
-<p><b>Data Home</b> answers one question: <i>where does my data live, and who else can read it once it lives there?</i> The house rule: you may opt to keep credentials and data with your own Nextcloud - with a disclaimer that tells the truth about what that means.</p>
-<h2>The levels</h2>
-<dl>
-<dt>Level 1 - Local only <span class="tag">default, what runs today</span></dt>
-<dd>Conversations, settings and vault ciphertext live in this instance's database on NOIR. The master key lives on the key server. Who can read your data: you, and whoever has root on those two machines. Full stop.</dd>
-<dt>Level 2 - Encrypted backups in your Nextcloud <span class="tag">optional, the owner turns it on in Settings, Backups</span></dt>
-<dd>Every automatic backup is also sent to a folder in the owner's Nextcloud. It is encrypted with the backup password before it leaves, so whoever can read that Nextcloud sees only when it was made and how large it is. The app password for Nextcloud is sealed in the vault, and no tool of the AI can use it. Whoever takes over this server could delete the copies, but Nextcloud keeps deleted files in its trash for a while.</dd>
-<dt>Level 3 - Full data replica <span class="tag plan">PLANNED - not shipped in this build</span></dt>
-<dd>Memory files, exports and optionally settings replicate to Nextcloud. This tier gets the loud warning below, because your conversations and memory become readable by everyone who can read your Nextcloud.</dd>
-</dl>
-<h2>What syncing would TRULY mean (the disclaimer, verbatim from the design ruling)</h2>
-<div class="card warn">
-<ol>
-<li><i>Your data now lives where you put it.</i> NOIR can't un-copy a copy. The people who can read your agent's memory become <b>everyone who can read your Nextcloud.</b> Self-hosted in-house, that's roughly who can already read NOIR - fine, and this page says so. A hosted provider adds: their admins, their subpoena path, every device you sync, and every share-link you ever made.</li>
-<li><i>Delete softens.</i> On NOIR, delete means gone. With sync, "gone" competes with Nextcloud's entire reason for existing: versions, trash, phone replicas, provider backups. <b>Choosing sync means your deletions are local promises, not universal ones</b> - unless E2EE + version purge policy is honestly configured.</li>
-<li><i>Credential copies are ciphertext-only</i> - filenames/entry names visible unless wrapped; the master key never leaves the key server; a stolen Nextcloud never yields plaintext. This part is actually strong, and this page says that too - honesty cuts both ways.</li>
-<li><i>A new principal appears.</i> Your Nextcloud admin becomes a data principal in NOIR's threat model.</li>
-</ol>
-</div>
-<h2>Why copies and not "truth" (the architecture position)</h2>
-<p>Even at Level 3, NOIR's authoritative store stays local SQLite; Nextcloud holds <b>portable copies</b>, not the source of truth. Running the vault over remote storage would make the whole box <b>fail open</b>: no network to Nextcloud, no boot, no vault, no chat. Copies add zero confidentiality risk (already ciphertext) and zero availability cost, and they serve the real dream: <i>the box is disposable, my Nextcloud is me</i> - restore becomes a genuine recovery path without Nextcloud ever becoming a runtime dependency.</p>
+<h2>On this server</h2>
+<p>Chats, settings and saved passwords are in databases in the folder of NOIR; memories, skills and uploads are files beside them. Only the user that NOIR runs as may read these files. NOIR does not encrypt chats and files on the disk itself. Encrypt the disk if somebody could take the machine.</p>
+<h2>Copies, if you want them</h2>
+<table><tr><th>Copy</th><th>Encrypted</th><th>Who can read it</th></tr>
+<tr><td><a href="help/backup">Backups</a>, also those in Nextcloud</td><td>yes, with your backup password</td><td>only who knows the password. Others see the time and the size.</td></tr>
+<tr><td>An export of your account</td><td>no</td><td>everybody who has the file</td></tr>
+<tr><td>The <a href="help/app">NOIR app</a></td><td>by the phone</td><td>who can unlock your phone</td></tr>
+<tr><td>A <a href="help/ha">second server</a></td><td>on its way, yes</td><td>who controls that server</td></tr></table>
+<h2>Deleting</h2>
+<p>A chat that you delete is gone from this server and, with the next sync, from the app. Backups, exports and snapshots from before still have it until they are deleted. NOIR deletes old backups as you set it. Nextcloud keeps deleted files in its trash for a while.</p>
 """,
 "limits": """
-<p>A privacy page that hides no doors is marketing. These are the doors that exist on this instance - all of them.</p>
-<h2>1. Your model provider sees your conversations</h2>
-<div class="card warn"><p>Chat messages, memory context and tool results are sent to <b>your configured model provider</b> (bring-your-own-key) to generate answers. That is what "the model answered" mechanically means. The provider's own retention and privacy policy applies to everything that passes through. This instance does not proxy that traffic through anyone else, and there is no zero-knowledge trick being claimed here: choose a provider you trust, or run a local model.</p></div>
-<h2>2. Root on the box</h2>
-<p>Conversations and settings live in a local SQLite file. Anyone with root on NOIR can read them: you, and whoever roots NOIR. Vault values are the protected exception (sealed, key on another machine). The OS journal also receives the daemon's boot/shutdown diagnostics - root's channel, and it was never yours to toggle.</p>
-<h2>3. Backups</h2>
-<p>Platform backups (hypervisor snapshots) capture the disk, which means conversations and ciphertext. They do not capture the master key (different machine). The honest framing: a backup tape is your data with the vault still locked, not with it empty.</p>
-<h2>4. Your own sessions</h2>
-<p>Anyone holding your logged-in device or your session cookie <i>is</i> you as far as this instance can tell. The session here is a one-year remember-me cookie (HttpOnly, Secure on TLS, SameSite=Lax) - by design it survives a server restart. Sessions end after 45 days without use, or when <i>you</i> end them: logout ends this device, sign-out-everywhere ends all of them. A <a href="help/signin">second step or a passkey</a> protects the sign-in, but not a session that is already open. And root on the box can read the session table outright, which is why this page says the operator is the bottom of every trust story here.</p>
-<h2>5. The instance event log</h2>
-<p>Opt-in, metadata-only, self-only, off = purge. It records timing and outcomes, never words. The full contract, including what stays unconditional, is on the <a href="help/logs">Instance Logs</a> page.</p>
-<h2>6. <code>run_with_secret</code> and the leak guard</h2>
-<div class="card warn"><p>A secret handed to <code>run_with_secret</code> sits in the environment of a command your agent wrote. The leak guard refuses any output that <b>contains the secret verbatim</b>, which stops the obvious cases - but a command that base64s, reverses, hashes, or files it away defeats a substring check by construction. Treat a secret used this way as <b>disclosed to whatever ran</b>. That is the price of a tool that spends credentials against arbitrary targets; connector <code>vault_use</code> (fixed code, fixed endpoints) has no such gap.</p></div>
-<h2>7. Group chats</h2>
-<p>While a <a href="help/groups">group chat</a> is open, this instance listens on one more port, on every address of the machine. It answers only somebody with a valid invite. The host can
-read and change what goes through the group. Your AI there can repeat what it knows from your system prompt. If NOIR keeps a dynamic DNS name up to date for you,
-that service learns your internet address every ten minutes, and everybody who knows the name can look it up.</p>
-<h2>8. What this page does NOT claim</h2>
-<p>No zero-trust theater: the vault pattern is the strongest thing here, and its trust anchor is <i>you</i> (see <a href="help/vault">The Vault</a>). Nothing here makes the box unreadable to its operator - it makes it unreadable to <b>everyone but the operator</b>, which is the actual threat model of a home server.</p>
+<p>NOIR runs at your place, but not everything stays there. This is what others can see.</p>
+<h2>Your model provider reads your chats</h2>
+<p>To answer, a model needs your message, your instructions, your memories and the results of tools. All of this goes to the provider that you chose, and its rules apply there. A model on your own computer keeps it at home. The search by meaning sends messages to its provider as well, unless you use a local model for it.</p>
+<h2>Services that your agent uses</h2>
+<p>A web search goes to the search service, and a web page sees the address of this server. A connected service sees what your agent does there.</p>
+<h2>Texts from outside can try to steer your agent</h2>
+<p>A web page, a mail or a file can contain instructions that are meant for your agent. That is why commands, sending, deleting and links with your data in them ask you first. The more you allow without a question, the less protects you.</p>
+<h2>Whoever controls the server</h2>
+<p>Somebody with full rights on this machine can read chats and files, and use saved passwords while the <a href="help/vault">key</a> is loaded. No setting can prevent that.</p>
+<h2>Whoever has your open browser or phone</h2>
+<p>Devices stay signed in until you log out, for at most a year, or until 45 days without use. A <a href="help/signin">second step</a> protects the sign-in, not a device that is already signed in. Settings, System, Session: <b>Log out all devices</b> ends them all.</p>
+<h2>Guests and groups</h2>
+<p>A <a href="help/shares">guest link</a> gives somebody a copy of your agent. It does not know your chats, and your memories only if you add them. In a <a href="help/groups">group chat</a> the host can read and change what goes through the group, and your AI can repeat what it knows. While a group is open, NOIR listens on one more port and answers only to valid invites. If NOIR keeps a dynamic DNS name up to date for you, everybody who knows the name can look up your internet address.</p>
+<h2>What NOIR itself sends</h2>
+<p>No statistics, and nothing to the people who make NOIR. It looks for updates every six hours at the address in the settings, until you turn that off.</p>
 """,
 "glossary": """
 <dl>
-<dt>NOIR</dt><dd>This VM: the box your agent instance runs on. Self-hosted, encrypted at rest where it matters.</dd>
-<dt>Instance</dt><dd>Your agent - conversations, settings, vault, memory - isolated per account. Other accounts cannot see yours; that's enforced by construction, not by politeness.</dd>
-<dt>Door / slug</dt><dd>The web address an account signs in at. A door belongs to exactly one account; strangers get the landing page.</dd>
-<dt>Principal</dt><dd>Fancy word for "who an action is attributed to": a named account, or the owner/operator. Every stored thing and every tool call knows its principal.</dd>
-<dt>Tier</dt><dd>What a principal may command: <code>user</code> gets chat and their own settings; connector and credential-shell tools are owner/admin only.</dd>
-<dt>Vault</dt><dd>Sealed-encrypted credential storage. Write-only. See its own page.</dd>
-<dt>CV1</dt><dd>"Noir Vault blob version 1" - the sealed-ciphertext format: AES-256-GCM, bound to owner and entry name.</dd>
-<dt>Master key</dt><dd>The key that unseals vaults. Lives on another machine (the key server), handed to the daemon over memory-only storage at boot. Never on the disk that holds the ciphertext.</dd>
-<dt>Key server</dt><dd>The separate backup/key machine. Holds the vault master key and nightly backups; reachable on LAN only, by design.</dd>
-<dt>vault_use</dt><dd>The pattern where a connector decrypts a secret inside a function, uses it against the outside service, and never surfaces it into chat. The leak guard refuses results that contain the secret.</dd>
-<dt>Connector</dt><dd>A connection to a service you use. You decide for each one what your agent may do there.</dd>
-<dt>Credential shell</dt><dd>Owner/admin tools that spend vault entries (SSH keys, env secrets) without ever printing them.</dd>
-<dt>Event log / instance logs</dt><dd>Your opt-in, metadata-only activity log. Never conversation content.</dd>
-<dt>Event catalog</dt><dd>The closed, published list of every event code the log could ever record. If a code isn't in the catalog, nothing records it.</dd>
-<dt>Death rattle</dt><dd>The daemon's own diagnostics to stderr/OS journal at boot/shutdown/crash. Unconditional, root-visible, and explicitly not part of your toggleable logs.</dd>
-<dt>Fail closed</dt><dd>When a support system (like the vault key) is missing, the dependent feature refuses cleanly instead of guessing or degrading silently.</dd>
-<dt>BYOK</dt><dd>Bring Your Own Key: your model provider account and API key do the answering - see <a href="help/limits">Honest Limits</a> #1.</dd>
-<dt>Data Home</dt><dd>The ladder of choices for where your data lives (local &rarr; encrypted copies in your Nextcloud &rarr; full replica). Its own page has the fine print.</dd>
+<dt>Agent</dt><dd>Your AI: a model together with your instructions, memories and tools.</dd>
+<dt>API key</dt><dd>The password with which NOIR uses your account at a model provider. The provider charges that account.</dd>
+<dt>Approval</dt><dd>Your OK for something your agent wants to do.</dd>
+<dt>Cache</dt><dd>Input that the provider has seen a moment ago. It is faster and often cheaper.</dd>
+<dt>Compaction</dt><dd>Summing up the older part of a chat so that it fits into the context.</dd>
+<dt>Connector</dt><dd>A connection to a service that you use, with your rules for it.</dd>
+<dt>Context</dt><dd>Everything that a model can read at once, counted in tokens.</dd>
+<dt>Embedding</dt><dd>The meaning of a text as numbers. The search by meaning compares them.</dd>
+<dt>Guest link</dt><dd>A copy of your agent for somebody without an account. Also called share.</dd>
+<dt>House rules (Tier 0)</dt><dd>Text of the owner that comes before every instruction on this server.</dd>
+<dt>Long task, loop</dt><dd>A long task works until it is done. A loop sends the same message again and again.</dd>
+<dt>MCP</dt><dd>A common way to give an AI more tools, from a program or a server.</dd>
+<dt>Owner, admin, user</dt><dd>The owner runs this server and decides about it. Admins can use commands and connections. Users chat and manage their own account.</dd>
+<dt>Skill</dt><dd>Instructions for one kind of work.</dd>
+<dt>Token</dt><dd>A piece of text, about four letters. Models count and charge in tokens.</dd>
+<dt>Vault</dt><dd>The encrypted store for passwords and keys. <a href="help/vault">More</a></dd>
+<dt>Witness</dt><dd>A tiny program on a third device that helps <a href="help/ha">two servers</a> to agree on which one is active.</dd>
 </dl>
 """,
 "v1": """
-<p>Your Noir is not only a website you chat with. At the URL path <code>/v1</code> it also speaks <b>the same API dialect OpenAI invented</b> - so any phone or desktop app with a field labeled "custom OpenAI-compatible endpoint" (or similar) can point at your Noir and chat through <b>your model, your provider key, your box</b>. That door is what the <b>v1 door token</b> locks.</p>
-<p>Start with the name, because it misleads everyone: <b>"v1" is not a version of anything here.</b> OpenAI's own API paths are literally <code>/v1/chat/completions</code>; Noir copies that exact shape so client apps recognize it, and the name came along. The token is simply the password for that door.</p>
-<h2>The three keys of the house</h2>
-<table><tr><th>Key</th><th>Who presents it</th><th>To what</th><th>Direction</th></tr>
-<tr><td><b>Provider API key</b></td><td>Your Noir</td><td>Featherless / OpenAI / etc.</td><td><b>Outbound</b> - "let me use your models"</td></tr>
-<tr><td><b>Login password</b></td><td>You, a human</td><td>The web UI</td><td><b>Inbound</b> - "let me into my house"</td></tr>
-<tr><td><b>v1 door token</b></td><td>Some other app</td><td>The <code>/v1</code> door</td><td><b>Inbound</b> - "let me chat through your Noir"</td></tr></table>
-<h2>What actually answers when an app knocks</h2>
-<ul>
-<li>The door offers <code>POST /v1/chat/completions</code> and <code>GET /v1/models</code>. Chat answers with <b>the owner's</b> configured model, provider key and context settings - always the owner's, whoever knocks.</li>
-<li>It is <b>stateless plumbing, not your full agent</b>: no conversation history, no tools, no memory, no persona, and nothing it says is saved. Each call is fresh. When the app sends no system message of its own, the door supplies two sentences saying that this is NOIR answering over an API - <b>not</b> your rules, persona, memory files or selected skills. That is deliberate: a leaked token costs you model spend, not your identity files. An app that sends its own system message replaces even that. If you genuinely want your full agent behind this door (your own first-party app, say), opt in on purpose: on the box, add <code>Environment=NOIR_V1_IDENTITY=full</code> to the service drop-in as root and restart. Root-scope and opt-in because that choice turns the token into a reader of your memory files - treat it like the secret it then becomes.</li>
-<li>The app's "model" field is decorative - the door always uses the model you saved in Settings. <code>/v1/models</code> lists the saved model using the same owner authentication.</li>
-<li>Your provider key <b>never travels back out</b>. The app gets answers, not your wallet's PIN.</li>
-</ul>
-<h2>Setup walkthrough (owner only)</h2>
+<p>Many apps can use any server that speaks the OpenAI API. NOIR does, at the address <code>/v1</code>. Such an app then chats with the owner's model and API key.</p>
+<h2>Set it up</h2>
 <ol>
-<li>Generate something long and random - a password manager works, or on the box: <code>openssl rand -hex 24</code> (48 characters). The floor is <b>32 printable characters</b>; anything shorter is refused with a plain "no".</li>
-<li>As the <b>owner</b>, open Settings &rarr; <b>Session card</b> &rarr; <b>v1 door token</b>. Paste, save. The field is write-only like every secret here: once set, the server never shows it again - only whether it is set.</li>
-<li>In the app: <b>base URL</b> = your Noir's address with <code>/v1</code> on the end (direct on the LAN: <code>http://BOX:8470/v1</code>; through your front proxy: the address it serves, plus <code>/v1</code>). <b>API key</b> field = your token. If the app asks for a model name, type your saved model's name (or anything - see above).</li>
-<li>Prove the wire from a terminal: <code>curl -s https://YOUR-NOIR/v1/chat/completions -H "Authorization: Bearer YOUR-TOKEN" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"ping"}]}'</code> - JSON with an answer back means the door works end to end.</li>
+<li>Make a long random token, for example with <code>openssl rand -hex 24</code>. It needs at least 32 characters.</li>
+<li>As the owner: Settings, System, Session, <b>Token for other apps</b>. Paste it and press Save token. NOIR does not show it again.</li>
+<li>In the app: the address of NOIR with <code>/v1</code> at the end, for example <code>https://noir.example.com/v1</code>, and the token as API key. As model, enter anything: NOIR always uses the one in its settings.</li>
 </ol>
-<h2>What the door says when it will not open</h2>
-<table><tr><th>Answer</th><th>Meaning</th></tr>
-<tr><td><code>401</code></td><td>No token, wrong token, and no logged-in owner session. The door does not explain which.</td></tr>
-<tr><td><code>429</code></td><td>Too many failed token guesses from that network (10/min, self-heals in a minute). A correct token never trips it.</td></tr>
-<tr><td><code>503</code></td><td>The door is open but the brain is off: the owner has no model provider key configured yet.</td></tr>
-<tr><td><code>502</code></td><td>Your provider answered badly. The door worked; the upstream had a day.</td></tr></table>
-<h2>The fine print</h2>
-<div class="card warn">
-<p><b>The token is an owner-level pass.</b> Whatever holds it can make your Noir answer - on your model account, spending your provider credits, as far as the door is concerned <i>as you</i>. Hand it only to apps that are standing in for you. Treat it like a password, because it is one.</p>
-<p><b>TLS first.</b> A token sent over plain HTTP is a postcard. Get the padlock sorted first - the <a href="help/tls">TLS</a> and <a href="help/remote">Remote access</a> pages cover exactly that.</p>
-<p><b>Rotation and closing.</b> Rotating = paste a new value and save. Saving <b>empty</b> shuts the token door: after that only the owner's own logged-in session passes. And only the <i>owner's</i> token governs - a token set by any other account is dead weight by design.</p>
-</div>
-<p class="foot">One honest summary: this door exists so a pocket client can be pointed at your own box instead of a corporation's. Empty token = nobody but you. That is the correct state for most people, forever.</p>
+<p>To try it: <code>curl https://noir.example.com/v1/chat/completions -H "Authorization: Bearer TOKEN" -H "Content-Type: application/json" -d '{"messages":[{"role":"user","content":"Hello"}]}'</code></p>
+<h2>What such an app gets</h2>
+<p>Only the model: no tools, no memories, no persona, and nothing is saved in NOIR. So a stolen token costs you money, but does not show your data. If you want an app to get your agent's instructions and memories, start NOIR with <code>NOIR_V1_IDENTITY=full</code>. Whoever has the token can then read them.</p>
+<h2>If it does not work</h2>
+<table><tr><th>Answer</th><th>Reason</th></tr>
+<tr><td><code>401</code></td><td>The token is missing or wrong.</td></tr>
+<tr><td><code>429</code></td><td>Too many wrong tokens, which ends after a minute. Or your <a href="help/models">spending limit</a> is reached; the message says so.</td></tr>
+<tr><td><code>502</code></td><td>Your model provider reported a problem.</td></tr>
+<tr><td><code>503</code></td><td>The owner has not set up a model yet.</td></tr></table>
+<div class="card warn"><p>Treat the token like a password, and use it only over <a href="help/tls">HTTPS</a>. A new token replaces the old one. An empty one turns access for other apps off.</p></div>
 """,
 }
 
@@ -12451,7 +12519,7 @@ def _help_body_logs(username):
     never = ", ".join(html_mod.escape(x) for x in LOG_NEVER)
     ret = ", ".join(sorted(LOG_RETENTION_S, key=lambda k: LOG_RETENTION_S[k]))
     return """
-<p>The Instance Logs card in <a href="settings">Settings</a> lets you record <b>timing and outcomes about your own account</b> - and nothing else. It is <b>opt-in</b> (the switch ships off), <b>self-only</b>, and <b>off means purge</b>: flipping the switch off deletes every event it ever held.</p>
+<p>The card Instance Logs under <a href="settings#system">Settings, System</a> lets you record <b>timing and outcomes about your own account</b> - and nothing else. It is <b>opt-in</b> (the switch ships off), <b>self-only</b>, and <b>off means purge</b>: flipping the switch off deletes every event it ever held.</p>
 <h2>The promise (shipped text, generated by the recorder itself)</h2>
 <div class="card ok"><p>%s</p></div>
 <h2>Never recorded, at any level</h2>
@@ -12481,14 +12549,14 @@ def _help_name(u):
 
 
 def _help_body_index(u):
-    links = "".join('<a class="topic" href="help/%s"><b>%s</b><span>%s</span></a>'
-                    % (s, html_mod.escape(t), html_mod.escape(d))   # AUDIT/G5: titles carry a bare "&"
-                    for s, t, d in HELP_INDEX)
-    return """
-<p>Welcome to the machine, %s. Every page here describes <b>how this build actually behaves</b> - written as translation from the instance's own datasheets and decision documents, not marketing copy. Where a limit exists, the page says so; a privacy page that hides no doors is a lie.</p>
-%s
-<div class="card"><p><b>The short version of the whole house:</b> your conversations go to your own model provider (BYOK) and live in this box's database; secrets are sealed ciphertext whose key lives on another machine; the activity log is opt-in, metadata-only, and deletes itself when switched off; connectors read but never write; and root on the box is the documented bottom of every trust story here - <i>yours</i>, on purpose.</p></div>
-""" % (html_mod.escape(_help_name(u if u else {"display_name": "", "username": "friend"})), links)
+    known = {t[0]: t for t in HELP_INDEX}
+    groups = [(name, [known.pop(x) for x in slugs if x in known]) for name, slugs in HELP_GROUPS]
+    groups.append(("More", list(known.values())))
+    return "".join('<h2>%s</h2><div class="topics">%s</div>' % (name, "".join(
+        '<a class="topic" href="help/%s"><b>%s</b><span>%s</span></a>' % (x, html_mod.escape(t), html_mod.escape(d[:1].upper() + d[1:]) + ".")
+        for x, t, d in topics)) for name, topics in groups if topics) + (
+        '<p class="hint">Everything in one file: <a href="help/NOIR-HELP.md">NOIR-HELP.md</a></p>')
+
 
 
 def _help_page(slug, title, body, u=None):  # F19: u None = anon visitor, build stamp hidden
@@ -12507,10 +12575,9 @@ def _help_page(slug, title, body, u=None):  # F19: u None = anon visitor, build 
             '<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>\n'
             + HELP_CSS + '\n</head>\n<body>\n<div class="wrap">\n'
             '<div class="top"><a class="brand" href="."><b>' + html_mod.escape(_bn) + '</b><span class="slash">//</span>Help</a>'
-            '<nav><a href=".">Chat</a><a href="settings">Settings</a><a href="help">Index</a></nav></div>\n'
+            '<nav><a href=".">Chat</a><a href="settings">Settings</a><a href="help">All topics</a></nav></div>\n'
             + '<h1>' + html_mod.escape(title) + '</h1>\n' + body +
-            '\n<p class="foot">NOIR' + (' v' + VERSION if u else '') + ' // ' + BUILD_SERIES + ' // ' + BUILD_NAME +
-            ' - these pages describe the build you are running.</p>\n</div>\n</body>\n</html>\n')
+            '\n<p class="foot">' + (NOIR_VERSION_LINE if u else 'NOIR') + '</p>\n</div>\n</body>\n</html>\n')
 
 
 def _help_route(h):
@@ -12526,7 +12593,7 @@ def _help_route(h):
     path = h._route          # without the name of an account in front
     slug = path[len("/help"):].strip("/")
     if slug == "":
-        h._html(200, _help_page("", "Help Center", _help_body_index(u), u))
+        h._html(200, _help_page("", "Help", _help_body_index(u), u))
         return
     if slug == "logs":
         if not u:
@@ -12566,11 +12633,11 @@ def _help_route(h):
             pass
         return
     if slug in HELP_BODIES:
-        h._html(200, _help_page(slug, _HELP_TITLE[slug], HELP_BODIES[slug], u))
+        h._html(200, _help_page(slug, {x: t for x, t, _ in HELP_INDEX}[slug], HELP_BODIES[slug], u))
         return
-    h._html(404, _help_page("?", "No such help page",
+    h._html(404, _help_page("?", "This help page does not exist",
               '<p>Nothing lives at <code>' + html_mod.escape(slug[:60]) + '</code>. '
-              'The <a href="help">Help Center index</a> has what does.</p>'))
+              '<a href="help">All topics</a></p>'))
 # HELP-END
 # ============================================================================
 # F19 BEGIN (first-boot setup wizard + NOIR public help. K80 ruling
@@ -12827,56 +12894,42 @@ LOG_CATALOG["vault.key_skipped"] = ("basic", "info", "Owner chose lockbox-off at
 LOG_CATALOG["vault.key_adopted"] = ("basic", "info", "Owner adopted an existing 4096-byte key file via the lockbox check (path recorded, bytes NEVER recorded)", "path")
 
 # ---- F19 public help: two new static topics (generic, no topology) --------
-HELP_INDEX.append(("hardening", "Hardening", "the reference hardening checklist - mirror it, line by line, on your box"))
-_HELP_TITLE.update({"hardening": "Hardening", "ha": "Home Assistant"})
+HELP_INDEX.append(("hardening", "Make the server safer", "a checklist for the machine that NOIR runs on"))
 HELP_BODIES["hardening"] = """
-<p>This page is the generic version of how the reference installation is set up. Nothing here is specific to any one network - it is written so you can mirror it line by line.</p>
-<h2>Do these, in this order</h2>
 <ol>
-<li><b>Bind the daemon to loopback only.</b> It listens on 127.0.0.1 - never a public interface. If you can reach port 8470 from another machine directly, this step failed.</li>
-<li><b>Terminate TLS at a reverse proxy.</b> Put Caddy (or nginx/Traefik) in front, get a real certificate (ACME), and proxy to loopback. Plain HTTP is only ever acceptable for the model-on-the-same-machine case, where nothing crosses a wire.</li>
-<li><b>Firewall default-deny inbound.</b> Only 80/443 (or your chosen proxy ports) accept connections from outside. Everything else drops.</li>
-<li><b>Dedicated OS user.</b> The daemon runs as its own unprivileged user with no login shell. Its files are mode 0700 (directories) and 0600 (databases) - the daemon re-enforces these modes at every boot, so a stray chmod gets corrected, not trusted.</li>
-<li><b>Move the vault master key off-box.</b> With a second machine serving the key, stealing this box yields ciphertext with no key. Without one, the key file lives beside the data - the wizard told you what that means; the honesty page repeats it. This is the single biggest upgrade to the whole design.</li>
-<li><b>LAN first, tunnels second.</b> Set the instance up on the local network. If remote access is needed, an egress-only tunnel (Cloudflare Tunnel, Tailscale, or SSH) beats opening a port every single time. No port forwards for a home agent. The one exception is a <a href="help/firewall">group chat</a> with people who cannot join your VPN: forward only its port.</li>
-<li><b>Backups are encrypted exports.</b> The built-in backup export seals everything (including secrets) with a password you type; the master key is never in the file. Store a copy somewhere the machine's death cannot reach it.</li>
-<li><b>Update from signed releases only.</b> (While pre-release: verify the published sha256 by hand.)</li>
+<li><b>Only NOIR's proxy talks to NOIR.</b> NOIR listens on 127.0.0.1 unless you change <code>NOIR_HOST</code>. Put Caddy or nginx in front, with <a href="help/tls">HTTPS</a>.</li>
+<li><b>Close the firewall.</b> Let in only what you need, normally 443, and that only from your network and your VPN.</li>
+<li><b>From outside, use a <a href="help/remote">VPN</a>.</b> The only port that a home server may need to open is the one for group chats with people outside.</li>
+<li><b>A user of its own.</b> Run NOIR as a user without administrator rights. Commands of your agent have the rights of this user. NOIR makes sure that only this user can read its files.</li>
+<li><b>A <a href="help/signin">second step</a></b> for every account, or a passkey.</li>
+<li><b>The <a href="help/lockbox">vault key</a> away from the server,</b> on a second machine or a USB stick.</li>
+<li><b>An encrypted disk,</b> if somebody could take the machine.</li>
+<li><b><a href="help/backup">Automatic backups</a></b> with a copy somewhere else.</li>
+<li><b>Leave <a href="help/updates">security updates</a> on.</b></li>
 </ol>
-<h2>Already handled inside the daemon</h2>
-<p>Brute-force rate limits on login/signup/setup, hashed sessions with absolute and idle expiry, same-origin CSRF latch, wildcard CORS deleted, bounded request bodies, SSRF guards on every URL an unprivileged user can point at, write-only secrets, redirect fences that strip credentials across origins, and a boot-time file-permission sweep. The <a href="limits">Honest Limits</a> page lists what is <i>not</i> protected.</p>
+<h2>What NOIR does by itself</h2>
+<p>It slows down password guessing, stores only fingerprints of sign-ins, refuses requests that come from other web sites, does not let normal accounts reach addresses inside your network, never sends a key to another address after a redirect, and checks the signature of every update.</p>
 """
-HELP_BODIES["ha"] = """
-<p>Your agent can work with Home Assistant: read what your devices report, switch them, and look after automations, scenes, areas and dashboards. You decide what it may do.</p>
-<h2>Setup</h2>
-<ol>
-<li>In Home Assistant: your profile &rarr; Security &rarr; Long-lived access tokens &rarr; Create token. Copy it, it is shown only once.</li>
-<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.0.2.10:8123</code>, and the token.</li>
-<li>Ask your agent: &ldquo;Which lights are on?&rdquo;</li>
-</ol>
-<h2>What your agent can do</h2>
-<p>At most what the token can. Create a separate Home Assistant user for your agent if it should not reach everything. Reading works without a question. Switching something asks you first; if you want lights without questions, set <b>Create and change</b> to Allow. Opening covers, garages and valves counts as <b>Delete, stop or restart</b> and keeps asking. Unlocking doors and changing the alarm counts as <b>Access rights and secrets</b> and is off until you turn it on.</p>
-"""
-
-HELP_INDEX.append(("lockbox", "The Lockbox", "where the vault master key may live: env, pointer, /run, or the box - and what each choice costs"))
-_HELP_TITLE.update({"lockbox": "The Lockbox"})
+HELP_INDEX.append(("lockbox", "The vault key", "where the key for your saved passwords can be, and what each place protects against"))
 HELP_BODIES["lockbox"] = """
-<p>Every secret this agent stores is sealed with one 4096-byte master key. <b>The lockbox is where you decide where that key lives.</b> The page lives at <code>vault-key</code> (owner-only) and stays reachable forever - first-boot wizard or not.</p>
-<h2>The key ladder</h2>
-<p>On every use the daemon walks this list, first readable file wins, and it re-reads the key <b>every single time</b> (that is why an unplugged drive fails closed instead of running on a cached copy):</p>
+<p>Your <a href="help/vault">saved passwords</a> are encrypted with one key, a file of 4096 bytes. The owner chooses its place on the page <a href="vault-key">Vault key</a>.</p>
+<h2>Places for the key</h2>
+<table><tr><th>Place</th><th>Good to know</th></tr>
+<tr><td>A second machine that puts it into <code>/run/cairn-vault.key</code> at each start</td><td>Safest. The file is only in memory, so it is gone after a restart until it is put there again.</td></tr>
+<tr><td>A USB stick</td><td>Safe while the stick is out. Make a copy on a second stick: without the key, saved passwords cannot be opened.</td></tr>
+<tr><td><code>vault.key</code> beside the data</td><td>Easiest. It protects a stolen database or backup, but not against somebody who controls the server.</td></tr></table>
+<h2>Which one NOIR uses</h2>
 <ol>
-<li><b>VAULT_KEY_PATH (environment).</b> When set, it IS the ladder - explicit means exact. No fallback: if the named file is missing the vault stays sealed rather than silently using another key.</li>
-<li><b>The pointer file</b> (<code>vault-key-path.conf</code> beside your data). One line, one path - written when the lockbox page adopts a valid key. A path is not a secret; key bytes never live here and are never logged.</li>
-<li><b><code>/run/cairn-vault.key</code></b> - tmpfs, so the key dies at reboot: the vault comes back sealed until the key is restaged. On a shared box that is a feature.</li>
-<li><b><code>vault.key</code> beside the data</b> (generated on-box). This stops an escaped backup or a stolen database file; it does NOT stop anyone who owns the box. A lock on the drawer, not a safe in the bank.</li>
+<li>The file in the variable <code>VAULT_KEY_PATH</code>. If this is set, no other place counts.</li>
+<li>The place that you chose on the page, which NOIR notes in <code>vault-key-path.conf</code>.</li>
+<li><code>/run/cairn-vault.key</code></li>
+<li><code>vault.key</code> beside the data</li>
 </ol>
-<h2>The USB stick option</h2>
-<p>A key on a stick is a house key left in the door while the box runs. Lose the stick, lose the secrets - there is no recovery path, by design, and the wizard says so before you commit. The setup forces a <b>second-stick copy</b> before it will finish; clone it and store the clone somewhere the death of the machine cannot reach. Unplug mid-use and dependent features fail closed until the stick returns; a reboot seals the same way until the stick (or the pointer) is restaged.</p>
-<h2>Bring your own key</h2>
+<p>NOIR reads the file each time it needs it. When you pull out the stick, everything that needs the key stops at once, and the rest goes on.</p>
+<h2>Make a key yourself</h2>
 <pre>head -c 4096 /dev/urandom > /run/cairn-vault.key
 chmod 600 /run/cairn-vault.key</pre>
-<p>Then open the lockbox page and check that path - green means 4096 readable bytes. The page records the path, never the bytes.</p>
-<h2>Skipping is legal</h2>
-<p>Everything except vault-backed secrets keeps working; those return 503 with a pointer back to the lockbox page. Nothing is lost by waiting. See also <a href="vault">The Vault</a> and the Hardening checklist - an off-box key is the single biggest upgrade to the whole design.</p>
+<p>Then open the page and check that place. Keep a copy in a safe: NOIR has no way to replace a lost key, and backups do not contain it.</p>
 """
 def _f19_help_md():
     # Single-file NOIR-HELP.md, generated live from the same topic bodies the
@@ -12884,9 +12937,9 @@ def _f19_help_md():
     # build. Bodies are authored HTML-lite; markdown readers render it fine.
     # The per-user Instance Logs page is intentionally absent: it is data,
     # not documentation.
-    parts = ["# NOIR - Help Center", "",
+    parts = ["# NOIR - Help", "",
              "> Generated live from build v" + VERSION + " // " + BUILD_SERIES + " // " + BUILD_NAME + ".",
-             "> This file and the built-in Help Center pages are generated from the same text; they cannot disagree.",
+             "> This file and the help pages in NOIR are generated from the same text; they cannot disagree.",
              "> The Instance Logs page is not here: it shows one account's own data, not documentation.",
              ""]
     for _s, _t, _d in HELP_INDEX:
@@ -13060,7 +13113,7 @@ chmod 600 /run/cairn-vault.key</div>
   <button type="button" onclick="location.href='/'">Enter NOIR &rarr;</button>
 </div>
 
-<p class="foot">Questions with no account yet? The <a href="/help">Help Center</a> is readable without logging in - it is documentation, not data. <span id="ver" style="float:right"></span></p>
+<p class="foot">Questions with no account yet? The <a href="/help">help</a> is readable without logging in - it is documentation, not data. <span id="ver" style="float:right"></span></p>
 </div>
 <script>
 (function(){
@@ -21393,6 +21446,7 @@ async function loadConversations() {
     const el = document.createElement('div');
     el.className = 'conv-item' + (c.id === currentConv ? ' active' : '');
     f21Convs.set(c.id, f21Parse(c.model_override));
+    if (['(model override)', '(upload)'].includes(c.title)) c.title = '';      // no message yet
     convTitles.set(c.id, c.title || 'New chat');
     const body = document.createElement('button');
     body.className = 'conv-open';
@@ -24178,7 +24232,7 @@ body{line-height:1.5}
 .secnav a{display:flex;align-items:center;min-height:40px;padding:4px 12px;font-size:14px;border-radius:9px;margin-bottom:1px}
 .secnav a:hover{background:rgba(127,127,127,.12);color:var(--text)}
 .secnav a.active{background:rgba(127,127,127,.2);color:var(--text);box-shadow:inset 3px 0 0 var(--accent)}
-.ver{padding:8px 16px calc(10px + env(safe-area-inset-bottom));font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ver{padding:8px 16px calc(10px + env(safe-area-inset-bottom));font-size:11.5px;color:var(--dim);line-height:1.5}
 @media (min-width:700px) and (min-height:480px){
 :root{--side:clamp(214px,25vw,264px)}
 .sdrawer{transform:none;width:var(--side);transition:none}
@@ -36951,7 +37005,6 @@ LOG_CATALOG["chat.keep_going"] = ("verbose", "info", "A reply went on by itself 
 LOG_CATALOG["loop.stop"] = ("basic", "info", "A conversation loop was stopped (PATCH61/U44)", "conv_id")
 
 HELP_INDEX.append(("long-tasks", "Long tasks", "let your AI work until something is finished"))
-_HELP_TITLE.update({"long-tasks": "Long tasks"})
 HELP_BODIES["long-tasks"] = """
 <p>One answer has an end: the output limit of the model, a full context or a restart. A long task does not. Your AI works in
 <b>steps</b>, and the next one begins by itself when a step ends, for whatever reason.</p>
@@ -36981,7 +37034,6 @@ times. If your AI writes that it will do something and then stops, NOIR reminds 
 results of tools are shortened. You can turn this off in the settings, under "Advanced", where you also set the output limit.</p>
 """
 HELP_INDEX.append(("updates", "Updates", "security updates, automatic updates and what the updater will never do"))
-_HELP_TITLE.update({"updates": "Updates"})
 HELP_BODIES["updates"] = """
 <p>The updater is <b>pull-based and owner-only</b>. It fetches a signed
 update manifest from the URL you configure, verifies the signature against a key pinned inside the daemon's
@@ -37044,13 +37096,6 @@ hours, with a second small file, <code>security.json</code>. Otherwise it happen
 <li>LAN/dev mode (http and private addresses allowed for the manifest) is a testing affordance. It still
 refuses link-local metadata addresses and internal hostnames.</li>
 </ul>
-"""
-HELP_BODIES["limits"] = HELP_BODIES.get("limits", "") + """
-<h2>The updater (F20)</h2>
-<p>Owner-only. Security updates are on from the start, so the daemon makes outbound HTTPS GETs to the update
-address every six hours until the owner turns them off - nothing else, and nothing about you rides along (see help/updates).
-Signature verification is pinned in the daemon's own source. Normal versions are installed by hand unless the owner turns
-automatic updates on. Databases are restored only if the old version cannot start after a failed update.</p>
 """
 # F20-END
 
@@ -37135,63 +37180,68 @@ def _tls_ctx_from(cert, key):
     ctx.load_cert_chain(certfile=cert, keyfile=key)  # OpenSSL checks key/cert MATCH here
     return ctx
 HELP_BODIES["shares"] = """
-<h2>What a share is</h2>
-<p>A <b>share</b> is a copy of your agent that you hand to someone else - a link plus a one-time password. The guest opens <code>http://192.0.2.10/share/&lt;id&gt;</code> (example address), types the password, and chats with a clone of your agent. It rides <b>your</b> model keys; it has <b>none</b> of your conversations, memories, or files. The password is shown once at creation - rotate it any time, which signs the old guests out instantly.</p>
-<h2>What the guest can and cannot do</h2>
+<p>With a guest link somebody can chat with a copy of your agent, without an account. Open <b>Guest links</b> in the menu of the chat page.</p>
+<h2>Make one</h2>
+<ol>
+<li>Give it a name, which your guest sees, and an end date if you like.</li>
+<li>Send the link and the password in two different ways, for example one by mail and one by phone. NOIR shows the password only once.</li>
+</ol>
+<p>The link uses the address in your browser. Your guest has to be able to reach it, so at home or over your VPN if NOIR is not open to the internet.</p>
+<h2>What a guest can do</h2>
+<p>At first only chat. The copy gets your persona and the house rules, but not your chats, files or passwords. Your agent knows that it is talking to a guest. <b>What it may do</b> opens more:</p>
 <ul>
-<li><b>Chat, only.</b> Every share starts as pure chat. Tools, files, settings, tiers, the API - all fenced off by an allowlist, not a denylist.</li>
-<li>The clone is told, in code it cannot be talked out of, that the person across from it is a <b>guest</b> and not you.</li>
-<li>Each share has its own message rate limit and its own private namespace; two shares never see each other.</li>
+<li><b>Tools</b>, one by one, and only those that you have yourself. They work only while the page Guest links is open. A minute after you close it, guests can only chat.</li>
+<li><b>Its own memory.</b> What it learns stays with this link. Under <b>What it has learned</b> you can read the files and copy single ones into your memory.</li>
+<li><b>Older chats of this link.</b> All guests of the link then share them.</li>
 </ul>
-<h2>Grants: opening the boxes</h2>
-<p>On the Shares page each share has grant checkboxes, <b>all off by default</b>: tools, the clone's own memory, and chat history. A granted tool must be one <i>you</i> can use right now - a clone can never be stronger than its creator, and disabling a tool on yourself shrinks every clone instantly.</p>
-<h2>The approval inbox</h2>
-<p>If a guest genuinely needs a capability, the clone can send you a <b>request</b> - it appears here on the Shares page, never inside your own chat. Approving adds that tool as a standing grant for the share; denying changes nothing. Requests expire on their own after a day.</p>
-<h2>The one-minute presence switch</h2>
-<p>Tools in shares live only while <b>you are present</b>: keep the Shares page open and a quiet beacon tells the daemon you are home. Close the tab or step away for more than a minute and every share's tools pause - the clones become chat-only until you come back. Nothing else breaks; chat and your data are unaffected.</p>
-<h2>Memory boxes and merge-back</h2>
-<p>When the memory box is on, a clone writes to <b>its own private memory</b>. Nothing is ever copied into your memory automatically. The <b>Memories</b> button on the Shares page lists what a clone has learned; reading it there is review-only, and merging a file back into your own memory is deliberate, per-file, and marked with its provenance - "learned during a share, not lived experience." The include-memories box at creation copies your memory files into that clone's namespace as a starting point; after that the copies diverge and your originals are never touched by anything the clone does. The clone's memory is layered while it runs: each guest visit files into its own private partition while the history box is off, and a single shared room applies while it is on. Switch history back off and the room stays readable to every guest, read-only - it simply stops taking notes, because new facts then land in the per-visit partitions. The Memories review lists every layer, and merging a visit file back names it with its visit so you always know where a fact came from.</p><h2>Deleting</h2>
-<p>Disabling closes the door instantly (sessions die mid-conversation). Deleting removes the share, its conversations, and anything its private memory learned. Neither can be undone, and neither ever touches your own data.</p>
+<p>If a guest needs a tool that is not allowed, the question appears on the page, never in your chats. It ends after a day.</p>
+<h2>What it costs</h2>
+<p>Guests use your model and your API key. They count for your <a href="help/models">spending limits</a>, and each link has a limit for messages.</p>
+<h2>End it</h2>
+<p><b>Switch off</b> stops a link until you switch it on again. <b>New password</b> signs all guests out. <b>Delete</b> removes the link with its chats and everything it has learned.</p>
+<h2>Try it yourself</h2>
+<p>Open the link in a private window. In your normal window NOIR knows that it is you.</p>
 """
-HELP_BODIES["skills"] = """<p><b>Skills are saved instruction files</b> - plain Markdown that lives on THIS instance, in your own private folder, under the same owner-only file permissions as your memory files. Nothing here is fetched from anywhere; a skill is bytes you wrote (or imported), stored on your disk, and shown to the model only when you tick it.</p>
-<h2>What selecting a skill actually does</h2>
-<p>Every skill you have ticked is appended to your <b>system prompt</b> - the standing briefing the model reads before every reply in your conversations. Framed as <code>=== SKILLS ===</code> / <code>=== SKILL FILE: name.md ===</code> so the model knows whose instructions it is following. Untick a skill and it is gone from the prompt on your very next request.</p>
-<h2>The honest cost</h2>
-<p>Selected skills ride <b>every request</b>. A 10KB skill set is roughly 2,500 tokens spent on instructions before your message is even read - less room for conversation, and older history reaches compaction sooner. One topic per file, short and sharp. Files are capped at 64KB each; the daemon logs when your selected total passes 48KB.</p>
-<h2>Skills vs memory files</h2>
-<p>Memory is what the agent <b>knows</b>; skills are how you want it to <b>behave</b>. Both are per-account .md files, both ship in the prompt, both stay on this instance. If a fact changes, edit memory. If a habit should change, edit a skill.</p>
-<h2>Who can see them</h2>
-<p>Only you. Each account has its own skills folder; nobody lists, reads, or selects anyone else's - same namespace fence as memory. Share clones see <b>no</b> skills: their briefing is the seed-memory layer you chose when creating the share. If a clone should follow a skill, merge the file into that clone's memory deliberately.</p>
-<h2>Fail-closed by design</h2>
-<p>A corrupt selection file selects nothing - inert bytes must never steer the model by accident. Deleting a skill removes it from your selection in the same breath. There is no cloud sync here and no telemetry: the file list, the selection, and the contents never leave this machine except inside chat requests to the model provider you configured.</p>
+HELP_BODIES["skills"] = """
+<p>Everything here is under Settings, Persona &amp; memory. It belongs to your account only.</p>
+<table><tr><th>What</th><th>For</th><th>When your agent reads it</th></tr>
+<tr><td><b>Your persona</b></td><td>how your agent behaves: tone, language, rules</td><td>in every chat</td></tr>
+<tr><td><b>Memory files</b></td><td>what it should know about you</td><td>in every chat. It can also write them, if you allow the tool.</td></tr>
+<tr><td><b>Skills</b></td><td>how to do one kind of work</td><td>in every chat, while they are ticked</td></tr>
+<tr><td><b>Instructions for this chat</b></td><td>something for one chat only (three dots in the chat)</td><td>in that chat</td></tr></table>
+<h2>Short is better</h2>
+<p>All of it goes to the model with every request. 10 KB are about 2,500 tokens, which cost money each time and leave less room for the chat. Write one topic in each file, and take out ticks that you do not need.</p>
+<h2>Prompt library</h2>
+<p>Keep several personas and switch between them. The one that you choose is used instead of the text under Your persona.</p>
+<h2>Who sees them</h2>
+<p>Only you and your model provider. Other accounts cannot. A <a href="help/shares">guest link</a> does not get your skills, and your memories only if you add them. In a <a href="help/groups">group chat</a> both stay out until you allow it.</p>
+<h2>Find something in earlier chats</h2>
+<p>Your agent can search your earlier chats. <b>By keyword</b> always works. <b>By meaning</b> also finds other words for the same thing; for this, a small extra model turns your messages into numbers. It can run at a provider or, with Ollama, at home.</p>
 """
-_HELP_TITLE.update({"shares": "Share clones", "skills": "Skills"})
-HELP_INDEX.append(("shares", "Share clones", "what a share link is, what a guest can do, grants, the approval inbox, and the one-minute presence switch"))
-HELP_INDEX.append(("skills", "Skills", "saved instruction files that ship with your prompt - what they are and what they cost"))
-HELP_BODIES["tls"] = """<p>This daemon speaks <b>plain HTTP to itself</b> and lets <b>you</b> decide where encryption lives. Three modes, chosen in <b>Settings &rsaquo; TLS</b> - owner only, because the transport belongs to the owner. The daemon never requests certificates from the internet by itself: there is no built-in ACME client, on purpose (last section explains why).</p>
-<h2>The three modes</h2>
-<table>
-<tr><th>mode</th><th>who serves TLS</th><th>pick it when</th></tr>
-<tr><td><b>Proxy</b> (default)</td><td>A reverse proxy in front (Caddy, nginx, Apache...)</td><td>The standard install. The proxy already has a cert or can get one.</td></tr>
-<tr><td><b>Local CA</b></td><td>The daemon itself, using a certificate authority it generates</td><td>No domain, no proxy. You install one small CA certificate on each device you use.</td></tr>
-<tr><td><b>Existing certificate</b></td><td>The daemon itself, using a cert you (or certbot / acme.sh / Caddy) obtained</td><td>You already have a real cert and just want the daemon to serve it.</td></tr>
-</table>
-<p>The status card tells you the truth, including the uncomfortable kind: if you saved a mode but have not restarted, it says <i>restart required</i> and shows both the saved and the running mode. Saving a certificate pair runs a real validation first - a mismatched or unreadable pair is rejected and nothing at all is written.</p>
-<h2>Walkthrough A - Caddy in front (recommended)</h2>
+HELP_INDEX.append(("shares", "Guest links", "let somebody chat with a copy of your agent, without an account"))
+HELP_INDEX.append(("skills", "Persona, memory and skills", "what your agent knows, how it behaves, and what that costs"))
+HELP_BODIES["tls"] = """
+<p>HTTPS encrypts everything between your devices and NOIR. The app and passkeys need it. The owner chooses who does it under Settings, System, <b>Connection &amp; TLS</b>.</p>
+<table><tr><th>Mode</th><th>Who has the certificate</th><th>Good for</th></tr>
+<tr><td><b>Proxy</b> (default)</td><td>Caddy, nginx or another proxy in front of NOIR</td><td>most people, and everybody with a domain</td></tr>
+<tr><td><b>Local CA</b></td><td>NOIR makes its own</td><td>no domain and no proxy. Each device has to trust the certificate once.</td></tr>
+<tr><td><b>Existing certificate</b></td><td>NOIR uses files that you already have</td><td>certificates from certbot or acme.sh without a proxy</td></tr></table>
+<p>A new mode begins after a restart, and the card shows when one is needed. NOIR checks certificate files before it saves them.</p>
+<h2>A: Caddy in front (recommended)</h2>
 <p>Install Caddy per its own docs (<a href="https://caddyserver.com/docs">caddyserver.com/docs</a>), then this is the entire Caddyfile for a real domain:</p>
-<pre><code>cairn.example.com {
+<pre><code>noir.example.com {
     reverse_proxy 127.0.0.1:8470
 }</code></pre>
-<p>Caddy requests, renews, and installs the certificate itself. Leave the daemon in <b>Proxy</b> mode; it stays on loopback and Caddy talks to it there. No real domain? Caddy can be its own certificate authority:</p>
+<p>Caddy requests, renews, and installs the certificate itself. Leave NOIR in <b>Proxy</b> mode; it stays on loopback and Caddy talks to it there. No real domain? Caddy can be its own certificate authority:</p>
 <pre><code>192.0.2.10 {
     tls internal
     reverse_proxy 127.0.0.1:8470
 }</code></pre>
 <p>(<code>192.0.2.10</code> is a documentation placeholder - use your box's actual address. Then run <code>caddy trust</code> on each device, or export Caddy's root certificate per its docs, so browsers stop warning.)</p>
 <div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
-<h2>Walkthrough B - the daemon's own local CA</h2>
+<h2>B: NOIR's own certificate</h2>
 <ol>
-<li>Settings &rsaquo; TLS &rsaquo; choose <b>Local CA</b> &rarr; <b>Generate</b>. This creates a 10-year CA and a ~2-year host certificate with SubjectAltNames for localhost, this hostname, hostname.local, and 127.0.0.1 - plus any extra names or addresses you type in (bare hostnames and IPs, comma-separated).</li>
+<li>Settings &rsaquo; System &rsaquo; Connection &amp; TLS &rsaquo; choose <b>Local CA</b> &rarr; <b>Generate</b>. This creates a 10-year CA and a ~2-year host certificate with SubjectAltNames for localhost, this hostname, hostname.local, and 127.0.0.1 - plus any extra names or addresses you type in (bare hostnames and IPs, comma-separated).</li>
 <li>Download <code>ca.crt</code> from the card (every signed-in account can fetch it; it is a public certificate, the private half never leaves the box - the TLS directory is mode 0700 and keys are 0600).</li>
 <li>The NOIR app does not use <code>ca.crt</code>. Get its certificate in Settings &rsaquo; Connections &rsaquo; NOIR app.</li>
 <li>Install <code>ca.crt</code> on each device:</li>
@@ -37207,52 +37257,42 @@ sudo cp ca.crt /usr/local/share/ca-certificates/cairn-ca.crt
 sudo update-ca-certificates</code></pre>
 <p><b>Android:</b> Settings &rarr; Security &rarr; More security settings &rarr; Encrypt or install credentials &rarr; CA certificate. <b>iOS/iPadOS:</b> open the downloaded ca.crt &rarr; Install Profile &rarr; then Settings &rsaquo; General &rsaquo; About &rsaquo; Certificate Trust Settings &rarr; enable full trust for it. That last toggle is easy to miss and the warnings are inexplicable without it.</p>
 <p>Re-issuing the host certificate (new name, new address) reuses the same CA, so devices that already trust it keep trusting - nothing to reinstall. The CA itself is never silently rotated: regenerate replaces it deliberately or not at all.</p>
-<h2>Walkthrough C - a real certificate from certbot</h2>
+<h2>C: a real certificate from certbot</h2>
 <p>Needs a real domain pointing at your network. Install per <a href="https://certbot.eff.org">certbot.eff.org</a>, then:</p>
-<pre><code>sudo certbot certonly --standalone -d cairn.example.com</code></pre>
-<p>Files land in <code>/etc/letsencrypt/live/cairn.example.com/</code>. In Settings &rsaquo; TLS choose <b>Existing certificate</b>, paste the <code>fullchain.pem</code> and <code>privkey.pem</code> paths, save (validated before it is accepted), restart. Renewals: certbot replaces the files in place, so the daemon just needs a restart after each renewal - or leave the cert with a proxy and stay in Proxy mode, which sidesteps this entirely.</p>
-<h2>Walkthrough D - a real certificate from acme.sh</h2>
+<pre><code>sudo certbot certonly --standalone -d noir.example.com</code></pre>
+<p>Files land in <code>/etc/letsencrypt/live/noir.example.com/</code>. In Settings &rsaquo; System &rsaquo; Connection &amp; TLS choose <b>Existing certificate</b>, paste the <code>fullchain.pem</code> and <code>privkey.pem</code> paths, save (validated before it is accepted), restart. Renewals: certbot replaces the files in place, so NOIR just needs a restart after each renewal - or leave the cert with a proxy and stay in Proxy mode, which sidesteps this entirely.</p>
+<h2>D: a real certificate from acme.sh</h2>
 <pre><code>curl https://get.acme.sh | sh -s email=you@example.com
-~/.acme.sh/acme.sh --issue -d cairn.example.com --standalone
-~/.acme.sh/acme.sh --install-cert -d cairn.example.com --fullchain-file /opt/cairn-tls/fullchain.pem --key-file /opt/cairn-tls/privkey.pem</code></pre>
-<p>Point the daemon at those two installed paths (it must be able to read the key as the user the daemon runs under - <code>--key-file-mode 640</code> with group ownership is the polite shape). Docs: <a href="https://github.com/acmesh-official/acme.sh">acmesh-official/acme.sh</a>.</p>
+~/.acme.sh/acme.sh --issue -d noir.example.com --standalone
+~/.acme.sh/acme.sh --install-cert -d noir.example.com --fullchain-file /opt/noir-tls/fullchain.pem --key-file /opt/noir-tls/privkey.pem</code></pre>
+<p>Point NOIR at those two installed paths (it must be able to read the key as the user NOIR runs under - <code>--key-file-mode 640</code> with group ownership is the polite shape). Docs: <a href="https://github.com/acmesh-official/acme.sh">acmesh-official/acme.sh</a>.</p>
 <div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
-<h2>Why there is no built-in ACME</h2>
-<p>Deliberate, not lazy. An ACME client means the daemon holds domain-validation credentials and automates trusting certificates over a protocol with real sharp edges (rate limits, account keys, challenge ports, renewal races). That machinery wants key custody and root-adjacent privileges that a chat daemon has no business holding. The split above keeps it simple: <i>something you chose</i> owns the certificates, the daemon consumes them, and the settings card refuses a broken pair before it can take a restart.</p>
-<h2>The cookie rule this interacts with</h2>
-<p>Session cookies carry <b>Secure</b> when the request arrives over TLS - served directly or reported honestly by your proxy (<code>X-Forwarded-Proto: https</code>). On plain HTTP from a non-localhost address the cookie cannot be Secure without breaking every plain-LAN setup this project deliberately supports - so login DOES stick there, and your token plus everything you type ride the wire in the clear. Treat plain HTTP as an onboarding door, not a steady state: <a href="/help/remote">Remote access &amp; Firewall</a> and <a href="/help/tls">TLS</a> exist to get you onto real transport, even on a VPN.</p>
+<h2>Without HTTPS</h2>
+<p>You can sign in over plain http in your own network, but then everybody on the way can read along, your password included. Use it only to get started. A VPN protects the way through the internet; HTTPS also protects the rest, and the app needs it anyway.</p>
+<p>NOIR does not fetch certificates from the internet by itself. A proxy such as Caddy does that better, and renews them.</p>
 """
-HELP_BODIES["remote"] = """<p>The honest starting point: this daemon listens on <b>127.0.0.1</b> only. That is the boot line's own words, not a config we forgot. Nobody on your LAN - let alone the internet - can reach it until <i>you</i> deliberately build a path. Every option below is you opening a door you chose, on purpose.</p>
-<h2>Option 1 (recommended): a VPN</h2>
-<p>A VPN makes your phone and laptop act like they are plugged into the box's network, with zero open router ports. Two well-worn choices:</p>
+HELP_BODIES["remote"] = """
+<p>NOIR answers only on the machine that it runs on (127.0.0.1) until you open a way to it.</p>
+<h2>1. A VPN (recommended)</h2>
+<p>Your phone and laptop then work as if they were at home, and nobody else can even see NOIR.</p>
 <ul>
-<li><b>Tailscale</b> - WireGuard underneath with account-based key exchange; the "it just works" shape. Install the app on the box and each device, done. Docs: tailscale.com.</li>
-<li><b>WireGuard</b> - self-hosted, one UDP port forwarded, keys you generate. More setup, zero third party in the middle. Docs: wireguard.com.</li>
+<li><b>WireGuard</b> runs on your router or firewall, for example OPNsense, OpenWrt or a FRITZ!Box. It needs one open UDP port, which does not answer strangers. <a href="https://www.wireguard.com">wireguard.com</a></li>
+<li><b>Tailscale</b> is quicker to set up and needs no open port, but an account at Tailscale. <a href="https://tailscale.com">tailscale.com</a></li>
 </ul>
-<div class="card"><p style="margin:0"><b>Please read:</b> commands provided to assist; these tools are very safe, but this project does not control that repository - review before you run.</p></div>
-<p><b>The catch nobody mentions:</b> a VPN address is not localhost to your browser. Plain <code>http://10.x.x.x</code> over the tunnel lets you log in and STAYS logged in - the Secure flag only exists where TLS exists - and that plain traffic, session token included, is readable to anything that controls a hop. A VPN is privacy, not transport security: run TLS over the tunnel too - Caddy <code>tls internal</code> bound to the tunnel address, or the daemon's own <a href="/help/tls">Local CA</a>, both covered on the TLS page.</p>
-<h2>Option 2: a reverse proxy on a gateway box</h2>
-<p>The standard home-server shape: Caddy (or nginx) with a real certificate on the machine that has the public name, daemon in <b>Proxy</b> mode on loopback, firewall exposing only 443. Walkthrough on the <a href="/help/tls">TLS &amp; Certificates</a> page. The proxy must forward <code>X-Forwarded-Proto</code> honestly so the daemon knows its users really arrive over HTTPS.</p>
-<p>The NOIR app can sync through a proxy on the same machine. Each account turns that on for itself under Settings, Connections, NOIR app, or the owner does it for everyone under Connection &amp; TLS. The proxy must also send <code>X-Forwarded-For</code>. Caddy sends both headers by itself; nginx needs them in its config, plus <code>client_max_body_size 64m</code>.</p>
-<h2>Option 3 (last resort): router port forwarding</h2>
-<p><b>Port forwarding is not recommended without a thorough understanding of network security.</b> Concretely, you take on:</p>
-<ul>
-<li>Your home IP becomes a public target - every future bug in everything exposed is reachable from anywhere on Earth, forever, until you close it.</li>
-<li>Brute-force traffic is not hypothetical; it starts within hours of opening a port.</li>
-<li>A real certificate (or a private CA on every device) is still mandatory - a forwarded plain-HTTP port is worse than useless here: login sticks over it, and your session token rides the wire in the clear end to end.</li>
-<li>Residential ISPs: some block inbound ports, some reassign your IP, some consider it a ToS violation.</li>
-<li>DMZ and "expose everything" settings are strictly worse; nothing here ever needs them.</li>
-</ul>
-<p>If you truly must: forward one port, to one machine, TLS-only, with the daemon itself never exposed (it binds loopback anyway - forwarding 8470 accomplishes nothing; you would forward your proxy's 443).</p>
-<h2>Firewall basics (the commands you actually want)</h2>
-<pre><code>sudo ufw status verbose                    # what is open right now?
-sudo ufw default deny incoming             # the sane floor
-sudo ufw allow OpenSSH                     # so you do not lock yourself out
-sudo ufw allow 443/tcp                     # only if this box serves your proxy
-sudo ufw allow from 192.0.2.0/24 to any port 8470</code></pre>
-<p>(<code>192.0.2.0/24</code> is a documentation placeholder for your LAN range - and that last rule is <i>example only</i>: with the daemon on loopback there is nothing to reach on 8470 from outside. The 443 rule matters; the 8470 rule documents the boundary.) Check your router too - the firewall on the box and the firewall at the edge are two different doors and both count. Order of preference, restated: <b>VPN > TLS proxy > port forward you understand completely > nothing</b>.</p>
+<p>Use <a href="help/tls">HTTPS</a> over the VPN as well.</p>
+<h2>2. A proxy in your network</h2>
+<p>Caddy or nginx has the certificate and passes requests on to NOIR. If the proxy is on the same machine, NOIR stays on 127.0.0.1. If it is on another one, start NOIR with <code>NOIR_HOST=0.0.0.0</code> and let only the proxy through the firewall to port 8470.</p>
+<p>The proxy has to send <code>X-Forwarded-Proto</code> and <code>X-Forwarded-For</code>. Caddy does this by itself. nginx needs:</p>
+<pre>proxy_set_header Host $host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_buffering off;
+client_max_body_size 64m;</pre>
+<p>To sync the app through a proxy on the same machine, turn it on under Settings, Connections, NOIR app. The owner can do it for everybody under Settings, System, Connection &amp; TLS.</p>
+<h2>3. A port that is open to the internet (better not)</h2>
+<p>Then everybody can try to get in, all day, and every mistake in NOIR, the proxy or your settings can be used from anywhere. If you do it anyway: only 443, only to the proxy, a real certificate, a <a href="help/signin">second step</a> for every account, and security updates on.</p>
+<p>A <a href="help/groups">group chat</a> with people outside of your network is different: it has its own port that answers only to invites, and only while a group is open. <a href="help/firewall">How to forward it</a></p>
 """
-_HELP_TITLE.update({"tls": "TLS & Certificates", "remote": "Remote access & Firewall"})
 def _r4_openssl(args, timeout=60):
     return subprocess.run(["openssl"] + list(args), capture_output=True, text=True, timeout=timeout)
 def _tls_validate_pair(cert, key):
@@ -39937,7 +39977,6 @@ def _ha_cli(argv):
     return 0
 
 HELP_INDEX.append(("ha", "Two servers (high availability)", "a second server that takes over, the witness, merging, scheduled tasks and updates"))
-_HELP_TITLE.update({"ha": "Two servers (high availability)"})
 HELP_BODIES["ha"] = """
 <p>Two NOIR servers work as one. The <b>active</b> one serves everyone. The other one <b>stands by</b> with a complete copy
 and can take over. Both need the same version for the first contact, and the Python package <code>cryptography</code>.
@@ -40822,17 +40861,15 @@ fill($('fk'),K);$('fk').value='firewall';$('fp').value=q.get('port')||'';$('fs')
 
 
 HELP_INDEX.append(("firewall", "Router and firewall", "forwarding the port of the group chats, step by step for many routers, and a free name for a changing address"))
-_HELP_TITLE.update({"firewall": "Router and firewall"})
 HELP_BODIES["firewall"] = _fw_page()
 
 HELP_INDEX.append(("groups", "Group chats", "several people and their AIs in one chat: inviting, what an AI may do, and what the others can see"))
-_HELP_TITLE.update({"groups": "Group chats"})
 HELP_BODIES["groups"] = """
 <h2>What it is</h2>
 <p>One chat for several people, each with their own AI. Your AI runs on <b>your</b> NOIR, with your model and your rules. The others only see what
 is written in the chat. One NOIR hosts the group: owner and admins of a server can host, everybody can join. For now a group chat is text only.</p>
 <h2>Start one</h2>
-<ol><li>Open <b>Group chats</b> (the icon with two people), then <b>Host a group</b>.</li>
+<ol><li>Open <b>Group chats</b> in the menu, then <b>Host a group</b>.</li>
 <li>Choose who can reach it: only your network and VPN, or also the internet. For the internet, your router has to pass on the port:
 <a href="help/firewall">Router and firewall</a>.</li>
 <li>Under Options, <b>Make an invite</b> and send the link in a way you trust. It works once, for 24 hours. The others choose <b>Join with an invite</b>.</li>
@@ -40868,7 +40905,6 @@ work there either, a firewall on the server probably blocks the port.</li></ul>
 """
 
 HELP_INDEX.append(("vaultwarden", "Vaultwarden and Bitwarden", "let your agent use shared logins without seeing the passwords"))
-_HELP_TITLE.update({"vaultwarden": "Vaultwarden and Bitwarden"})
 HELP_BODIES["vaultwarden"] = """
 <h2>What it does</h2>
 <p>Your agent can use a login from Vaultwarden, for example in a command or for SSH, without ever seeing the password. NOIR fetches it at that
@@ -40908,7 +40944,6 @@ account from the organization and change those passwords.</li></ul>
 """
 
 HELP_INDEX.append(("signin", "Signing in: second step and passkeys", "codes from an app, recovery codes, passkeys and what to do when a phone is lost"))
-_HELP_TITLE.update({"signin": "Signing in: second step and passkeys"})
 HELP_BODIES["signin"] = """
 <h2>Second step</h2>
 <p>Settings, Passwords &amp; approvals, Signing in. After your password, NOIR then asks for a six-digit code from an authenticator app,
@@ -42431,7 +42466,7 @@ dialog{background:var(--bg);color:var(--text);border:1px solid var(--border);bor
 <header><a href="." id="back">&larr; Chat</a><b id="title">Group chats</b><button id="more" class="hide">Options</button></header>
 <main id="list"><p class="hint">Several people and their AIs in one chat. Everybody brings their own AI, which runs on their own NOIR. <a href="help/groups">How it works</a></p>
 <p class="err" id="problem" role="alert"></p><div id="groups"></div>
-<div class="row"><button class="main" id="goJoin">Join with an invite</button><button id="goNew">Host a group</button><button id="goPort" class="hide">Port and addresses</button></div></main>
+<div class="row"><button class="main" id="goJoin">Join with an invite</button><button id="goNew">Host a group</button><button id="goPort" class="hide">Port and addresses</button></div><p class="hint" style="margin-top:28px">__NOIR_VER__</p></main>
 <main id="new" class="hide"><h1 id="nTitle"></h1>
 <div id="nLinkBox"><label class="f" for="nLink">Invite link</label><textarea id="nLink" rows="3" spellcheck="false" placeholder="noir://group/..."></textarea></div>
 <div id="nHost"><label class="f" for="nName">Name of the group</label><input type="text" id="nName" maxlength="80">
