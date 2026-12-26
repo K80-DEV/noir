@@ -36,6 +36,8 @@ keeping the lights on.
   don't run it
 - **Scheduled tasks** (5-field cron, per-user timezones), with task runs that
   can execute on the server or be claimed and run by your phone
+- **Meetings**: record one or add a recording, and NOIR writes down who said what, on
+  this server (sherpa-onnx, whisper.cpp), with an online service or your own speech server
 - **Android sync**: two-way conversation sync with the NOIR for Android app —
   branches, attachments and full history, conflict resolution by asking, not
   guessing
@@ -115,6 +117,12 @@ NOIR is licensed under the **GNU AGPL-3.0-or-later** (see `LICENSE`).
   or use the contact listed on [github.com/K80-DEV](https://github.com/K80-DEV).
 
 The Android client carries its own license (GPL-3.0) in its own repository.
+
+NOIR contains no speech models. If an admin chooses to, it downloads
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) and models with their own
+licenses: Parakeet by NVIDIA, SenseVoice and Qwen3-ASR by Alibaba, Whisper by OpenAI (MIT),
+pyannote segmentation 3.0 (MIT, © CNRS), CAM++ from 3D-Speaker (Apache-2.0) and GTCRN by
+Rong Xiaobin (MIT).
 
 ## Built with AI assistance
 

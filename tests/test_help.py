@@ -17,7 +17,7 @@ class HelpTest(unittest.TestCase):
 
     def test_links_lead_somewhere(self):
         topics = {slug for slug, _, _ in noir.HELP_INDEX}
-        pages = [*noir.HELP_BODIES.values(), noir.WEB_UI_CHAT, noir.WEB_UI_SETTINGS, noir.WEB_UI_GROUPS, noir.WEB_UI_SHARES]
+        pages = [*noir.HELP_BODIES.values(), noir.WEB_UI_CHAT, noir.WEB_UI_SETTINGS, noir.WEB_UI_GROUPS, noir.WEB_UI_MEETINGS, noir.WEB_UI_SHARES]
         for page in pages:
             for slug in re.findall(r'href="/?help/([a-z0-9-]+)["?#]', page):
                 self.assertIn(slug, topics)
@@ -35,7 +35,7 @@ class HelpTest(unittest.TestCase):
         self.assertNotIn(noir.VERSION, noir._help_page("x", "X", "<p></p>"))
         user = {"agent_name": "", "display_name": "", "username": "a"}
         self.assertIn("v%s //" % noir.VERSION, noir._help_page("x", "X", "<p></p>", user))
-        for page in (noir.WEB_UI_CHAT, noir.WEB_UI_SETTINGS, noir.WEB_UI_GROUPS, noir.WEB_UI_SHARES):
+        for page in (noir.WEB_UI_CHAT, noir.WEB_UI_SETTINGS, noir.WEB_UI_GROUPS, noir.WEB_UI_MEETINGS, noir.WEB_UI_SHARES):
             self.assertIn("__NOIR_VER__", page)
 
 
