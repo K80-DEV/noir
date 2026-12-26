@@ -1,8 +1,9 @@
-"""Chats from other apps: Kai 9000 and Claude."""
+"""Chats from other apps: Kai 9000, Kate (Alexandria) and Claude."""
 import base64
 import contextlib
 import http.client
 import json
+import pathlib
 import sqlite3
 import unittest
 from unittest.mock import patch
@@ -38,6 +39,11 @@ def kai():
     }
 
 
+def kate():
+    """The sample that came with the format."""
+    return json.loads(pathlib.Path(__file__).with_name("kate_export.json").read_text("utf-8"))
+
+
 class ImportOthersTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -65,8 +71,8 @@ class ImportOthersTest(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db:
             for table in ("messages", "attachments"):
                 db.execute("DELETE FROM %s WHERE conv_id IN (SELECT id FROM conversations WHERE title IN "
-                           "('Kai''s first','From Claude'))" % table)
-            db.execute("DELETE FROM conversations WHERE title IN ('Kai''s first','From Claude')")
+                           "('Kai''s first','From Claude','Garden planning','Example sketch'))" % table)
+            db.execute("DELETE FROM conversations WHERE title IN ('Kai''s first','From Claude','Garden planning','Example sketch')")
             db.commit()
 
     def test_kai_chats_with_files_and_thoughts(self):
@@ -125,6 +131,56 @@ class ImportOthersTest(unittest.TestCase):
             for path in prompt.parent.glob("system_prompt.md.bak-kai-*"):
                 path.unlink()
             noir.reload_identity()
+
+    def test_kate_chats_keep_their_times_and_order(self):
+        data = kate()
+        data["conversations"][0]["messages"].reverse()
+        status, said = self.send(data)
+        self.assertEqual((200, "kate", 2, 5, 0), (status, said["format"], said["conversations"], said["messages"], said["attachments"]))
+        self.assertEqual(["memories"], said["left_out"])
+        (cid, owner, created, updated), = self.chat("Garden planning")
+        self.assertEqual((1768471200, 1768471320), (created, updated))
+        found = self.rows("SELECT role, content, ts FROM messages WHERE conv_id=? ORDER BY ts", cid)
+        self.assertEqual(["user", "assistant", "user"], [x[0] for x in found])
+        self.assertEqual([1768471200, 1768471260, 1768471320], [x[2] for x in found])
+        self.assertEqual("Thanks! \U0001f331", found[2][1])
+        (cid, *_), = self.chat("Example sketch")
+        first = self.rows("SELECT content, attachments FROM messages WHERE conv_id=? ORDER BY ts", cid)[0]
+        self.assertEqual(("Here is a fictional reference image.\n\n[import note: not in the export: example-image.png]", None), first)
+
+    def test_a_second_kate_import_adds_only_what_is_new(self):
+        data = kate()
+        self.assertEqual((2, 5), self.added(data))
+        self.assertEqual((0, 0), self.added(data))
+        data["conversations"][0]["messages"].append({"id": "n", "sequence": 4, "role": "user", "text": "Look", "attachments": [
+            {"media_type": "image/png", "display_name": "../a.png", "included": True, "data": base64.b64encode(PNG).decode()}]})
+        self.assertEqual((1, 1), self.added(data))
+        (cid, *_), = self.chat("Garden planning")
+        picture, = json.loads(self.rows("SELECT attachments FROM messages WHERE conv_id=? ORDER BY ts DESC", cid)[0][0])
+        self.assertEqual(("a.png", "image"), (picture["name"], picture["kind"]))
+
+    def test_kate_notes_and_past_tasks_become_a_memory_file(self):
+        noir, stats = self.noir, {"memories": 0}
+        folder = noir._user_memory_dir(noir.DAEMON_OWNER)
+        prompt = noir.SYSTEM_PROMPT_PATH
+        before = prompt.read_bytes() if prompt.exists() else None
+        try:
+            self.assertTrue(noir._import_kai_identity(noir._kate_to_kai(kate()), noir.DAEMON_OWNER, stats, "Kate"))
+            text = (folder / "kate-memories.md").read_text()
+            self.assertTrue(text.startswith("# Memories from Kate\n\n## Note\n\nExample preference: short bulleted checklists."), text)
+            self.assertIn("Nothing here is still to be done.\n\n- Make basil repotting checklist (completed, 2026-01-15)", text)
+            self.assertEqual(before, prompt.read_bytes() if prompt.exists() else None)
+        finally:
+            (folder / "kate-memories.md").unlink(missing_ok=True)
+            noir.reload_identity()
+
+    def test_damaged_and_unknown_kate_exports_do_no_harm(self):
+        self.assertEqual(400, self.send({**kate(), "schema_version": 2})[0])
+        self.assertEqual(400, self.send({**kate(), "schema_version": True})[0])
+        odd = {"format": "assistant-portable-export", "schema_version": 1, "memory_notes": 7, "historical_tasks": [1, {}],
+               "conversations": [3, {"id": "x"}, {"id": "y", "messages": [4, {"id": [1], "role": "tool", "text": "t"}, {"role": "user", "text": "no id"},
+                                                                          {"id": "z", "role": "user", "text": 5, "sequence": "a", "created_at": {}}]}]}
+        self.assertEqual((200, 0), (lambda s, d: (s, d["messages"]))(*self.send(odd)))
 
     def test_a_large_kai_export_can_be_streamed(self):
         body = json.dumps(kai()).encode()

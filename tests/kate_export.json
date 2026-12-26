@@ -1,0 +1,86 @@
+{
+  "format": "assistant-portable-export",
+  "schema_version": 1,
+  "export_kind": "synthetic_fixture",
+  "exported_at": "2026-01-15T12:00:00Z",
+  "source_application": "Example Assistant",
+  "conversations": [
+    {
+      "id": "conv-demo-001",
+      "title": "Garden planning",
+      "created_at": "2026-01-15T10:00:00Z",
+      "updated_at": "2026-01-15T10:02:00Z",
+      "messages": [
+        {
+          "id": "msg-demo-001",
+          "sequence": 1,
+          "role": "user",
+          "created_at": "2026-01-15T10:00:00Z",
+          "text": "Could you make a short checklist for repotting a basil plant?"
+        },
+        {
+          "id": "msg-demo-002",
+          "sequence": 2,
+          "role": "assistant",
+          "created_at": "2026-01-15T10:01:00Z",
+          "text": "Prepare a larger pot, add fresh potting mix, transplant gently, and water it afterward."
+        },
+        {
+          "id": "msg-demo-003",
+          "sequence": 3,
+          "role": "user",
+          "created_at": "2026-01-15T10:02:00Z",
+          "reply_to": "msg-demo-002",
+          "text": "Thanks! 🌱"
+        }
+      ]
+    },
+    {
+      "id": "conv-demo-002",
+      "title": "Example sketch",
+      "created_at": "2026-01-15T11:00:00Z",
+      "updated_at": "2026-01-15T11:01:00Z",
+      "messages": [
+        {
+          "id": "msg-demo-004",
+          "sequence": 1,
+          "role": "user",
+          "created_at": "2026-01-15T11:00:00Z",
+          "text": "Here is a fictional reference image.",
+          "attachments": [
+            {
+              "id": "attachment-demo-001",
+              "media_type": "image/png",
+              "display_name": "example-image.png",
+              "included": false
+            }
+          ]
+        },
+        {
+          "id": "msg-demo-005",
+          "sequence": 2,
+          "role": "assistant",
+          "created_at": "2026-01-15T11:01:00Z",
+          "text": "The attachment metadata is retained, but no image data was exported."
+        }
+      ]
+    }
+  ],
+  "memory_notes": [
+    {
+      "id": "note-demo-001",
+      "text": "Example preference: short bulleted checklists.",
+      "created_at": "2026-01-15T10:03:00Z"
+    }
+  ],
+  "historical_tasks": [
+    {
+      "id": "task-demo-001",
+      "title": "Make basil repotting checklist",
+      "state": "completed",
+      "created_at": "2026-01-15T10:00:00Z",
+      "updated_at": "2026-01-15T10:01:00Z",
+      "source_message_id": "msg-demo-001"
+    }
+  ]
+}
