@@ -1,17 +1,17 @@
 {
-  "schema": 1,
-  "version": "0.8.7",
-  "min_allowed_version": "0.6",
-  "nonce": 42,
-  "released_utc": "2026-12-26T19:48:39Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.2/",
   "files": [
     {
+      "bytes": 3086818,
       "path": "cairn.py",
-      "sha256": "4951f01f7f5115730e65b7f4a5efcd7500a7a2f94b49e7346ab037681dbe5834",
-      "bytes": 2986492
+      "sha256": "273df7f946cb1a2fcca071fc4e51cbd195b572bcf2eb16c6e7d575d2f106f15a"
     }
   ],
-  "notes": "NOIR 0.8.7 - Meetings: record one or add a recording, and NOIR writes down who said what, on this server (sherpa-onnx, whisper.cpp), with an online service or your own speech server; media files left out of compaction behind a per-kind switch; face marks hidden everywhere, including while an answer is being written. Version 0.8.7: the server and the Android app share their version numbers. The published file stays packed: the connectors folder rides inside it. Nonce 42.",
-  "sig": "mi94YkV8RBguiC2K6GPEMPmYO86ZaDdh1Ls7HY1jkiQF28OJqX2w5S4JVr6/EXNSeT0Wa9Ud0H+ywJ/FA0c/Dg=="
+  "min_allowed_version": "0.6",
+  "nonce": 43,
+  "notes": "NOIR 0.8.7.2 - Translator: two people talk in different languages with the speech model, chat model and voice of your choice; a notebook for long chats keeps what must last word for word; speech providers and voice lists choose like chat does; the face can be a tab. Version 0.8.7.2: the server and the Android app share their version numbers. The published file stays packed: the connectors folder rides inside it. Nonce 43.",
+  "released_utc": "2026-12-26T23:42:28Z",
+  "schema": 1,
+  "version": "0.8.7.2",
+  "sig": "0hrfsYKSAyvHfmg1fP4IIwjxP2N2C8YK0TwSRNp04Dy/t5TFzGeLYo+9migl2zT+Qmjf9na5F0wqfSUoLO6zCQ=="
 }
