@@ -36,7 +36,7 @@ copy `connectors/`), then restart. Without the folder NOIR runs, but no connecti
 
 > **Beta builds:** automatic updates do **not** cross the 0.6x → 0.7a rename
 > by themselves — that crossing is one command; see §8. From 0.7a on
-> the updater works as usual, also to 0.8.5 and later.
+> the updater works as usual, also to 0.8.6.1 and later.
 
 The manifest itself is Ed25519-signed; the daemon verifies signatures against
 a key pinned inside the code, which catches a tampered manifest. The pin ships

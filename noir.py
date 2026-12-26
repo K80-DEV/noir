@@ -24,7 +24,7 @@ Endpoints:
   POST /api/memory          → Save or delete a memory file (per-principal, R7a)
   GET  /api/conversations/{id}/export?fmt=md|json → Conversation export
   GET  /api/export/all         → S4f7: full account export (.cairn, Agora-v4 compatible)
-  POST /api/import             → S4f7: import .cairn/.agora / ChatGPT / Claude / Kai archive
+  POST /api/import             → S4f7: import .cairn/.agora / ChatGPT / Claude / Kai / Kate archive
   POST /api/upload              → Attachment upload (the file itself, or base64 JSON)
   POST /api/stop                → Kill switch: stop in-flight generation for a conversation
   GET  /api/attachments/{id}   → Attachment download / inline image
@@ -251,11 +251,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.7w"   # Mara/AUDIT2 release. 0.7f was staged and signed on 2026-11-06 (nonce 23) but never
-                   # published, so this release takes 0.7g and nonce 24 rather than colliding with it:
-                   # installs accept either order, and anti-rollback makes a later 0.7f a no-op instead
-                   # of a downgrade error. BUILD_SERIES/BUILD_NAME stay BASALT/GHOSTLIGHT by ruling -
-                   # held for the whole 0.x run through 1.0.
+VERSION = "0.8.6.1"  # from here on the server and the Android app share their version numbers
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -12387,7 +12383,7 @@ HELP_BODIES = {
 <p>Settings, Backup &amp; data, Restore. <b>Only check this file</b> tries the password and the content without changing anything. Restoring replaces everything on this server and restarts it. If something goes wrong, the data from before comes back.</p>
 <p>If NOIR does not start at all, stop it and run <code>python3 noir.py --import-backup FILE</code> in its folder.</p>
 <h2>Export and import</h2>
-<p>An <b>export</b> is only your own account: chats, attachments, memories, instructions and settings, as a <code>.cairn</code> file. It is <b>not encrypted</b> and holds no API keys. <b>Import</b> reads exports of NOIR, Agora, ChatGPT, Claude and Kai.</p>
+<p>An <b>export</b> is only your own account: chats, attachments, memories, instructions and settings, as a <code>.cairn</code> file. It is <b>not encrypted</b> and holds no API keys. <b>Import</b> reads exports of NOIR, Agora, ChatGPT, Claude, Kai and Kate (Alexandria).</p>
 """,
 "home-assistant": HELP_HOME_ASSISTANT,
 "vault": """
@@ -14870,12 +14866,49 @@ def _kai_files(m):
         mime, kind = _f15_kind_mime(name)
         out.append((name, mime, kind, data))
     return out, bad
-def _import_kai(d, username, identity=False):
+KATE_FORMAT = "assistant-portable-export"
+def _is_kate_export(d):
+    return isinstance(d, dict) and d.get("format") == KATE_FORMAT
+def _kate_ms(value):
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return (moment if moment.tzinfo else moment.replace(tzinfo=_f22_tz.utc)).timestamp() * 1000.0
+    except (ValueError, OverflowError):
+        return None
+def _kate_to_kai(d):
+    """An export of Kate (Alexandria) in the form that _import_kai reads. Past tasks are only a note, never tasks that run."""
+    if d.get("schema_version") != 1 or type(d.get("schema_version")) is not int:
+        raise ValueError("this version of the Kate export is not known yet")
+    def each(parent, key):
+        return [x for x in parent[key] if isinstance(x, dict)] if isinstance(parent.get(key), list) else []
+    def order(m):
+        return m["sequence"] if type(m.get("sequence")) in (int, float) else float("inf")
+    chats = []
+    for c in each(d, "conversations"):
+        messages = []
+        for m in sorted(each(c, "messages"), key=order):
+            text = m["text"] if isinstance(m.get("text"), str) else ""
+            files = each(m, "attachments")
+            missing = [_f15_safe(str(a.get("display_name") or "file")) for a in files if not a.get("data")]
+            if missing:
+                text = (text + "\n\n[import note: not in the export: %s]" % ", ".join(missing)).strip()
+            messages.append({"id": m.get("id"), "role": m.get("role"), "content": text, "time": _kate_ms(m.get("created_at")),
+                             "attachments": [{"data": a["data"], "mimeType": a.get("media_type"), "fileName": a.get("display_name")}
+                                             for a in files if a.get("data")]})
+        chats.append({"id": c.get("id"), "title": c.get("title"), "createdAt": _kate_ms(c.get("created_at")),
+                      "updatedAt": _kate_ms(c.get("updated_at")), "messages": messages})
+    notes = [{"key": "Note", "content": n["text"]} for n in each(d, "memory_notes") if isinstance(n.get("text"), str)]
+    past = ["- %s (%s, %s)" % tuple(" ".join(str(x or "?").split())[:300] for x in (t["title"], t.get("state"), str(t.get("updated_at") or t.get("created_at") or "")[:10]))
+            for t in each(d, "historical_tasks") if t.get("title")]
+    if past:
+        notes.append({"key": "Past tasks", "content": "From the history of the other app. Nothing here is still to be done.\n\n" + "\n".join(past)})
+    return {"conversations": chats, "agent_memories": notes}
+def _import_kai(d, username, identity=False, source="Kai"):
     """Import a Kai 9000 export. A second import of the same chat adds only what is new, because the IDs here follow
     from Kai's IDs. Kai keeps no time per message, so they get the time of the chat in their order."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0, "files_unreadable": 0, "memories": 0}
     now = time.time()
-    space = uuid.uuid5(uuid.NAMESPACE_URL, "noir:kai:" + username)
+    space = uuid.uuid5(uuid.NAMESPACE_URL, "noir:%s:%s" % (source.lower(), username))
     written = []
     db = sqlite3.connect(DB_PATH, timeout=30)
     try:
@@ -14918,7 +14951,7 @@ def _import_kai(d, username, identity=False):
                     text = (text + "\n\n[import note: %d file(s) could not be read from the export]" % bad).strip()
                     stats["files_unreadable"] += bad
                 _quota_reserve(db, username, sum(len(x[3]) for x in files))
-                ts += 0.001
+                ts = max(ts + 0.001, _kai_ms(m.get("time"), 0))
                 kept = []
                 for name, mime, kind, data in files:
                     aid, stored = str(uuid.uuid4()), uuid.uuid4().hex[:8] + "_" + name
@@ -14940,7 +14973,7 @@ def _import_kai(d, username, identity=False):
             if row:
                 db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (max(updated, row[1] or 0), cid))
             else:
-                title = " ".join(str(conv.get("title") or "").split())[:200] or "Kai chat"
+                title = " ".join(str(conv.get("title") or "").split())[:200] or source + " chat"
                 db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                            (cid, title, created, updated, username))
             stats["conversations"] += 1
@@ -14953,14 +14986,14 @@ def _import_kai(d, username, identity=False):
         raise
     finally:
         db.close()
-    stats["identity_restored"] = identity and _import_kai_identity(d, username, stats)
+    stats["identity_restored"] = identity and _import_kai_identity(d, username, stats, source)
     left_out = [("scheduled tasks", d.get("scheduled_tasks")), ("MCP servers", d.get("mcp_servers")),
                 ("model services and keys", d.get("instance_settings")), ("mail accounts", d.get("email_accounts"))]
     if not identity:
         left_out += [("memories", d.get("agent_memories")), ("system prompt", d.get("soul_text"))]
     stats["left_out"] = [name for name, value in left_out if value]
     return stats
-def _import_kai_identity(d, username, stats):
+def _import_kai_identity(d, username, stats, source="Kai"):
     """Kai's memories go into files of their own. Its system prompt replaces NOIR's, and the old one is kept beside it."""
     lines = []
     for m in d.get("agent_memories") if isinstance(d.get("agent_memories"), list) else []:
@@ -14970,11 +15003,12 @@ def _import_kai_identity(d, username, stats):
     wrote = False
     folder = _user_memory_dir(username)
     if lines and folder is not None:
-        files, size = [["# Memories from Kai\n\n"]], 0
+        head = "# Memories from %s\n\n" % source
+        files, size = [[head]], 0
         for line in lines:
             line = line.encode("utf-8", "replace")[:MEMORY_FILE_CAP - 100].decode("utf-8", "ignore")
             if size + len(line.encode("utf-8")) > MEMORY_FILE_CAP - 100:
-                files.append(["# Memories from Kai\n\n"])
+                files.append([head])
                 size = 0
             files[-1].append(line)
             size += len(line.encode("utf-8"))
@@ -14982,10 +15016,10 @@ def _import_kai_identity(d, username, stats):
             folder.mkdir(parents=True, exist_ok=True)
             folder.chmod(0o700)
             for i, parts in enumerate(files):
-                path = folder / ("kai-memories%s.md" % ("-%d" % (i + 1) if i else ""))
+                path = folder / ("%s-memories%s.md" % (source.lower(), "-%d" % (i + 1) if i else ""))
                 text = "".join(parts)
                 if _store_total_bytes(folder, exclude=path.name) + len(text.encode("utf-8")) > MEMORY_TOTAL_CAP:
-                    log.warning("Kai import: the memory store of %s is full", username)
+                    log.warning("%s import: the memory store of %s is full", source, username)
                     break
                 path.write_text(text)
                 path.chmod(0o600)
@@ -25581,7 +25615,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
     <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
     <button class="btn alt" onclick="importArchive()">Import</button>
-    <span class="hint">Works with: <b>NOIR / Agora</b> (.cairn, .agora) &middot; <b>ChatGPT</b> (.zip) &middot; <b>Claude</b> (.zip) &middot; <b>Kai</b> (kai-settings.json, from Kai's settings: Export)</span>
+    <span class="hint">Works with: <b>NOIR / Agora</b> (.cairn, .agora) &middot; <b>ChatGPT</b> (.zip) &middot; <b>Claude</b> (.zip) &middot; <b>Kai</b> (kai-settings.json, from Kai's settings: Export) &middot; <b>Kate (Alexandria)</b> (.json)</span>
     <label class="check"><input type="checkbox" id="importRestore"> Also restore settings</label>
     <label class="check"><input type="checkbox" id="importIdentity"> Also replace my memory files and system prompt with those in the file. Only for a file that you trust.</label>
     <label class="check"><input type="checkbox" id="importSecrets"> Also import API keys and passwords into the vault. Keys that you already have stay.</label>
@@ -26496,7 +26530,8 @@ function impDone(d, inp) {
   let msg = 'Imported ' + d.conversations + ' conversations / ' + d.messages + ' messages' + (d.attachments ? ' / ' + d.attachments + ' attachments' : '');
   if (d.branches_messages_omitted) msg += ' - skipped ' + d.branches_messages_omitted + ' messages on alternate branches';
   if (d.left_out && d.left_out.length) msg += ' - not imported: ' + d.left_out.join(', ');
-  if (d.format === 'kai' && d.identity_restored) msg += d.memories ? ' - ' + d.memories + ' memories added, system prompt taken over if the export has one' : ' - system prompt OVERWRITTEN';
+  if (d.format === 'kate' && d.identity_restored) msg += ' - ' + d.memories + ' memories added';
+  else if (d.format === 'kai' && d.identity_restored) msg += d.memories ? ' - ' + d.memories + ' memories added, system prompt taken over if the export has one' : ' - system prompt OVERWRITTEN';
   else if (d.identity_restored) msg += ' - memory & system prompt OVERWRITTEN';
   if (d.settings_keys_changed && d.settings_keys_changed.length) msg += ' - settings changed: ' + d.settings_keys_changed.join(', ');
   setStatus('impStatus', 'ok', msg + ' (format: ' + d.format + ')');
@@ -34558,7 +34593,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             return None
     def _handle_import(self):
         """S4f7: POST /api/import {name, data(b64), restore} - detect and import a
-        Noir/Agora (.cairn/.agora), ChatGPT, Claude, or Kai archive into the caller's
+        Noir/Agora (.cairn/.agora), ChatGPT, Claude, Kai, or Kate archive into the caller's
         own account. restore (memory + system prompt + settings) writes instance
         identity state: this instance's principal (DAEMON_OWNER) only."""
         u = self._need_user()
@@ -34726,10 +34761,16 @@ class MaraHandler(BaseHTTPRequestHandler):
                     elif "chat_messages" in d:
                         fmt = "claude"
                         claude_convs = [d]
+                    elif _is_kate_export(d):
+                        try:
+                            fmt, kai = "kate", _kate_to_kai(d)
+                        except ValueError as ve:
+                            self._json(400, {"error": str(ve)})
+                            return
                     elif _is_kai_export(d):
                         fmt, kai = "kai", d
             if fmt is None:
-                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, Agora SQLite snapshot, ChatGPT, Claude or Kai export)"})
+                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, Agora SQLite snapshot, ChatGPT, Claude, Kai or Kate export)"})
                 return
             if fmt in ("cairn", "agora-sqlite"):
                 try:
@@ -34751,9 +34792,9 @@ class MaraHandler(BaseHTTPRequestHandler):
             elif fmt == "chatgpt":
                 stats = _import_chatgpt(chatgpt_convs or [], u["username"])
                 restored = False
-            elif fmt == "kai":
+            elif fmt in ("kai", "kate"):
                 try:
-                    stats = _import_kai(kai, u["username"], restore_identity)
+                    stats = _import_kai(kai, u["username"], restore_identity, fmt.capitalize())
                 except QuotaExceeded as qe:
                     self._json(507, {"error": str(qe)})
                     return
@@ -35081,7 +35122,7 @@ _F20_STATEFILE = STATE / "update-state.json"
 _F20_PENDING = STATE / "update-pending.json"
 _F20_JOURNAL = STATE / "update-journal.json"  # B14 (0.6w): in-flight swap journal, reconciled on boot
 _F20_UA = "NOIR-Updater/1"
-_F20_VER_RE = _f20_re.compile(r"\d{1,4}(?:\.\d{1,4}){1,3}[A-Za-z0-9._-]{0,16}\Z")
+_F20_VER_RE = _f20_re.compile(r"\d{1,4}(?:\.\d{1,4}){1,5}(?:[A-Za-z_-][A-Za-z0-9._-]{0,15})?\Z")
 _F20_SHA_RE = _f20_re.compile(r"[0-9a-f]{64}\Z")
 
 _F20_CLOG = []                       # install console ring buffer (owner view)

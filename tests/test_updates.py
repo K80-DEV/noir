@@ -121,6 +121,14 @@ class UpdatesTest(unittest.TestCase):
         self.noir.set_setting("update_security", "0", "owner")
         self.assertIsNone(self.pick())
 
+    def test_a_version_can_have_up_to_six_parts(self):
+        self.config(enabled=True, auto=True, wait=0)
+        for version in ("9.1", "9.1.0.1", "9.1.0.1.1", "9.1.0.1.1.1", "9.1.0.2", "9.1.1"):
+            self.pub.release(version)
+            self.assertEqual(version, self.pick())
+        self.pub.release("9.2.0.0.0.0.1")  # one too many: this list is ignored
+        self.assertEqual("9.1.1", self.pick())
+
     def test_the_wait_goes_on_when_newer_versions_come(self):
         self.config(enabled=True, auto=True, wait=3)
         self.pub.release("9.1", days=4)
