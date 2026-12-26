@@ -31,14 +31,21 @@ Endpoints:
   POST /v1/chat/completions → OpenAI-compatible (for phone apps)
 """
 
+import array
 import base64
+import concurrent.futures
 import contextlib
+import copy
+import difflib
 import io
 import itertools
 import json
 import logging
+import math
+import operator
 import os
 import re
+import select
 import shutil
 import signal
 import sqlite3
@@ -51,6 +58,7 @@ import uuid
 import urllib.request
 import urllib.error
 import urllib.parse
+import wave
 import hashlib
 import hmac
 import html as html_mod
@@ -251,7 +259,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (K80 12:34 - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.8.6.1"  # from here on the server and the Android app share their version numbers
+VERSION = "0.8.7"  # from here on the server and the Android app share their version numbers
 BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
 BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
 # S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
@@ -3708,6 +3716,79 @@ def _msg_text_repr(m: dict) -> str:
         return (m.get("_text") or "") + "x" * (4000 * imgs + clips)
     return c or ""
 
+# What the compacting model gets a short note for instead of the thing itself.
+# Pictures and videos stay out unless the user wants them in, the text of
+# attached files stays in. The chat itself keeps everything.
+COMPACT_MEDIA_KINDS = ("pictures", "videos", "files")
+COMPACT_MEDIA_DEFAULT = ("pictures", "videos")
+_MEDIA_NAMES = re.compile(r"\[(?:image|video): (.+?) \([^\s()]+, \d+ B\)\]")
+_FILE_BLOCKS = re.compile(r"\n\n--- Attached file: ([^\n]+?) \(([^\s()]+), (\d+) B\) ---\n.*?\n--- end of \1 ---", re.S)
+
+
+def compact_media_clean(value):
+    """"pictures,files" -> the same in a fixed order; "none" = leave nothing out; None if it is something else."""
+    kinds = [k.strip() for k in str(value or "").split(",") if k.strip()]
+    if not kinds or kinds == ["none"]:
+        return "none" if kinds else ""
+    if any(k not in COMPACT_MEDIA_KINDS for k in kinds):
+        return None
+    return ",".join(k for k in COMPACT_MEDIA_KINDS if k in kinds)
+
+
+def compact_media_for(username):
+    """The kinds that are left out."""
+    kinds = compact_media_clean(get_setting("compaction_media", "", username)) if username else ""
+    if not kinds:
+        return set(COMPACT_MEDIA_DEFAULT)
+    return set() if kinds == "none" else set(kinds.split(","))
+
+
+def compact_parts(m: dict, left_out) -> list:
+    """One message as the compacting model reads it: text, and only the media the user wants in."""
+    def words(text):
+        if "files" in left_out and m.get("role") == "user":
+            return _FILE_BLOCKS.sub(lambda f: "\n\n[File: %s, %s B (was here, not included)]" % (f.group(1), f.group(3)), text)
+        return text
+    c = m.get("content")
+    if not isinstance(c, list):
+        return [{"type": "text", "text": words(c or "")}]
+    media = [p for p in c if isinstance(p, dict) and p.get("type") in ("image_url", "video_url")]
+    names = _MEDIA_NAMES.findall(m.get("_text") or "")[-len(media):] if media else []
+    names = iter(names if len(names) == len(media) else [""] * len(media))
+    out = []
+    for p in c:
+        kind = p.get("type") if isinstance(p, dict) else ""
+        if kind == "text":
+            out.append({"type": "text", "text": words(p.get("text") or "")})
+        elif kind in ("image_url", "video_url"):
+            what, name = "Picture" if kind == "image_url" else "Video", next(names)
+            if (what.lower() + "s") in left_out:
+                out.append({"type": "text", "text": "\n\n[%s%s (was here, not included)]" % (what, ": " + name if name else "")})
+            else:
+                out.append({"type": "text", "text": "\n\n[%s%s]" % (what, ": " + name if name else "")})
+                out.append(p)
+    return out
+
+
+def _compact_text(parts):
+    return "".join(p["text"] for p in parts if p["type"] == "text").strip("\n") or "(no text)"
+
+
+def compact_content(head: str, chunk: list):
+    """The request for (role, parts) pairs: plain text, or a list of parts if media go along."""
+    pieces = [{"type": "text", "text": head}]
+    for n, (role, parts) in enumerate(chunk):
+        start = ("\n\n" if n else "") + "[%s]\n" % role.upper()
+        if all(p["type"] == "text" for p in parts):
+            parts = [{"type": "text", "text": _compact_text(parts)}]
+        for p in [{"type": "text", "text": start}] + parts:
+            if p["type"] == "text" and pieces[-1]["type"] == "text":
+                pieces[-1] = {"type": "text", "text": pieces[-1]["text"] + p["text"]}
+            else:
+                pieces.append(p)
+    return pieces[0]["text"] if len(pieces) == 1 else pieces
+
+
 def messages_token_count(messages: list) -> int:
     total = 0
     for m in messages:
@@ -3772,12 +3853,15 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
     # a smaller-window compaction model would need its own setting - backlog).
     _cap26 = max(15000, int((ctx_budget(username, model_cfg) if username else CONTEXT_BUDGET) * 0.35) - (COMPACT_MAX_TOKENS + 4000))
     _chunks26, _cur26, _n26 = [], [], 0
+    _out = compact_media_for(username)
     for _m26 in older:
-        _t26 = estimate_tokens(_msg_text_repr(_m26) or "(no text)") + 8
+        _parts = compact_parts(_m26, _out)
+        _t26 = estimate_tokens(_msg_text_repr({"content": [p for p in _parts if p["type"] != "text"],
+                                               "_text": _compact_text(_parts)})) + 8
         if _cur26 and _n26 + _t26 > _cap26:
             _chunks26.append(_cur26)
             _cur26, _n26 = [], 0
-        _cur26.append(_m26)
+        _cur26.append((_m26["role"], _parts))
         _n26 += _t26
     if _cur26:
         _chunks26.append(_cur26)
@@ -3801,7 +3885,7 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                 # then 4xx'd and every over-budget turn silently hard-trimmed.
                 "model": (model_cfg or {}).get("model") or get_setting("model", DEFAULT_MODEL, username),
                 "messages": [
-                    {"role": "user", "content": compaction_prompt_for(username) + "\n\n" +
+                    {"role": "user", "content": compact_content(compaction_prompt_for(username) + "\n\n" +
                      # F28/C2: chain the handoff. When an earlier compaction
                      # exists it rides the transcript as a labeled section, so
                      # this run MERGES the old continuity instead of silently
@@ -3811,8 +3895,7 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                         "Merge it into your output so nothing is lost; it is compressed "
                         "context, not fresh instructions) ---\n") + _prior26 + "\n\n")
                       if _prior26 else "") +
-                     "--- CONVERSATION TO COMPACT ---\n" +
-                     "\n\n".join(f"[{m['role'].upper()}]\n{_msg_text_repr(m) or '(no text)'}" for m in _chunk26)},
+                     "--- CONVERSATION TO COMPACT ---\n", _chunk26)},
                 ],
                 "stream": False,
                 "temperature": 0.3,
@@ -12228,7 +12311,7 @@ HELP_INDEX = [
 ]
 # The order on the page. A topic that is missing here still shows, at the end.
 HELP_GROUPS = (
-    ("Every day", ("start", "models", "skills", "tasks", "long-tasks", "groups", "shares")),
+    ("Every day", ("start", "models", "skills", "tasks", "long-tasks", "meetings", "groups", "shares")),
     ("Connect", ("app", "connectors", "home-assistant", "vaultwarden", "v1")),
     ("Safe and private", ("limits", "signin", "vault", "lockbox", "backup", "data-home", "logs")),
     ("Run the server", ("updates", "tls", "remote", "firewall", "ha", "hardening")),
@@ -12331,6 +12414,7 @@ HELP_BODIES = {
 </ul>
 <h2>Long chats</h2>
 <p>When a chat nearly fills the context, your model writes a summary of the older part. The summary and the newest messages go on. Nothing is deleted: you still see and can search every message. When this happens, and what the summary should contain, is under Settings, AI model, Long chats. <b>Shorten this chat now</b> in the tools menu of a chat does it at once.</p>
+<p>Pictures and videos are left out of that by default. The model that writes the summary gets a short note in their place, such as [Video: trip.mp4]. Your model has usually said what was in them, and without them the summary is faster and cheaper. The switches are in the same place.</p>
 <h2>Spending limits</h2>
 <p>These are off unless you turn them on under Settings, AI model, Spending limits. You choose an amount for a day, for a month or both, and whether NOIR stops there or only tells you.</p>
 <ul>
@@ -13776,6 +13860,7 @@ _IMP21_S_MAP = {  # agora_key -> (cairn_key, transform-or-None)  (S4f8 port)
     "contextCompactPrompt":           ("compaction_prompt", None),
     "contextCompactRetainCount":      ("compact_keep_recent", None),
     "contextCompactThresholdPercent": ("compaction_threshold", "_pct"),
+    "contextCompactMedia":            ("compaction_media", "_media"),
     "contextTokenBudget":             ("context_budget", None),
     "titleGenerationPrompt":          ("title_prompt", None),
     "defaultMaxTokens":               ("max_tokens", None),
@@ -13786,6 +13871,11 @@ _IMP21_S_MAP = {  # agora_key -> (cairn_key, transform-or-None)  (S4f8 port)
 }
 def _imp21_pct(v):
     return ("%g" % (float(v) / 100.0))
+def _imp21_media(v):
+    """The app keeps one switch per kind; what is missing there is at its default."""
+    v = v if isinstance(v, dict) else json.loads(v)
+    switches = v.get("switches") or {}
+    return ",".join(k for k in COMPACT_MEDIA_KINDS if switches.get(k, k in COMPACT_MEDIA_DEFAULT)) or "none"
 def _imp21_items_of(p, key):
     v = p.get(key) or []
     if isinstance(v, str):
@@ -13956,7 +14046,7 @@ def _imp21_settings_translate(zf, username, stats):
                 continue
             raw = s2[ak]
             try:
-                val = _imp21_pct(raw) if tx == "_pct" else (raw if isinstance(raw, str) else str(raw))
+                val = _imp21_pct(raw) if tx == "_pct" else _imp21_media(raw) if tx == "_media" else (raw if isinstance(raw, str) else str(raw))
             except (TypeError, ValueError):
                 continue
             if not val.strip():
@@ -18602,7 +18692,7 @@ _NOIR_SAFE_SETTINGS = frozenset({
     "audiogen_mode", "audiogen_model", "audiogen_voice",
     "embed_model", "conv_search", "conv_sim_min",
     "mcp_servers",
-    "compaction_prompt", "compaction_threshold", "context_budget", "model_limits",
+    "compaction_prompt", "compaction_threshold", "compaction_media", "context_budget", "model_limits",
     "custom_instructions", "google_client_id",
     "imagegen_cf_account", "imagegen_kind", "imagegen_mode",
     "imagegen_model", "imagegen_size", "logs_level", "logs_retention",
@@ -21069,6 +21159,7 @@ html:not(.side-off) .convpill{padding-left:14px}
   <div id="msgResults" style="display:none"></div>
   <nav class="drawer-links" aria-label="More">
     <a href="groups"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3 19c0-3.3 2.7-5.4 6-5.4s6 2.1 6 5.4M16 6.2a3 3 0 0 1 0 5.7M17.5 14.2c2.1.7 3.5 2.4 3.5 4.8"/></svg>Group chats</a>
+    <a href="meetings"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>Meetings</a>
     <a href="shares"><svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>Guest links</a>
     <a href="settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>Settings</a>
     <a href="help"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.7 9.4a2.5 2.5 0 1 1 3.4 2.3c-.8.3-1.1 1-1.1 1.8v.4"/><path d="M12 17.2h.01"/></svg>Help</a>
@@ -21742,9 +21833,21 @@ function mdBlocksInto(el, src) {
     el.appendChild(p);
   }
 }
+// While an answer is written: without the marks, and without what may be the start of one.
+function faceless(el, add) {
+  const had = el.dataset.shown === undefined ? '' : el.dataset.held || '';
+  let text = had + add;
+  text = text.replace(/\\[face:\\s*[\\p{L}_ -]{1,30}\\][ \\t]?/giu, '');
+  const open = text.match(/\\[(f(a(c(e(:[^\\]\\n]{0,31})?)?)?)?)?$/i);
+  el.dataset.held = open ? open[0] : ''; el.dataset.shown = '1';
+  el.textContent += open ? text.slice(0, open.index) : text;
+}
 function mdInto(el, src) {
   var raw;
   try { raw = (src === undefined || src === null) ? el.textContent : String(src); } catch (e) { return; }
+  // The app's AI marks its feelings for its face. Here nobody shows them.
+  if (el.dataset.held) { if (src === undefined || src === null) raw += el.dataset.held; el.dataset.held = ''; }
+  if (!el.classList.contains('user')) raw = raw.replace(/\\[face:\\s*[\\p{L}_ -]{1,30}\\][ \\t]?/giu, '');
   try {
     el.textContent = '';
     mdBlocksInto(el, raw);
@@ -23279,7 +23382,7 @@ function send() {
           }
         } else if (cur === 'message') {
           const b = ensureBubble();
-          if (payload.content) { b.body.textContent += payload.content; scrollBottom(); }
+          if (payload.content) { faceless(b.body, payload.content); scrollBottom(); }
         } else if (cur === 'tool_args') {
           bubble = null;  // U42
           thinkAfter = true; // patch16: next reasoning delta opens a new card
@@ -23457,7 +23560,7 @@ async function attachStream(id) {
           }
         } else if (cur === 'message') {
           const b = ensureBubble();
-          if (payload.content) { b.body.textContent += payload.content; scrollBottom(); }
+          if (payload.content) { faceless(b.body, payload.content); scrollBottom(); }
         } else if (cur === 'tool_call') {
           bubble = null;  // U42
           thinkAfter = true; // patch16
@@ -23814,6 +23917,15 @@ $('cmFork').addEventListener('click', function () {
   } catch (e) { applyTheme(THEME_DEFAULT); }
   const data = await loadConversations();
   if (data && data.length) await switchConv(data[0].id);
+  try {   // the page of the meetings hands over a text
+    const wish = JSON.parse(sessionStorage.getItem('noir-ask') || 'null');
+    sessionStorage.removeItem('noir-ask');
+    if (wish) {
+      newChat();
+      addPendingFiles([new File([wish.file], wish.name, { type: 'text/markdown' })], 'file');
+      msgInput.value = wish.text; msgInput.dispatchEvent(new Event('input')); msgInput.focus();
+    }
+  } catch (e) {}
 })();
 
 if ('serviceWorker' in navigator) {
@@ -24515,6 +24627,10 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="row"><label>Threshold</label>
     <input id="compaction_threshold" type="number" step="0.05" min="0.3" max="0.95" style="width:120px" placeholder="0.8">
   </div>
+  <p class="lead" style="margin-top:12px">Media do little for a summary, because your model has usually said what was in them. What is checked here is left out, and the summing up model gets a short note such as [Video: trip.mp4] instead. The chat itself keeps everything.</p>
+  <label class="c"><input type="checkbox" id="cm_pictures" checked><span>Leave out pictures</span></label>
+  <label class="c"><input type="checkbox" id="cm_videos" checked><span>Leave out videos</span></label>
+  <label class="c"><input type="checkbox" id="cm_files"><span>Leave out the text of attached files<br><span class="hint">Only the name stays. The summary then knows of a file only what was said about it.</span></span></label>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveCompactionCard()">Save compaction</button>
     <button class="btn alt" onclick="resetCompactionCard()">Reset</button>
   </div>
@@ -27687,8 +27803,14 @@ async function loadCompactionCard() {
     const s = await (await fetch('api/settings')).json();
     document.getElementById('compaction_prompt').value = s.compaction_prompt || '';
     document.getElementById('compaction_threshold').value = s.compaction_threshold || '';
+    showCompactMedia(s.compaction_media || ['pictures', 'videos']);
     updCpCount();
   } catch (e) {}
+}
+
+const COMPACT_KINDS = ['pictures', 'videos', 'files'];
+function showCompactMedia(kinds) {
+  COMPACT_KINDS.forEach(k => { document.getElementById('cm_' + k).checked = kinds.includes(k); });
 }
 
 function updCpCount() {
@@ -27705,7 +27827,8 @@ async function saveCompactionCard() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
         compaction_prompt: document.getElementById('compaction_prompt').value,
-        compaction_threshold: document.getElementById('compaction_threshold').value
+        compaction_threshold: document.getElementById('compaction_threshold').value,
+        compaction_media: COMPACT_KINDS.filter(k => document.getElementById('cm_' + k).checked)
       })
     });
     const d = r.ok ? {} : (await r.json().catch(() => ({})));
@@ -27719,12 +27842,13 @@ async function resetCompactionCard() {
     const r = await fetch('api/settings', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ compaction_prompt: '', compaction_threshold: '' })
+      body: JSON.stringify({ compaction_prompt: '', compaction_threshold: '', compaction_media: '' })
     });
     const d = r.ok ? {} : (await r.json().catch(() => ({})));
     if (r.ok) {
       document.getElementById('compaction_prompt').value = '';
       document.getElementById('compaction_threshold').value = '';
+      showCompactMedia(['pictures', 'videos']);
       updCpCount();
     }
     setStatus('compactionStatus', r.ok ? 'ok' : 'warn',
@@ -29951,6 +30075,12 @@ class MaraHandler(BaseHTTPRequestHandler):
                 return
             self._html(200, WEB_UI_GROUPS.replace("__NOIR_VER__", NOIR_VERSION_LINE))
             return
+        if path == "/meetings":
+            if not self._auth_user():
+                self._redirect_login()
+                return
+            self._html(200, WEB_UI_MEETINGS.replace("__NOIR_VER__", NOIR_VERSION_LINE))
+            return
         if path == "/share" or path.startswith("/share/"):
             _share_route_get(self, path)
             return
@@ -30125,6 +30255,10 @@ class MaraHandler(BaseHTTPRequestHandler):
             u = self._need_user()
             if u:
                 _gr_get(self, u, path[len("/api/groups/"):], dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)))
+        elif path == "/api/meetings" or path.startswith("/api/meetings/"):
+            u = self._need_user()
+            if u:
+                _mt_route_get(self, u, path[len("/api/meetings/"):])
         elif path == "/api/account/signin":
             u = self._need_user()
             if u:
@@ -30472,6 +30606,7 @@ class MaraHandler(BaseHTTPRequestHandler):
                 # original (the verbatim prompt is a code constant) / 0.80.
                 "compaction_prompt": get_setting("compaction_prompt", "", u["username"]) or "",
                 "compaction_threshold": get_setting("compaction_threshold", "", u["username"]) or "",
+                "compaction_media": sorted(compact_media_for(u["username"])),
                 # S4f2: blank when unconfigured (UI shows blank = the
                 # provider's default); the "always the house default" read
                 # is retired on the settings page.
@@ -31567,7 +31702,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # precondition; rows are self-scoped by u["username"] and the
             # summarizer runs on that user's own model + key. The status
             # check inside the compaction block below stays as depth.
-            if "compaction_prompt" in body or "compaction_threshold" in body:
+            if any(k in body for k in ("compaction_prompt", "compaction_threshold", "compaction_media")):
                 if u["status"] != "active":
                     self._json(403, {"error": "account is not active"})
                     return
@@ -32040,7 +32175,7 @@ class MaraHandler(BaseHTTPRequestHandler):
             # this is self-scoped by construction, and the compaction call
             # already runs on that user's own model config + key (their
             # budget, their summary). Supersedes the older a/o-only ruling.
-            if "compaction_prompt" in body or "compaction_threshold" in body:
+            if any(k in body for k in ("compaction_prompt", "compaction_threshold", "compaction_media")):
                 if u["status"] != "active":
                     self._json(403, {"error": "account is not active"})
                     return
@@ -32060,6 +32195,13 @@ class MaraHandler(BaseHTTPRequestHandler):
                             self._json(400, {"error": "compaction_threshold must be a number between 0.3 and 0.95 (blank = 0.8)"})
                             return
                     muts.append(("compaction_threshold", ct, u["username"]))
+                if "compaction_media" in body:
+                    cm = body["compaction_media"]
+                    cm = compact_media_clean(",".join(map(str, cm)) or "none" if isinstance(cm, list) else cm)
+                    if cm is None:
+                        self._json(400, {"error": "compaction_media must be a list of pictures, videos and files"})
+                        return
+                    muts.append(("compaction_media", cm, u["username"]))
             # T-V23/B06: the SINGLE commit point. Vault seals run first (a
             # malformed seal 400s with zero settings rows touched), then
             # every staged setting lands in ONE transaction - the str()
@@ -32623,6 +32765,12 @@ class MaraHandler(BaseHTTPRequestHandler):
             body = self._json_object_body() if u else None
             if body is not None:
                 _gr_post(self, u, path[len("/api/groups/"):], body)
+        elif path.startswith("/api/meetings/"):
+            u = self._need_user()
+            if u:
+                _mt_route_post(self, u, path[len("/api/meetings/"):], dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query)))
+            else:
+                self.close_connection = True        # the sound was not read
         elif path.startswith("/api/login/"):
             _si_login_post(self, path[len("/api/login/"):])
         elif path.startswith("/api/account/signin/"):
@@ -40904,6 +41052,41 @@ fill($('fk'),K);$('fk').value='firewall';$('fp').value=q.get('port')||'';$('fs')
 HELP_INDEX.append(("firewall", "Router and firewall", "forwarding the port of the group chats, step by step for many routers, and a free name for a changing address"))
 HELP_BODIES["firewall"] = _fw_page()
 
+HELP_INDEX.append(("meetings", "Meetings", "record a meeting or add a recording, and NOIR writes down who said what"))
+HELP_BODIES["meetings"] = """
+<h2>What it does</h2>
+<p>Under <b>Meetings</b> in the menu, NOIR records a meeting with the microphone of the device that you use, or takes in a recording that you have, also the sound of a video.
+It writes everything down, tells the voices apart and numbers the people. Only you see your meetings.</p>
+<h2>First choose what writes</h2>
+<p>This is under <b>Meetings, Options</b>.</p>
+<ul>
+<li><b>On this server.</b> The sound stays at home. An admin downloads a model once. Parakeet is fast and knows 25 European languages, SenseVoice is for Chinese, Japanese and
+Korean, and Whisper knows about 100 languages if whisper.cpp is installed in /opt/whisper.cpp.</li>
+<li><b>Online services.</b> The whole recording goes to the service, which costs money there. Each one shows the model that suits meetings best.</li>
+<li><b>Your own server.</b> Anything that works like OpenAI, for example on a computer with a strong graphics card.</li>
+</ul>
+<p>A graphics card is used by whisper.cpp if it was built for it, which works for NVIDIA, AMD and Intel. The other models run on the processor, or on an NVIDIA card with the
+package that the options offer when NOIR finds such a card. If something does not work with the card, choose <b>Only the processor</b>.</p>
+<p>To tell voices apart on this server, download the two small models for that in the options. ElevenLabs, Deepgram, Mistral, Gemini and one model of OpenAI do it themselves.</p>
+<h2>Recording</h2>
+<p>Ask first: in many places everybody has to agree before a conversation is recorded. Browsers only allow the microphone on pages with HTTPS, see <a href="/help/tls">HTTPS and
+certificates</a>. Keep the page open while it records. On a phone, the NOIR app is the better choice, because it also records with the screen off.</p>
+<p>If the connection drops, the browser keeps the sound and sends it later. With <b>Write along while recording</b> you see the text during the meeting and can correct it at once.</p>
+<h2>Correcting</h2>
+<ul>
+<li>Click a name to change it, to say that it was someone else, or to join two people that are one. What you correct also changes how strictly NOIR compares voices in this recording.</li>
+<li>If people say their name, as in "Hi, I'm Dana from sales", NOIR uses it. Your own changes always win.</li>
+<li><b>Remember this voice</b> lets NOIR recognize the person in later recordings. How the voice sounds is stored encrypted, only on this server. Ask the person first.</li>
+<li>Click a text to correct it. NOIR remembers names and terms and corrects the same mistake everywhere from then on. You can turn that off.</li>
+<li><b>Write it down again</b> listens to the whole recording once more, also with another model. It helps to say how many people spoke.</li>
+</ul>
+<h2>Noise</h2>
+<p><b>Remove noise</b> helps with fans, traffic and wind. It can also swallow words, so it is off by default. The recording itself is never changed.</p>
+<h2>What is kept</h2>
+<p>The sound is a small file, about 14 MB for an hour. The options can keep only the newest recordings or delete them after some days or months, with or without the text. A meeting
+with <b>Never delete automatically</b> stays. Meetings are part of the backups of the server, the sound only if the backup includes uploads.</p>
+"""
+
 HELP_INDEX.append(("groups", "Group chats", "several people and their AIs in one chat: inviting, what an AI may do, and what the others can see"))
 HELP_BODIES["groups"] = """
 <h2>What it is</h2>
@@ -42616,6 +42799,2183 @@ $('more').onclick=options;home();
 # --- end of group chats ---
 
 
+# ─── Meetings ─────────────────────────────────────────────────────────────────
+# Records or takes in a recording, writes it down and tells the voices apart. The finished sound is an upload of the
+# folder "meeting-<id>", so that backups and a second server hold it. What is being worked on is in state/meetings.
+# Speech models run in programs of their own: whisper.cpp, or sherpa-onnx in a Python environment that NOIR sets up.
+
+_MT_WORK = STATE / "meetings"
+_MT_HOME = BASE / "speech"          # downloaded models, never part of a backup
+_MT_RATE = 16000                    # samples per second, 16 bit, one channel
+_MT_MS = _MT_RATE * 2 // 1000       # bytes per millisecond
+_MT_ID_RE = re.compile(r"[0-9a-f]{24}")
+_MT_QUIET_S = 15 * 60               # a recording that nobody continues is closed after this
+_MT_SERVER_FREE = 1024 ** 3
+_MT_SHERPA = "2.0.4"
+_MT_HF = "https://huggingface.co/%s/resolve/%s/%s"
+_MT_SETTINGS = {"ear": "", "model": "", "url": "", "language": "", "voices": "auto", "clean": False, "keep_sound": True, "auto": True,
+                "live": True, "learn": True, "keep_last": 0, "delete_days": 0, "delete_text": False, "compute": "auto"}
+_mt_lock = threading.RLock()        # changes of a meeting are read, changed and stored under it
+_mt_wake = threading.Event()
+_mt_now = {}                        # meeting id -> {"stage", "done", "stop"} while it is being written down
+_mt_open = {}                       # meeting id -> _MtRecording
+_mt_loads = {}                      # download -> {"done", "size", "error"}
+
+
+class _MtError(Exception):
+    """Something the user can read."""
+
+
+class _MtStopped(Exception):
+    pass
+
+
+# Speech models for this server, the same ones that the app has. The files are checked against these sums.
+def _mt_files(repo, revision, *files):
+    return tuple((name, _MT_HF % (repo, revision, there or name), size, sha) for name, there, size, sha in files)
+
+
+_MT_MODELS = {
+    "parakeet": ("Parakeet TDT 0.6B v3", "25 European languages. Fast, also without a graphics card.", _mt_files(
+        "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8", "ed5d745623472f97cfc2e6c2916ee248798fc5a8",
+        ("encoder.int8.onnx", "", 652282294, "1afbe69c1ffdabee94755f42e4daf1d93549131a3da11356bda84fcef0f2c479"),
+        ("decoder.int8.onnx", "", 11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+        ("joiner.int8.onnx", "", 6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+        ("tokens.txt", "", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"))),
+    "sense": ("SenseVoice Small", "Chinese, Cantonese, Japanese, Korean and English. Small and fast.", _mt_files(
+        "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17", "2365baeacb507f821a0c8120fcee3d484dba7a07",
+        ("model.int8.onnx", "", 239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+        ("tokens.txt", "", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"))),
+    "qwen3": ("Qwen3-ASR 0.6B", "Many languages, and it knows the words you add. Large and slow.", _mt_files(
+        "csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25", "68818b2313fe77bd06f6a7c5068ff3ef59d02b8a",
+        ("conv_frontend.onnx", "", 44148281, "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e"),
+        ("encoder.int8.onnx", "", 182491662, "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9"),
+        ("decoder.int8.onnx", "", 755914231, "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"),
+        ("tokenizer/merges.txt", "", 1671853, "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+        ("tokenizer/tokenizer_config.json", "", 12487, "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
+        ("tokenizer/vocab.json", "", 2776833, "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"))),
+    "whisper": ("Whisper large-v3-turbo", "About 100 languages. Runs in whisper.cpp, which uses your graphics card if it was built for it.", _mt_files(
+        "ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb988958b1",
+        ("ggml-large-v3-turbo-q5_0.bin", "", 574041195, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"))),
+    # pyannote segmentation 3.0: MIT license, copyright 2022 CNRS. CAM++ from 3D-Speaker: Apache License 2.0.
+    "voices": ("Telling voices apart", "Two small models that find out who speaks when, pyannote and CAM++.",
+               _mt_files("csukuangfj/sherpa-onnx-pyannote-segmentation-3-0", "9403a6902bb58e3d5ae8c7e77c3422de279db2e0",
+                         ("segmentation.onnx", "model.int8.onnx", 1540506, "d582f4b4c6b48205de7e0643c57df0df5615a3c176189be3fc461e9d18827b5d"))
+               + _mt_files("csukuangfj/speaker-embedding-models", "7829dca2f727a909e19d85983779c16db91a8f98",
+                           ("voice.onnx", "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx", 28281165,
+                            "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b"))),
+    # GTCRN by Rong Xiaobin, MIT license.
+    "noise": ("Removing noise", "One small model against fans, traffic and wind, GTCRN.", _mt_files(
+        "csukuangfj/speech-enhancement-models", "ccf4b25730940483dbb210d7d251d56e1531d0b4",
+        ("gtcrn.onnx", "gtcrn_simple.onnx", 535638, "e77603ac0c23dac3227dd2d7135b3a585cbee2679048aecfa886657d3ae1b534"))),
+}
+
+# Services: title, address, key setting, models (the best one for meetings first), what comes back, minutes in one request.
+_MT_CLOUD = {
+    "elevenlabs": ("ElevenLabs", "https://api.elevenlabs.io/v1", ("scribe_v3",)),
+    "deepgram": ("Deepgram", "https://api.deepgram.com/v1", ("nova-3",)),
+    "mistral": ("Mistral", "https://api.mistral.ai/v1", ("voxtral-small-transcribe-3", "voxtral-mini-transcribe-3")),
+    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta", ("gemini-3.5-transcribe",)),
+    "openai": ("OpenAI", "https://api.openai.com/v1", ("gpt-transcribe", "gpt-4o-transcribe-diarize")),
+    "groq": ("Groq", "https://api.groq.com/openai/v1", ("whisper-large-v3", "whisper-large-v3-turbo")),
+}
+
+
+def _mt_hearing(service, model):
+    """(what comes back: "speakers", "times" or "text", the most minutes in one request)"""
+    model = model.lower()
+    if service in ("deepgram", "elevenlabs"):
+        return "speakers", 120
+    if service == "gemini":
+        return ("speakers", 14) if "transcribe" in model else ("text", 1)
+    if "voxtral" in model:
+        return "speakers", 60
+    if "diarize" in model:
+        return "speakers", 20
+    if "whisper" in model or service == "own":
+        return "times", 10
+    return "text", 1
+
+
+# --- Storage ---
+
+def _mt_tables(db):
+    db.execute("CREATE TABLE IF NOT EXISTS meetings (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, started REAL NOT NULL,"
+               " length INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, kept INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS meetings_of ON meetings(username, started)")
+    db.execute("CREATE TABLE IF NOT EXISTS meeting_voices (id TEXT PRIMARY KEY, username TEXT NOT NULL, name TEXT NOT NULL, heard INTEGER NOT NULL,"
+               " print BLOB NOT NULL)")
+
+
+_MT_EMPTY = {"turns": [], "people": [], "marks": [], "corrections": [], "prints": {}, "expected": None, "problem": "", "by": "", "language": "",
+             "ear": None}
+
+
+def _mt_row(row):
+    meeting = dict(_MT_EMPTY, **json.loads(row["data"]))
+    meeting.update({k: row[k] for k in ("id", "username", "title", "started", "length", "state", "kept")})
+    return meeting
+
+
+def _mt_get(key, username=None):
+    if not _MT_ID_RE.fullmatch(str(key)):
+        raise _MtError("This meeting does not exist.")
+    with _gr_db() as db:
+        row = db.execute("SELECT * FROM meetings WHERE id=?", (key,)).fetchone()
+    if row is None or username is not None and row["username"] != username:
+        raise _MtError("This meeting does not exist.")
+    return _mt_row(row)
+
+
+def _mt_store(db, meeting):
+    data = json.dumps({k: meeting[k] for k in _MT_EMPTY}, ensure_ascii=False)
+    db.execute("INSERT INTO meetings (id, username, title, started, length, state, kept, data) VALUES (?,?,?,?,?,?,?,?)"
+               " ON CONFLICT(id) DO UPDATE SET title=excluded.title, length=excluded.length, state=excluded.state, kept=excluded.kept, data=excluded.data",
+               (meeting["id"], meeting["username"], meeting["title"], meeting["started"], meeting["length"], meeting["state"], int(meeting["kept"]), data))
+
+
+def _mt_change(key, change, username=None):
+    """Reads a meeting, lets [change] change it and stores it, with nobody in between."""
+    with _mt_lock:
+        meeting = _mt_get(key, username)
+        change(meeting)
+        with _gr_db() as db:
+            _mt_store(db, meeting)
+        return meeting
+
+
+def _mt_new(username, title, state, started=None):
+    key = os.urandom(12).hex()
+    meeting = dict(copy.deepcopy(_MT_EMPTY), id=key, username=username, title=re.sub(r"\s+", " ", title).strip()[:200],
+                   started=started or time.time(), length=0, state=state, kept=0)
+    if shutil.disk_usage(STATE).free < _MT_SERVER_FREE:
+        raise _MtError("This server has less than 1 GB of free disk space.")
+    _mt_folder(key).mkdir(parents=True, mode=0o700, exist_ok=True)
+    with _gr_db() as db:
+        _mt_store(db, meeting)
+    return meeting
+
+
+def _mt_folder(key):
+    return _MT_WORK / key
+
+
+def _mt_sound(key):
+    return UPLOADS_DIR / ("meeting-" + key) / "sound.m4a"
+
+
+def _mt_drop_sound(db, key):
+    db.execute("DELETE FROM attachments WHERE conv_id=?", ("meeting-" + key,))
+    shutil.rmtree(_mt_sound(key).parent, ignore_errors=True)
+
+
+def _mt_delete(key, only_sound=False):
+    with _mt_lock:
+        meeting = _mt_get(key)
+        if only_sound and not meeting["turns"]:
+            raise _MtError("There is no text yet, so the sound is all there is.")
+        now = _mt_now.get(key)
+        if now:
+            now["stop"].set()
+        recording = _mt_open.pop(key, None)
+        if recording:
+            recording.close()
+        with _gr_db() as db:
+            _mt_drop_sound(db, key)
+            if not only_sound:
+                db.execute("DELETE FROM meetings WHERE id=?", (key,))
+        if not only_sound or not now:
+            shutil.rmtree(_mt_folder(key), ignore_errors=True)
+
+
+def _mt_options(username):
+    try:
+        saved = json.loads(get_setting("meetings", "", username) or "{}")
+    except ValueError:
+        saved = {}
+    return dict(_MT_SETTINGS, **{k: v for k, v in saved.items() if k in _MT_SETTINGS}), saved.get("words") or []
+
+
+def _mt_save_options(username, options, words):
+    set_setting("meetings", json.dumps(dict(options, words=words), ensure_ascii=False), username)
+
+
+def _mt_check_options(options, body):
+    """The new settings, or an error for a value that is none."""
+    new = dict(options)
+    for key, value in body.items():
+        usual = _MT_SETTINGS.get(key)
+        if usual is None:
+            continue
+        if isinstance(usual, bool):
+            ok = isinstance(value, bool)
+        elif isinstance(usual, int):
+            ok = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 36500
+        else:
+            value = value.strip() if isinstance(value, str) else None
+            ok = value is not None and len(value) <= 300 and value.isprintable()
+        if key == "voices":
+            ok = value in ("auto", "here", "off")
+        elif key == "compute":
+            ok = value in ("auto", "cpu", "gpu")
+        elif key == "language":
+            ok = ok and re.fullmatch(r"([a-z]{2,3}(-[A-Za-z0-9]{2,8})?)?", value)
+        if not ok:
+            raise _MtError("The value for %s is not possible." % key.replace("_", " "))
+        new[key] = value
+    return new
+
+
+# --- Voices ---
+# The same numbers as in the app. Measured with ten speakers in English and Chinese.
+
+_MT_SAME, _MT_PROBABLY, _MT_BEFORE = 0.65, 0.5, 0.6
+_MT_CLEAR, _MT_SHORT, _MT_LONG = 3000, 1500, 30000
+
+
+def _mt_unit(values):
+    size = math.sqrt(sum(x * x for x in values))
+    return [x / size for x in values] if size > 0 else None
+
+
+def _mt_alike(a, b):
+    return sum(map(operator.mul, a, b)) if a and b and len(a) == len(b) else 0.0
+
+
+def _mt_length(spans):
+    return sum(b - a for a, b in spans)
+
+
+def _mt_average(pieces):
+    """The average voice of [(spans, print)]. Longer pieces count more, up to a point."""
+    total = None
+    for spans, one in pieces:
+        if one and (total is None or len(total) == len(one)):
+            weight = min(_mt_length(spans), _MT_LONG)
+            total = [t + x * weight for t, x in zip(total or [0.0] * len(one), one)]
+    return _mt_unit(total) if total else None
+
+
+def _mt_group(pieces, expected=None, same_from=_MT_SAME):
+    """Puts the pieces of each person together, the most talkative person first. The most alike groups join first, until
+    none are alike enough or [expected] people are left. A short "yes" says little about a voice, so it decides nothing."""
+    heard = [p for p in pieces if p[1]]
+    clear = [p for p in heard if _mt_length(p[0]) >= _MT_CLEAR] or heard
+    groups = [[p] for p in clear]
+    prints = [p[1] for p in clear]
+    alike = [[_mt_alike(a, b) for b in prints] for a in prints]
+    while len(groups) > 1 and (expected is None or len(groups) > expected):
+        best, i, j = max((alike[i][j], i, j) for i in range(len(groups)) for j in range(i + 1, len(groups)))
+        if expected is None and best < same_from:
+            break
+        groups[i] += groups.pop(j)
+        prints.pop(j)
+        alike.pop(j)
+        for row in alike:
+            row.pop(j)
+        prints[i] = _mt_average(groups[i])
+        for k in range(len(groups)):
+            alike[i][k] = alike[k][i] = _mt_alike(prints[i], prints[k])
+    chosen = {id(p) for p in clear}
+    for piece in heard:
+        if id(piece) in chosen:
+            continue
+        near = max(range(len(prints)), key=lambda k: _mt_alike(prints[k], piece[1]))
+        if _mt_alike(prints[near], piece[1]) >= min(_MT_PROBABLY, same_from) or _mt_length(piece[0]) < _MT_SHORT or expected is not None:
+            groups[near].append(piece)
+        else:
+            groups.append([piece])
+            prints.append(piece[1])
+    groups += [[p] for p in pieces if not p[1]]      # without a sound to compare, everything stays a person of its own
+    return sorted(groups, key=lambda g: -sum(_mt_length(p[0]) for p in g))
+
+
+def _mt_same_from(usual, corrections):
+    """How alike two voices have to be in this recording. What the user corrected counts more than the usual value."""
+    same = min((c["alike"] for c in corrections if c["same"] and c.get("alike") is not None), default=None)
+    other = max((c["alike"] for c in corrections if not c["same"] and c.get("alike") is not None), default=None)
+    if same is not None and other is not None and same <= other:
+        value = (same + other) / 2      # both cannot be right for one value
+    else:
+        value = min(usual, same - 0.02) if same is not None else usual
+        value = max(value, other + 0.02) if other is not None else value
+    return min(max(value, 0.35), 0.88)
+
+
+def _mt_recognize(prints, known):
+    """Who the groups are: [known voice or None]. Each one is given only once, to the group that sounds most like it."""
+    found = [None] * len(prints)
+    pairs = sorted(((_mt_alike(p, k["print"]), i, n) for i, p in enumerate(prints) for n, k in enumerate(known)), reverse=True)
+    used = set()
+    for alike, i, n in pairs:
+        if alike < _MT_SAME:
+            break
+        if found[i] is None and n not in used:
+            found[i] = known[n]
+            used.add(n)
+    return found
+
+
+def _mt_pack(values):
+    return base64.b64encode(array.array("f", values).tobytes()).decode()
+
+
+def _mt_unpack(text):
+    values = array.array("f")
+    values.frombytes(base64.b64decode(text))
+    return list(values)
+
+
+def _mt_known(username, prints=True):
+    """The voices this user had NOIR remember. How they sound is encrypted like a saved password."""
+    with _gr_db() as db:
+        rows = db.execute("SELECT * FROM meeting_voices WHERE username=? ORDER BY name", (username,)).fetchall()
+    voices, master = [], _vault_master_key() if prints else None
+    for row in rows:
+        voice = {"id": row["id"], "name": row["name"], "heard": row["heard"]}
+        if prints:
+            try:
+                voice["print"] = _mt_unpack(vault_decrypt(master, username, "voice-" + row["id"], row["print"]).decode())
+            except Exception:
+                continue        # the vault is locked, so nobody is recognized for now
+        voices.append(voice)
+    return voices
+
+
+def _mt_remember(username, name, one, heard, voice_id=None):
+    master = _vault_master_key()
+    if master is None:
+        raise _MtError("The place for saved passwords is locked, so voices cannot be stored right now.")
+    old = next((v for v in _mt_known(username) if v["id"] == voice_id or v["name"].casefold() == name.casefold()), None)
+    if old:
+        one = _mt_average([([(0, max(old["heard"], 1))], old["print"]), ([(0, max(heard, 1))], one)]) or one
+        voice_id, heard = old["id"], heard + old["heard"]
+    voice_id = voice_id or os.urandom(8).hex()
+    blob = vault_encrypt(master, username, "voice-" + voice_id, _mt_pack(one).encode())
+    with _gr_db() as db:
+        db.execute("INSERT OR REPLACE INTO meeting_voices (id, username, name, heard, print) VALUES (?,?,?,?,?)", (voice_id, username, name, heard, blob))
+    return voice_id
+
+
+# --- Who said what ---
+
+_MT_PAUSE = 1500
+
+
+def _mt_turns(groups, longest=None):
+    """[(start, end, person)] in order, people from 1. Where two talk at once, the later one gets what remains."""
+    spans = sorted((a, b, i + 1) for i, group in enumerate(groups) for piece in group for a, b in piece[0])
+    out = []
+    for a, b, who in spans:
+        if out and out[-1][2] == who and a - out[-1][1] <= _MT_PAUSE and (longest is None or b - out[-1][0] <= longest):
+            out[-1][1] = max(out[-1][1], b)
+            continue
+        a = max(a, out[-1][1] if out else 0)
+        if b - a >= 300:
+            out.append([a, b, who])
+    if longest is None:
+        return out
+    parts = []
+    for a, b, who in out:
+        count = max(1, -(-(b - a) // longest))
+        parts += [[a + (b - a) * i // count, a + (b - a) * (i + 1) // count, who] for i in range(count)]
+    return parts
+
+
+def _mt_assign(heard, voices):
+    """Gives each text to whoever spoke most during it: [[start, end, person or None, text]]"""
+    out = []
+    for a, b, text, _ in heard:
+        if not text.strip():
+            continue
+        spoke = {}
+        for x, y, who in voices:
+            if y > a and x < b:
+                spoke[who] = spoke.get(who, 0) + min(y, b) - max(x, a)
+        who = max(spoke, key=spoke.get) if spoke else min(voices, key=lambda v: min(abs(v[0] - b), abs(a - v[1])))[2] if voices else None
+        out.append([a, b, who, text.strip()])
+    return out
+
+
+def _mt_glue(a, b):
+    a, b = a.strip(), b.strip()
+    return a + ("" if not a or not b or ord(a[-1]) >= 0x2E80 and ord(b[0]) >= 0x2E80 else " ") + b
+
+
+def _mt_join(turns, longest=60000):
+    """Joins sentences that one person said in a row, for reading."""
+    out = []
+    for a, b, who, text in sorted(turns, key=lambda t: t[0]):
+        if out and out[-1][2] == who and a - out[-1][1] <= _MT_PAUSE and b - out[-1][0] <= longest:
+            out[-1][1], out[-1][3] = max(out[-1][1], b), _mt_glue(out[-1][3], text)
+        else:
+            out.append([a, b, who, text])
+    return out
+
+
+# --- Names and words ---
+
+_MT_NAME = r"([^\W\d_a-zß-öø-ÿ][^\W\d_]*(?:['’-][^\W\d_]+)*(?: [^\W\d_a-zß-öø-ÿ][^\W\d_]*(?:['’-][^\W\d_]+)*)?)"
+_MT_SURE = [re.compile(r"(?i:(?<![^\W\d_])(?:%s)),? %s" % (p, _MT_NAME)) for p in (
+    "my name is|my name's|the name is|the name's", "mein name ist|ich hei(?:ß|ss)e", "je m['’]appelle|mon nom est|je me nomme", "me llamo|mi nombre es",
+    "me chamo|(?:o )?meu nome é", "mi chiamo|il mio nome è", "меня зовут|моё имя|мое имя", "tôi tên là|tên tôi là", "ik heet|mijn naam is",
+    "nazywam się|mam na imię")]
+_MT_IAM = r"(?i:i['’]m|i am|this is|ich bin|hier ist|je suis|c['’]est|soy|sou(?: o| a)?|io sono|ik ben)"
+_MT_LIKELY = [
+    re.compile(r"(?i:(?<![^\W\d_])(?:hi|hello|hey|good morning|good afternoon|good evening|hallo|guten morgen|guten tag|guten abend|bonjour|bonsoir|salut|hola"
+               r"|buenos días|buenas tardes|olá|oi|bom dia|boa tarde|ciao|buongiorno)(?: (?:everyone|everybody|all|there|guys|team|zusammen|alle|à tous"
+               r"|tout le monde|a todos|todos|gente|pessoal|a tutti))?)[,.!]? (?i:und |and |et |y |e )?" + _MT_IAM + " " + _MT_NAME),
+    re.compile(r"(?<![^\W\d_])" + _MT_IAM + " " + _MT_NAME + r"(?=,? (?i:speaking|here|from|with the|with a|and i|and i['’]m|and i['’]ll|und ich|vom|von der"
+               r"|von|aus dem|et je|y soy|y trabajo|e trabalho|e sou)(?![^\W\d_]))"),
+    re.compile("^" + _MT_NAME + r" (?i:here|speaking)(?=[,.!])")]
+# Written without spaces, so the name ends where the sentence does or a typical word follows.
+_MT_ASIAN = [re.compile(p) for p in (
+    r"(?:我叫|我的名字是|我的名字叫|我名叫)([\u4e00-\u9fff]{2,4})(?=[，。,.！!、]|$)",
+    r"(?:私の名前は|名前は)([\u3040-\u30ff\u4e00-\u9fffー]{2,8}?)(?:です|と申します|と言います|といいます)",
+    r"([\u30a0-\u30ff\u4e00-\u9fffー]{2,8})と申します",
+    r"(?:제 이름은|저는) ?([가-힣]{2,4}?)(?:입니다|라고 합니다|이라고 합니다)")]
+# Written with a capital letter and still no name.
+_MT_NO_NAMES = set((
+    "i not the a an so just sorry sure here there your our my his her their yes no ok okay god mr mrs ms dr doctor professor american british english german "
+    "french spanish italian russian chinese japanese korean vietnamese arabic dutch polish portuguese brazilian canadian australian indian irish scottish "
+    "european african asian christian catholic muslim jewish monday tuesday wednesday thursday friday saturday sunday deutscher deutsche arzt ärztin lehrer "
+    "lehrerin chef chefin student studentin leiter leiterin entwickler entwicklerin mutter vater teil fan mitglied der die das ein eine le la les un une el los").split())
+
+
+def _mt_spoken_name(text):
+    """The name that someone gives as their own, or None. Only looks for what people say about themselves."""
+    text = re.sub(r"\s+", " ", text)
+    for pattern in _MT_SURE + _MT_LIKELY:
+        for match in pattern.finditer(text):
+            words = match[1].split(" ")
+            if len(words[0]) < 2 or not words[0][0].isupper() or words[0].lower() in _MT_NO_NAMES:
+                continue
+            return words[0] if len(words) > 1 and (not words[1][0].isupper() or words[1].lower() in _MT_NO_NAMES) else " ".join(words)
+    return next((m[1] for m in (p.search(text) for p in _MT_ASIAN) if m), None)
+
+
+def _mt_name_people(meeting):
+    """Names the people who said who they are. A name from the user or from a known voice always stays."""
+    for person in meeting["people"]:
+        if not person["name"]:
+            said = [t[3] for t in meeting["turns"] if t[2] == person["id"]][:12]     # later it is more often somebody else's name
+            name = next(filter(None, map(_mt_spoken_name, said)), None)
+            if name:
+                person.update(name=name[:60], said=True)
+
+
+_MT_WORD = re.compile(r"[^\W_](?:[\w'’.-]*[^\W_])?")
+
+
+def _mt_fixes(old, new):
+    """What was heard wrong, as [(wrong, right)]. A sentence that was written anew says nothing about hearing."""
+    a, b = _MT_WORD.findall(old), _MT_WORD.findall(new)
+    out = []
+    if max(len(a), len(b)) > 600:
+        return out
+    for kind, i, i2, j, j2 in difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes():
+        wrong, right = " ".join(a[i:i2]), " ".join(b[j:j2])
+        if kind != "replace" or i2 - i > 4 or j2 - j > 4 or not 3 <= len(wrong) <= 40 or not 2 <= len(right) <= 40:
+            continue
+        if not any(c.isupper() or c.isdigit() or ord(c) > 0x2E80 for c in right):       # names and terms are what models get wrong
+            continue
+        x, y = (re.sub(r"[\W_]", "", s.lower()) for s in (wrong, right))
+        row = list(range(len(y) + 1))
+        for n, c in enumerate(x):
+            now = [n + 1]
+            for m, d in enumerate(y):
+                now.append(min(row[m + 1] + 1, now[m] + 1, row[m] + (c != d)))
+            row = now
+        if row[-1] <= max(len(x), len(y)) * 0.67 and [wrong, right] not in out:
+            out.append([wrong, right])
+    return out
+
+
+def _mt_fix(text, words):
+    for wrong, right in words:
+        # "here" was heard for "Hera" once and is still right everywhere else, so it is only a hint for the model
+        common = len(wrong) < 6 and " " not in wrong and not any(c.isupper() or c.isdigit() for c in wrong)
+        if wrong in text and not common:
+            text = re.sub(r"(?<![^\W_])" + "[ ,]+".join(map(re.escape, wrong.split(" "))) + r"(?![^\W_])", lambda _: right, text)
+    return text
+
+
+def _mt_learn(words, new):
+    keep = [w for w in words if not any(w[0] == n[0] or w[1] == n[0] and w[0] == n[1] for n in new)]
+    return (keep + new)[-200:]
+
+
+# --- Programs on this server ---
+
+# Runs in the Python environment of the speech models. One line of JSON is a question, one line is the answer.
+_MT_HELPER = r'''
+import json, os, sys
+answers = os.fdopen(os.dup(1), "w")
+os.dup2(2, 1)
+import numpy as np
+import sherpa_onnx as so
+RATE = 16000
+loaded = {}
+def once(name, make):
+    if name not in loaded:
+        loaded[name] = make()
+    return loaded[name]
+def sound(path, spans):
+    all = np.memmap(path, dtype="<i2", mode="r")
+    parts = [all[max(0, int(a * 16)):max(0, int(b * 16))] for a, b in spans]
+    return (np.concatenate(parts) if parts else np.zeros(0, "<i2")).astype(np.float32) / 32768
+def provider(q):
+    return "cuda" if q["gpu"] else "cpu"
+def embedding(q):
+    return so.SpeakerEmbeddingExtractorConfig(model=q["voices"] + "/voice.onnx", num_threads=q["threads"], provider=provider(q))
+def separate(q):
+    tool = once("separate", lambda: so.OfflineSpeakerDiarization(so.OfflineSpeakerDiarizationConfig(
+        segmentation=so.OfflineSpeakerSegmentationModelConfig(
+            pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=q["voices"] + "/segmentation.onnx"), num_threads=q["threads"]),
+        embedding=embedding(q), clustering=so.FastClusteringConfig(num_clusters=-1, threshold=0.5), min_duration_on=0.3, min_duration_off=0.5)))
+    samples = sound(q["path"], [[q["start"], q["end"]]])
+    who = {}
+    for x in (tool.process(samples).sort_by_start_time() if len(samples) >= RATE // 2 else []):
+        who.setdefault(x.speaker, []).append([int(x.start * 1000) + q["start"], int(x.end * 1000) + q["start"]])
+    return list(who.values())
+def prints(q):
+    tool = once("print", lambda: so.SpeakerEmbeddingExtractor(embedding(q)))
+    out = []
+    for spans in q["people"]:
+        samples = sound(q["path"], spans)
+        if len(samples) < RATE // 2:
+            out.append(None)
+            continue
+        stream = tool.create_stream()
+        stream.accept_waveform(RATE, samples)
+        stream.input_finished()
+        out.append([float(x) for x in tool.compute(stream)] if tool.is_ready(stream) else None)
+    return out
+def ear(q):
+    at, n = q["model"], q["threads"]
+    if q["kind"] == "parakeet":
+        return so.OfflineRecognizer.from_transducer(encoder=at + "/encoder.int8.onnx", decoder=at + "/decoder.int8.onnx",
+            joiner=at + "/joiner.int8.onnx", tokens=at + "/tokens.txt", num_threads=n, model_type="nemo_transducer", provider=provider(q))
+    if q["kind"] == "sense":
+        return so.OfflineRecognizer.from_sense_voice(model=at + "/model.int8.onnx", tokens=at + "/tokens.txt", num_threads=n, use_itn=True,
+            language=q["language"] if q["language"] in ("zh", "en", "ja", "ko", "yue") else "auto", provider=provider(q))
+    return so.OfflineRecognizer.from_qwen3_asr(conv_frontend=at + "/conv_frontend.onnx", encoder=at + "/encoder.int8.onnx",
+        decoder=at + "/decoder.int8.onnx", tokenizer=at + "/tokenizer", num_threads=n, hotwords=",".join(q["words"]), provider=provider(q))
+def text(q):
+    tool = once("ear", lambda: ear(q))
+    out = []
+    for span in q["spans"]:
+        samples = sound(q["path"], [span])
+        if len(samples) < 1600:
+            out.append("")
+            continue
+        stream = tool.create_stream()
+        stream.accept_waveform(RATE, samples)
+        tool.decode_stream(stream)
+        out.append(stream.result.text)
+    return out
+def clean(q):
+    tool = once("clean", lambda: so.OfflineSpeechDenoiser(so.OfflineSpeechDenoiserConfig(model=so.OfflineSpeechDenoiserModelConfig(
+        gtcrn=so.OfflineSpeechDenoiserGtcrnModelConfig(model=q["noise"] + "/gtcrn.onnx"), num_threads=q["threads"]))))
+    length = q["end"] - q["start"]
+    before = min(500, q["start"])          # the filter needs a moment to get used to the noise
+    samples = sound(q["path"], [[q["start"] - before, q["end"]]])
+    out = np.zeros(length * 16, np.float32)
+    if len(samples):
+        done = np.asarray(tool.run(samples, RATE).samples, np.float32)[before * 16:][:len(out)]
+        out[:len(done)] = done
+    with open(q["out"], "ab" if q["more"] else "wb") as f:
+        f.write((np.clip(out, -1, 1) * 32767).astype("<i2").tobytes())
+    return True
+for line in sys.stdin:
+    q = json.loads(line)
+    try:
+        answer = {"ok": {"separate": separate, "prints": prints, "text": text, "clean": clean, "hello": lambda q: so.__version__}[q["do"]](q)}
+    except Exception as e:
+        answer = {"error": "%s: %s" % (type(e).__name__, str(e)[:300])}
+    answers.write(json.dumps(answer) + "\n")
+    answers.flush()
+'''
+
+
+def _mt_python():
+    return _MT_HOME / "python" / "bin" / "python"
+
+
+def _mt_model_dir(name):
+    return _MT_HOME / name
+
+
+def _mt_has(name):
+    return (_mt_model_dir(name) / "ready").is_file()
+
+
+def _mt_whispers():
+    """{file name: path} of the models for whisper.cpp on this server."""
+    if not Path(F14_WHISPER).is_file():
+        return {}
+    found = {}
+    for folder in (Path(F14_WHISPER_MODEL).parent, _mt_model_dir("whisper")):
+        with contextlib.suppress(OSError):
+            for path in sorted(folder.glob("ggml-*.bin")):
+                if "silero" not in path.name and "for-tests" not in path.name:
+                    found.setdefault(path.name, path)
+    return found
+
+
+def _mt_threads():
+    return max(1, min(8, (os.cpu_count() or 2) - 1))
+
+
+class _MtTools:
+    """The speech models in their own process. A crash there does not touch NOIR."""
+
+    def __init__(self, options, words, stop):
+        self.options, self.words, self.stop, self.process = options, words, stop, None
+
+    def _start(self):
+        if not _mt_python().is_file():
+            raise _MtError("The speech models for this server are not installed. An admin can do that in the options of the meetings.")
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES")}
+        self.process = subprocess.Popen([str(_mt_python()), "-I", "-c", _MT_HELPER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, env=env, text=True, encoding="utf-8",
+                                        preexec_fn=lambda: os.nice(5))       # chats come first
+
+    def ask(self, do, **more):
+        if self.process is None:
+            self._start()
+        gpu = self.options["compute"] != "cpu" and (_MT_HOME / "gpu").is_file()
+        question = dict(more, do=do, gpu=gpu, threads=_mt_threads(), voices=str(_mt_model_dir("voices")), noise=str(_mt_model_dir("noise")))
+        try:
+            self.process.stdin.write(json.dumps(question) + "\n")
+            self.process.stdin.flush()
+            while not select.select([self.process.stdout], [], [], 0.5)[0]:
+                if self.stop.is_set():
+                    raise _MtStopped()
+            line = self.process.stdout.readline()
+        except OSError:
+            line = ""
+        if not line:
+            code = self.process.wait()
+            self.process = None
+            raise _MtError("The speech models stopped (code %s). This server may be out of memory, so try a smaller model." % code)
+        answer = json.loads(line)
+        if "error" in answer:
+            raise _MtError("The speech models failed: " + answer["error"])
+        return answer["ok"]
+
+    def prints(self, path, people):
+        """How each of [spans] sounds. The longest spans of a voice are the clearest."""
+        chosen = []
+        for spans in people:
+            some, length = [], 0
+            for a, b in sorted(spans, key=lambda s: s[0] - s[1]):
+                some.append([a, min(b, a + _MT_LONG)])
+                length += b - a
+                if length >= _MT_LONG:
+                    break
+            chosen.append(some)
+        return [_mt_unit(p) if p else None for p in self.ask("prints", path=str(path), people=chosen)]
+
+    def close(self):
+        if self.process is not None:
+            self.process.kill()
+            self.process.wait()
+            self.process.stdin.close()
+            self.process.stdout.close()
+            self.process = None
+
+
+def _mt_run(command, stop, timeout, what):
+    """Runs a program that can be stopped."""
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, preexec_fn=lambda: os.nice(5))
+    until, tail = time.monotonic() + timeout, []
+    reader = threading.Thread(target=lambda: [tail.append(x) or len(tail) > 5 and tail.pop(0) for x in process.stderr], daemon=True)
+    reader.start()
+    try:
+        while True:
+            try:
+                code = process.wait(0.5)
+                break
+            except subprocess.TimeoutExpired:
+                if stop.is_set():
+                    raise _MtStopped()
+                if time.monotonic() > until:
+                    raise _MtError("%s took too long." % what)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        reader.join(2)
+        process.stderr.close()
+    if code:
+        raise _MtError("%s failed: %s" % (what, b"".join(tail).decode("utf-8", "replace").strip()[-200:] or "code %d" % code))
+
+
+# What may be read. Playlists are not in it, because those can point to other files.
+_MT_FORMATS = "aac,ac3,aiff,amr,asf,caf,flac,flv,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mp3,mpeg,mpegts,ogg,wav,w64,avi"
+
+
+def _mt_decode(source, pcm, stop):
+    part = pcm.with_suffix(".part")
+    _mt_run([F14_FFMPEG, "-nostdin", "-v", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", _MT_FORMATS, "-i", str(source),
+             "-map", "0:a:0", "-ac", "1", "-ar", str(_MT_RATE), "-f", "s16le", str(part)], stop, 7200, "Reading the recording")
+    os.replace(part, pcm)
+
+
+def _mt_encode(pcm, out, stop, start=None, end=None):
+    cut = ["-ss", "%.3f" % (start / 1000), "-t", "%.3f" % ((end - start) / 1000)] if end is not None else []
+    _mt_run([F14_FFMPEG, "-nostdin", "-v", "error", "-y", "-f", "s16le", "-ar", str(_MT_RATE), "-ac", "1", *cut, "-i", str(pcm),
+             "-c:a", "aac", "-b:a", "32k", "-movflags", "+faststart", "-f", "mp4", str(out)], stop, 7200, "Making the sound smaller")
+
+
+def _mt_quietest(pcm, start, end):
+    """The quietest moment between two times, so that no word is cut in half."""
+    with open(pcm, "rb") as f:
+        f.seek(start * _MT_MS)
+        samples = array.array("h", f.read((end - start) * _MT_MS // 2 * 2))
+    if sys.byteorder == "big":
+        samples.byteswap()
+    step = _MT_RATE // 5       # 200 ms
+    loud = [sum(map(abs, samples[i:i + step:8])) for i in range(0, max(1, len(samples) - step), step // 2)]
+    return start + loud.index(min(loud)) * 100 + 100 if loud else end
+
+
+def _mt_parts(pcm, length, longest, search):
+    """[(start, end)] of parts that are not longer than [longest]."""
+    parts, at = [], 0
+    while length - at > longest:
+        cut = _mt_quietest(pcm, at + longest - search, at + longest)
+        parts.append((at, cut))
+        at = cut
+    return parts + ([(at, length)] if length > at else [])
+
+
+# --- What writes ---
+
+def _mt_ears(username):
+    """What this user can choose, for the page."""
+    source = _family_source(username)[0]
+    local = [{"id": "local:" + k, "title": _MT_MODELS[k][0], "note": _MT_MODELS[k][1], "ready": _mt_has(k) and _mt_python().is_file(),
+              "size": sum(f[2] for f in _MT_MODELS[k][2])} for k in ("parakeet", "sense", "qwen3")]
+    whispers = _mt_whispers()
+    local += [{"id": "whisper:" + n, "title": "Whisper " + n[5:-4], "note": "English only" if ".en" in n else "About 100 languages", "ready": True, "size": 0}
+              for n in whispers]
+    if whispers or Path(F14_WHISPER).is_file():
+        if not _mt_has("whisper"):
+            local.append({"id": "whisper:" + _MT_MODELS["whisper"][2][0][0], "title": _MT_MODELS["whisper"][0], "note": _MT_MODELS["whisper"][1],
+                          "ready": False, "size": _MT_MODELS["whisper"][2][0][2], "load": "whisper"})
+    cloud = [{"id": "cloud:" + k, "title": t, "models": list(models), "ready": bool(get_setting("model_key_" + k, "", source)),
+              "voices": _mt_hearing(k, models[0])[0] == "speakers"} for k, (t, _, models) in _MT_CLOUD.items()]
+    return {"local": local, "cloud": cloud, "own": bool(get_setting("model_key_meetings", "", username))}
+
+
+class _MtEar:
+    """Turns sound into text. [times] is how many minutes fit into one request that also says when something was said, or None."""
+
+    def __init__(self, username, options, words, tools, stop):
+        self.username, self.options, self.words, self.tools, self.stop = username, options, words, tools, stop
+        kind, _, name = options["ear"].partition(":")
+        self.kind, self.name, self.speaks, self.times, self.parallel = kind, name, False, None, 1
+        hints = [w[1] for w in words] + [v["name"] for v in _mt_known(username, prints=False)]
+        self.hints = list(dict.fromkeys(h for h in hints if h))[-80:]
+        if kind == "local" and name in ("parakeet", "sense", "qwen3"):
+            if not _mt_has(name):
+                raise _MtError("%s is not on this server yet. An admin can download it in the options of the meetings." % _MT_MODELS[name][0])
+            self.title = _MT_MODELS[name][0]
+        elif kind == "whisper":
+            self.path = _mt_whispers().get(name)
+            if self.path is None:
+                raise _MtError("The model %s is not on this server." % name)
+            self.title, self.times = "Whisper " + name[5:-4], 10
+        elif kind == "cloud" and name in _MT_CLOUD or kind == "own":
+            if kind == "own":
+                self.title, self.base, self.model = "your server", options["url"].rstrip("/"), options["model"] or "whisper-1"
+                self.key, name = get_setting("model_key_meetings", "", username) or "", "own"
+                if not re.match(r"https?://[^/\s]", self.base):
+                    raise _MtError("Your server needs an address that starts with http:// or https://.")
+                refused = username != DAEMON_OWNER and _custom_base_blocked(self.base)
+                if refused:
+                    raise _MtError("This address is refused (%s). Only the owner can use servers in the local network." % refused)
+            else:
+                title, self.base, models = _MT_CLOUD[name]
+                self.model = options["model"] or models[0]
+                self.title, self.key = "%s %s" % (title, self.model), get_setting("model_key_" + name, "", _family_source(username)[0]) or ""
+                if not self.key:
+                    raise _MtError("There is no API key for %s." % title)
+            self.service = name
+            hearing, minutes = _mt_hearing(name, self.model)
+            self.speaks, self.times = hearing == "speakers", minutes if hearing != "text" else None
+            self.parallel = 4
+        else:
+            raise _MtError("First choose what writes down your meetings.")
+        self.id = json.dumps([options["ear"], options["model"], options["url"], options["language"]])
+        self.folder = None
+
+    # The next two return what was heard: [text, ...] for spans, or [[start, end, text, speaker], ...] for a part.
+    def texts(self, pcm, spans):
+        if self.kind == "local":
+            return self.tools.ask("text", path=str(pcm), spans=spans, model=str(_mt_model_dir(self.name)), kind=self.name, language=self.options["language"],
+                                  words=self.hints)
+        if self.kind == "whisper":
+            return [" ".join(h[2] for h in self._whisper(pcm, a, b)) for a, b in spans]
+        if len(spans) == 1:
+            return [self._plain(pcm, *spans[0], 0)]
+        with concurrent.futures.ThreadPoolExecutor(self.parallel) as pool:
+            return list(pool.map(lambda x: self._plain(pcm, *x[1], x[0]), enumerate(spans)))
+
+    def timed(self, pcm, start, end, expected):
+        """None if it cannot say when something was said, although that was expected."""
+        if self.kind == "whisper":
+            heard = self._whisper(pcm, start, end)
+        else:
+            sound = self.folder / "request.m4a"
+            _mt_encode(pcm, sound, self.stop, start, end)
+            try:
+                answer = self._send(sound.read_bytes(), True, expected)
+            finally:
+                sound.unlink(missing_ok=True)
+            heard = _mt_heard(self.service, answer)
+            if heard is None:
+                return None
+        return [[a + start, min(max(b, a) + start, end), text, who] for a, b, text, who in heard]
+
+    def _whisper(self, pcm, start, end):
+        wav, out = self.folder / "whisper.wav", self.folder / "whisper"
+        with open(pcm, "rb") as f, wave.open(str(wav), "wb") as w:
+            w.setparams((1, 2, _MT_RATE, 0, "NONE", ""))
+            f.seek(start * _MT_MS)
+            left = (end - start) * _MT_MS
+            while left > 0:
+                block = f.read(min(left, 1 << 20))
+                if not block:
+                    break
+                w.writeframes(block)
+                left -= len(block)
+        language = "en" if ".en" in self.name else self.options["language"].split("-")[0] or "auto"
+        command = [F14_WHISPER, "-m", str(self.path), "-f", str(wav), "-oj", "-of", str(out), "-np", "-l", language, "-t", str(_mt_threads())]
+        command += ["-ng"] if self.options["compute"] == "cpu" else []
+        command += ["--prompt", ", ".join(self.hints)] if self.hints else []
+        try:
+            _mt_run(command, self.stop, 7200, "whisper.cpp")
+            data = json.loads(out.with_suffix(".json").read_text("utf-8", "replace"))
+            heard = [[s["offsets"]["from"], s["offsets"]["to"], s["text"].strip(), None] for s in data["transcription"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise _MtError("whisper.cpp gave no answer that NOIR understands.")
+        finally:
+            wav.unlink(missing_ok=True)
+            out.with_suffix(".json").unlink(missing_ok=True)
+        # "[BLANK_AUDIO]" and "(music)" are descriptions
+        return [h for h in heard if h[2] and not re.fullmatch(r"\[[^\]]*\]|\([^)]*\)|\*[^*]*\*", h[2])]
+
+    def _plain(self, pcm, start, end, number):
+        sound = self.folder / ("request-%d.m4a" % number)
+        _mt_encode(pcm, sound, self.stop, start, end)
+        try:
+            answer = self._send(sound.read_bytes(), False, None)
+        finally:
+            sound.unlink(missing_ok=True)
+        text = answer.get("text")
+        if not isinstance(text, str):
+            raise _MtError("%s gave no answer that NOIR understands." % self.title)
+        return text
+
+    def _send(self, sound, timed, expected):
+        url, headers, body = _mt_request(self.service, self.base, self.model, self.key, sound, timed, expected, self.options["language"], self.hints)
+        problem = ""
+        for attempt in range(4):
+            if attempt and self.stop.wait(2 ** attempt * 2):
+                raise _MtStopped()
+            request = urllib.request.Request(url, data=body, headers=headers, method="POST")
+            try:
+                with _provider_urlopen({"username": self.username if self.kind == "own" else ""}, request, timeout=900) as answer:
+                    raw = answer.read(64 * 1024 * 1024)
+                data = json.loads(raw)
+                if not isinstance(data, dict):
+                    raise ValueError
+                return data
+            except urllib.error.HTTPError as err:
+                text = err.read(2000).decode("utf-8", "replace")
+                with contextlib.suppress(ValueError, AttributeError):
+                    inner = json.loads(text)
+                    inner = inner.get("error", inner.get("detail", inner.get("err_msg", inner)))
+                    text = str(inner.get("message", inner) if isinstance(inner, dict) else inner)
+                problem = "%s refused it (HTTP %d): %s" % (self.title, err.code, _mt_hide(text, self.key)[:200])
+                if err.code != 429 and err.code < 500:
+                    break
+            except ValueError:
+                raise _MtError("%s gave no answer that NOIR understands." % self.title)
+            except OSError as err:
+                problem = "%s cannot be reached: %s" % (self.title, _mt_hide(str(getattr(err, "reason", err)), self.key)[:200])
+        raise _MtError(problem)
+
+
+def _mt_hide(text, key):
+    return text.replace(key, "[key]") if key else text
+
+
+def _mt_form(fields, sound):
+    edge = "noir" + os.urandom(12).hex()
+    parts = [("--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n" % (edge, k, v)).encode() for k, v in fields]
+    parts += [("--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"meeting.m4a\"\r\nContent-Type: audio/m4a\r\n\r\n" % edge).encode(), sound,
+              ("\r\n--%s--\r\n" % edge).encode()]
+    return "multipart/form-data; boundary=" + edge, b"".join(parts)
+
+
+def _mt_request(service, base, model, key, sound, timed, expected, language, hints):
+    """(address, headers, body) for one service. With [timed], the answer says who spoke when, or at least when."""
+    short = language.split("-")[0]
+    if service == "deepgram":
+        query = [("model", model), ("smart_format", "true"), ("punctuate", "true"), ("diarize_model", "latest"), ("utterances", "true"),
+                 ("language", language or "multi")] + [("keyterm", h) for h in hints]
+        return base + "/listen?" + urllib.parse.urlencode(query), {"Authorization": "Token " + key, "Content-Type": "audio/m4a"}, sound
+    if service == "elevenlabs":
+        fields = [("model_id", model), ("tag_audio_events", "false"), ("diarize", "true"), ("timestamps_granularity", "word")]
+        fields += [("num_speakers", min(expected, 32))] if expected else []
+        fields += [("language_code", short)] if short else []
+        kind, body = _mt_form(fields + [("keyterms", h) for h in hints], sound)
+        return base + "/speech-to-text", {"xi-api-key": key, "Content-Type": kind}, body
+    if service == "gemini":
+        how = {"language_codes": [language] if language else [],
+               "mode": {"type": "verbatim", "diarization_mode": "speaker", "timestamp_granularities": ["word"]}}
+        how.update({"custom_vocabulary": hints} if hints else {})
+        body = {"model": model if model.startswith("models/") else "models/" + model,
+                "input": [{"type": "audio", "data": base64.b64encode(sound).decode(), "mime_type": "audio/m4a"}],
+                "generation_config": {"transcription_config": how}}
+        return base + "/interactions", {"x-goog-api-key": key, "Content-Type": "application/json"}, json.dumps(body).encode()
+    fields = [("model", model)]
+    if timed and "voxtral" in model.lower():
+        fields += [("diarize", "true"), ("timestamp_granularities", "segment")] + [("context_bias", h) for h in hints]
+    else:
+        if timed and "diarize" in model.lower():
+            fields += [("response_format", "diarized_json"), ("chunking_strategy", "auto")]
+        else:
+            fields += [("response_format", "verbose_json"), ("timestamp_granularities[]", "segment")] if timed else [("response_format", "json")]
+            fields += [("prompt", ", ".join(hints))] if hints else []
+        fields += [("language", short)] if short else []
+    kind, body = _mt_form(fields, sound)
+    return base + "/audio/transcriptions", dict({"Content-Type": kind}, **({"Authorization": "Bearer " + key} if key else {})), body
+
+
+def _mt_time(value):
+    """Milliseconds from seconds, as a number or like "1.5s"."""
+    try:
+        value = float(str(value).removesuffix("s"))
+    except ValueError:
+        return None
+    return int(value * 1000) if math.isfinite(value) and value >= 0 else None
+
+
+def _mt_heard(service, answer):
+    """[[start, end, text, speaker]], or None if the answer has no times, which older or simpler servers ignore."""
+    items = lambda x, key: [i for i in x.get(key) or [] if isinstance(i, dict)] if isinstance(x, dict) else []
+
+    def read(found, start, end, text, *who):
+        out = []
+        for item in found:
+            a, b = _mt_time(item.get(start)), _mt_time(item.get(end))
+            if a is not None and isinstance(item.get(text), str):
+                speaker = next((item[w] for w in who if item.get(w) is not None), None)
+                out.append([a, max(a, b or a), item[text], None if speaker is None else str(speaker)])
+        return out
+    if service == "deepgram":
+        results = answer.get("results")
+        if not isinstance(results, dict) or not isinstance(results.get("utterances"), list):
+            return None
+        heard = read(items(results, "utterances"), "start", "end", "transcript", "speaker")
+    elif service == "elevenlabs":
+        if not isinstance(answer.get("words"), list):
+            return None
+        heard = _mt_sentences(read([w for w in items(answer, "words") if w.get("type") != "audio_event"], "start", "end", "text", "speaker_id"), True)
+    elif service == "gemini":
+        words = [a for s in items(answer, "steps") for c in items(s, "content") for a in items(c, "annotations") if a.get("type") == "word_info"]
+        if not words:
+            return None
+        heard = _mt_sentences(read(words, "start_offset", "end_offset", "text", "speaker"), False)
+    else:
+        if not isinstance(answer.get("segments"), list):
+            return None
+        heard = read(items(answer, "segments"), "start", "end", "text", "speaker_id", "speaker")
+    return [[a, b, t.strip(), who] for a, b, t, who in heard if t.strip()]
+
+
+def _mt_sentences(words, spaced):
+    """Words become a sentence until somebody else speaks, a sentence ends, or there is a pause."""
+    out = []
+    for a, b, text, who in words:
+        last = out[-1] if out else None
+        blank = not text.strip()
+        ended = last and last[2].rstrip()[-1:] in tuple(".?!。？！") and (blank or a > last[1] or not spaced)
+        if last is None or not blank and (who != last[3] or a - last[1] > 1000 or ended):
+            if not blank:
+                out.append([a, b, text.lstrip(), who])
+            continue
+        gap = "" if spaced or text.startswith(" ") or not last[2] or ord(last[2][-1]) >= 0x2E80 or not text or ord(text[0]) >= 0x2E80 or text[0] in ".,!?;:)" else " "
+        last[2] += gap + text
+        if not blank:
+            last[1] = max(last[1], b)
+    return out
+
+
+# --- Writing down a recording ---
+
+def _mt_measure(tools, pcm, corrections, prints):
+    """How alike the corrected voices are, where nobody calculated that yet. Half a second of "yes" would only mislead."""
+    for c in corrections:
+        if c.get("alike") is None and not c["same"] and c["end"] - c["start"] >= 1000 and prints.get(str(c["from"])):
+            one = tools.prints(pcm, [[[c["start"], c["end"]]]])[0]
+            c["alike"] = _mt_alike(_mt_unpack(prints[str(c["from"])]), one) if one else None
+
+
+class _MtWriter:
+    """Finds the voices, gets the text and puts both together. Everything is done in parts, and what is done is kept."""
+
+    def __init__(self, key, stop, report):
+        self.key, self.stop, self.report = key, stop, report
+        self.folder = _mt_folder(key)
+        self.pcm = self.folder / "sound.pcm"
+
+    def _keep(self, **more):
+        self.done.update(more)
+        part = self.folder / "done.part"
+        part.write_text(json.dumps(self.done), "utf-8")
+        os.replace(part, self.folder / "done.json")
+
+    def _check(self):
+        if self.stop.is_set():
+            raise _MtStopped()
+
+    def sound(self):
+        """Makes the raw sound, and the small file that is kept."""
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        raw, small = self.folder / "raw", _mt_sound(self.key)
+        if not self.pcm.is_file():
+            source = raw if raw.is_file() else small
+            if not source.is_file():
+                raise _MtError("The sound of this meeting is gone.")
+            try:
+                _mt_decode(source, self.pcm, self.stop)
+            except _MtError as err:
+                raise _MtError("This file has no sound that can be read. " + str(err))
+        length = self.pcm.stat().st_size // _MT_MS
+        if length < 300:
+            raise _MtError("This recording is empty.")
+        _mt_change(self.key, lambda m: m.update(length=length))
+        if not small.is_file():
+            made = self.folder / "small.m4a"
+            _mt_encode(self.pcm, made, self.stop)
+            small.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            shutil.move(made, small)
+            meeting = _mt_get(self.key)
+            # "sync" does not count for the limit of uploads. The rules for recordings take care of those.
+            with _gr_db() as db:
+                db.execute("INSERT OR REPLACE INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts, user_id)"
+                           " VALUES (?,?,?,?,?,?,?,?,?,?)", ("meeting-" + self.key, "meeting-" + self.key, "sound.m4a", "sound.m4a", "audio/mp4",
+                                                             small.stat().st_size, "sync", "binary", meeting["started"], meeting["username"]))
+        raw.unlink(missing_ok=True)
+        return length
+
+    def write(self):
+        self.report("prepare")
+        length = self.sound()
+        meeting = _mt_get(self.key)
+        options, words = _mt_options(meeting["username"])
+        options.update(meeting["ear"] or {})
+        options["language"] = meeting["language"] or options["language"]
+        self.expected = meeting["expected"]
+        tools = _MtTools(options, words, self.stop)
+        try:
+            ear = _MtEar(meeting["username"], options, words, tools, self.stop)
+            ear.folder = self.folder
+            own_voices = options["voices"] != "off" and _mt_has("voices") and _mt_python().is_file()
+            if options["voices"] == "here" and not own_voices:
+                raise _MtError("The models that tell voices apart are not on this server.")
+            try:
+                self.done = json.loads((self.folder / "done.json").read_text("utf-8"))
+            except (OSError, ValueError):
+                self.done = {}
+            clear = self._clean(tools, length) if options["clean"] else self.pcm
+            timed = self._timed(ear, clear, length) if ear.times else None
+            labels = options["voices"] == "auto" and timed is not None and any(h[3] for part in timed for h in part)
+            corrections = meeting["corrections"]
+            if own_voices:
+                _mt_measure(tools, self.pcm, corrections, meeting["prints"])
+            same = _mt_same_from(_MT_SAME, corrections)
+            if options["voices"] == "off" or not (labels or own_voices):
+                groups = []
+            else:
+                groups = _mt_group(self._labelled(tools if own_voices else None, timed) if labels else self._voices(tools, length), self.expected, same)
+            voices = _mt_turns(groups, None if timed is not None else 30000)
+            if timed is not None:
+                turns = _mt_assign([h for part in timed for h in part], voices)
+            else:
+                turns = self._texts(ear, clear, voices if groups or own_voices and options["voices"] != "off" else
+                                    [[a, b, None] for a, b in _mt_parts(self.pcm, length, 30000, 10000)], length)
+            self.report("finish")
+            self._finish(ear, turns, groups, words, corrections)
+        finally:
+            tools.close()
+        if not options["keep_sound"]:
+            with _gr_db() as db:
+                _mt_drop_sound(db, self.key)
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def _clean(self, tools, length):
+        """For the text only. A filter takes away noise, but voices are harder to tell apart afterwards."""
+        if not _mt_has("noise"):
+            raise _MtError("The model that removes noise is not on this server. Turn it off, or have an admin download it.")
+        clean, part = self.folder / "clean.pcm", self.folder / "clean.part"
+        if not clean.is_file():
+            for at in range(0, length, 60000):
+                self.report("clean", at / length)
+                self._check()
+                tools.ask("clean", path=str(self.pcm), start=at, end=min(at + 60000, length), out=str(part), more=at > 0)
+            os.replace(part, clean)
+        return clean
+
+    def _timed(self, ear, clear, length):
+        longest = ear.times * 60000
+        parts = _mt_parts(self.pcm, length, longest, min(longest // 4, 60000))
+        plan = "timed %s %s %s %d" % (ear.id, clear.name, self.expected, len(parts))
+        heard = self.done.get("heard", []) if self.done.get("plan") == plan else []
+        for number in range(len(heard), len(parts)):
+            self.report("text", number / len(parts))
+            self._check()
+            one = ear.timed(clear, *parts[number], self.expected)
+            if one is None:
+                return None
+            heard.append(one)
+            self._keep(plan=plan, heard=heard)
+        return heard
+
+    def _voices(self, tools, length):
+        parts = _mt_parts(self.pcm, length, 300000, 20000)
+        found = self.done.get("voices", [])
+        for number in range(len(found), len(parts)):
+            self.report("voices", number / len(parts))
+            self._check()
+            people = tools.ask("separate", path=str(self.pcm), start=parts[number][0], end=parts[number][1])
+            found.append(list(zip(people, tools.prints(self.pcm, people))) if people else [])
+            self._keep(voices=found)
+        return [(spans, one) for part in found for spans, one in part]
+
+    def _labelled(self, tools, timed):
+        """The labels of a service start again in every part, so the voices of two parts still have to be compared."""
+        people = []
+        for part in timed:
+            by = {}
+            for a, b, _, who in part:
+                by.setdefault(who, []).append([a, b])
+            people += by.values()
+        if tools is None and len(timed) == 1:
+            return [(spans, None) for spans in people]
+        return list(zip(people, tools.prints(self.pcm, people) if tools else [None] * len(people)))
+
+    def _texts(self, ear, clear, turns, length):
+        plan = "text %s %s %s" % (ear.id, clear.name, hashlib.sha256(json.dumps(turns).encode()).hexdigest())
+        texts = self.done.get("heard", []) if self.done.get("plan") == plan else []
+        saved = time.monotonic()
+        while len(texts) < len(turns):
+            self.report("text", len(texts) / len(turns))
+            self._check()
+            # a little more on both sides, because the first and last sound of a word are easily lost
+            texts += ear.texts(clear, [[max(0, a - 150), min(length, b + 150)] for a, b, _ in turns[len(texts):len(texts) + ear.parallel]])
+            if time.monotonic() - saved > 4:
+                saved = time.monotonic()
+                self._keep(plan=plan, heard=texts)
+        self._keep(plan=plan, heard=texts)
+        return [[a, b, who, text.strip()] for (a, b, who), text in zip(turns, texts) if text.strip()]
+
+    def _finish(self, ear, turns, groups, words, corrections):
+        turns = [[a, b, who, _mt_fix(text, words)] for a, b, who, text in _mt_join(turns)]
+        speaks = {t[2] for t in turns}
+        prints = [_mt_average(g) for g in groups]
+
+        def change(meeting):
+            # Who already had a name in this recording keeps it, also if everything is written down again.
+            known = _mt_known(meeting["username"])
+            known += [{"id": None, "name": p["name"], "print": _mt_unpack(meeting["prints"][str(p["id"])])} for p in meeting["people"]
+                      if p["name"] and str(p["id"]) in meeting["prints"] and all(k["name"] != p["name"] for k in known)]
+            names = _mt_recognize(prints, known)
+            people = [{"id": i + 1, "name": v["name"] if v else "", "voice": v["id"] if v else None} for i, v in enumerate(names) if i + 1 in speaks]
+            meeting.update(state="done", problem="", people=people, turns=turns, by=ear.title, corrections=[c for c in corrections if c.get("alike") is not None],
+                           prints={str(p["id"]): _mt_pack(prints[p["id"] - 1]) for p in people if prints[p["id"] - 1]})
+            _mt_name_people(meeting)
+        _mt_change(self.key, change)
+
+
+# --- While it is still being recorded ---
+
+class _MtRecording:
+    """Takes the sound from the browser. ffmpeg turns it into raw sound at once, and a thread writes along."""
+
+    def __init__(self, key, username, live):
+        self.key, self.username, self.lock, self.seen = key, username, threading.Lock(), time.monotonic()
+        self.folder = _mt_folder(key)
+        self.raw, self.pcm = self.folder / "raw", self.folder / "live.pcm"
+        self.size, self.stop, self.last, self.problem, self.live, self.process = 0, threading.Event(), threading.Event(), "", None, None
+        if live:
+            self.process = subprocess.Popen([F14_FFMPEG, "-v", "error", "-y", "-protocol_whitelist", "pipe,file", "-format_whitelist", _MT_FORMATS, "-i", "pipe:0",
+                                             "-ac", "1", "-ar", str(_MT_RATE), "-flush_packets", "1", "-f", "s16le", str(self.pcm)],
+                                            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.live = threading.Thread(target=self._write, name="meeting-live", daemon=True)
+            self.live.start()
+
+    def add(self, at, data):
+        """Returns how much is here. A piece that was sent twice is taken once."""
+        with self.lock:
+            self.seen = time.monotonic()
+            if at != self.size or not data:
+                return self.size
+            with open(self.raw, "ab") as f:
+                f.write(data)
+            self.size += len(data)
+            if self.process is not None:
+                try:
+                    self.process.stdin.write(data)
+                    self.process.stdin.flush()
+                except OSError:
+                    self.process = None
+                    self.problem = "The sound cannot be read while it is being recorded."
+            return self.size
+
+    def finish(self):
+        """No more sound. Waits until everything that was said is written down, for the thread that calls it."""
+        if self.process is not None:
+            with contextlib.suppress(OSError):
+                self.process.stdin.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                self.process.wait(60)
+        self.last.set()
+        if self.live:
+            self.live.join()
+        self.close()
+        return bool(self.live) and not self.problem
+
+    def close(self):
+        self.stop.set()
+        if self.process is not None and self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+    def _write(self):
+        tools = None
+        try:
+            options, words = _mt_options(self.username)
+            tools = _MtTools(options, words, self.stop)
+            meeting = _mt_get(self.key)
+            options.update(meeting["ear"] or {})
+            options["language"] = meeting["language"] or options["language"]
+            ear = _MtEar(self.username, options, words, tools, self.stop)
+            ear.folder = self.folder
+            writer = _MtLive(self, ear, tools, options)
+            while not self.stop.is_set():
+                last = self.last.is_set()
+                if not writer.step(last):
+                    if last:
+                        break
+                    self.last.wait(1)
+        except _MtStopped:
+            pass
+        except _MtError as err:
+            self.problem = str(err)
+        except Exception:
+            log.exception("meeting: writing along failed")
+            self.problem = "Something went wrong on the server."
+        finally:
+            if tools:
+                tools.close()
+
+
+class _MtLive:
+    """Writes the next 20 seconds. What it wrote is not touched again, so names and words can be corrected at once."""
+    PART, SEARCH, LATE = 20000, 5000, 120000
+
+    def __init__(self, recording, ear, tools, options):
+        self.r, self.ear, self.tools, self.options = recording, ear, tools, options
+        self.key, self.pcm, self.done, self.voices, self.times = recording.key, recording.pcm, 0, {}, bool(ear.times)
+        self.own = options["voices"] != "off" and _mt_has("voices") and _mt_python().is_file()
+        self.same = _MT_BEFORE
+
+    def step(self, last):
+        length = self.pcm.stat().st_size // _MT_MS if self.pcm.is_file() else 0
+        waiting = length - self.done
+        if waiting < (300 if last else self.PART + self.SEARCH):
+            return False
+        end = length
+        if waiting > self.PART + self.SEARCH or not last:
+            end = self.done + (self.LATE if waiting > self.LATE else self.PART + self.SEARCH)
+            end = _mt_quietest(self.pcm, end - self.SEARCH, end)
+        self._learn()
+        words = _mt_options(self.r.username)[1]
+        turns = self._turns(self.done, end)
+
+        def change(meeting):
+            same = {c["from"]: c["to"] for c in meeting["corrections"] if c["same"]}
+            for turn in turns:
+                for _ in same:
+                    turn[2] = same.get(turn[2], turn[2])
+                turn[3] = _mt_fix(turn[3], words)
+            meeting["turns"] = meeting["turns"][:-1] + _mt_join(meeting["turns"][-1:] + turns)
+            there = {p["id"] for p in meeting["people"]}
+            meeting["people"] += [{"id": i, "name": "", "voice": None} for i in dict.fromkeys(t[2] for t in meeting["turns"]) if i is not None and i not in there]
+            meeting.update(by=self.ear.title, length=end, prints={str(i): _mt_pack(v[0]) for i, v in self.voices.items() if v[0]})
+            _mt_name_people(meeting)
+        _mt_change(self.key, change)
+        self.done = end
+        return True
+
+    def _turns(self, start, end):
+        clear, clean = self.pcm, self.pcm.with_name("live-clean.pcm")
+        shift = 0
+        if self.options["clean"] and _mt_has("noise"):
+            self.tools.ask("clean", path=str(self.pcm), start=start, end=end, out=str(clean), more=False)
+            clear, shift = clean, start
+        if self.times:
+            heard = self.ear.timed(clear, start - shift, end - shift, None)
+            if heard is not None:
+                heard = [[a + shift, b + shift, t, who] for a, b, t, who in heard]
+                people = []
+                if self.options["voices"] == "auto" and any(h[3] for h in heard):
+                    by = {}
+                    for a, b, _, who in heard:
+                        by.setdefault(who, []).append([a, b])
+                    people = list(by.values())
+                elif self.own:
+                    people = self.tools.ask("separate", path=str(self.pcm), start=start, end=end)
+                return _mt_assign(heard, self._people(people, None))
+            self.times = False
+        if self.own:
+            turns = self._people(self.tools.ask("separate", path=str(self.pcm), start=start, end=end), 30000)
+        else:
+            turns = [[start, end, None]]
+        texts = []
+        for i in range(0, len(turns), self.ear.parallel):
+            texts += self.ear.texts(clear, [[max(start, a - 150) - shift, min(end, b + 150) - shift] for a, b, _ in turns[i:i + self.ear.parallel]])
+        return [[a, b, who, text.strip()] for (a, b, who), text in zip(turns, texts) if text.strip()]
+
+    def _people(self, people, longest):
+        prints = self.tools.prints(self.pcm, people) if people and self.own else [None] * len(people)
+        order = sorted(zip(people, prints), key=lambda p: -_mt_length(p[0]))
+        numbers = [self._person(spans, one) for spans, one in order]
+        return [[a, b, numbers[who - 1]] for a, b, who in _mt_turns([[p] for p in order], longest)]
+
+    def _person(self, spans, one):
+        """Someone heard before, someone the user had NOIR remember, or somebody new."""
+        length = _mt_length(spans)
+        near = max(self.voices, key=lambda i: _mt_alike(self.voices[i][0], one), default=None) if one else None
+        if near is not None and (_mt_alike(self.voices[near][0], one) >= self.same or length < _MT_CLEAR):
+            if length >= _MT_SHORT:
+                before, heard = self.voices[near]
+                self.voices[near] = (_mt_average([([(0, min(heard, _MT_LONG))], before), (spans, one)]) or before, heard + length)
+            return near
+        known = _mt_recognize([one], _mt_known(self.r.username))[0] if one else None
+        number = []
+
+        def change(meeting):
+            number.append(max([p["id"] for p in meeting["people"]] + list(self.voices) + [0]) + 1)
+            meeting["people"].append({"id": number[0], "name": known["name"] if known else "", "voice": known["id"] if known else None})
+        _mt_change(self.key, change)
+        if one:
+            self.voices[number[0]] = (one, length)
+        return number[0]
+
+    def _learn(self):
+        """The user can say that a passage was somebody else, or that two are one person. From then on that is what counts."""
+        meeting = _mt_get(self.key)
+        if not self.own or not meeting["corrections"]:
+            return
+        new = [c for c in meeting["corrections"] if c.get("alike") is None]
+        _mt_measure(self.tools, self.pcm, new, {str(i): _mt_pack(v[0]) for i, v in self.voices.items()})
+        self.same = _mt_same_from(_MT_BEFORE, meeting["corrections"])
+        there = {p["id"] for p in meeting["people"]}
+        self.voices = {i: v for i, v in self.voices.items() if i in there}
+        for person in there - set(self.voices):
+            spans = sorted(([a, min(b, a + 10000)] for a, b, who, _ in meeting["turns"] if who == person), key=lambda s: s[0] - s[1])[:3]
+            if _mt_length(spans) >= 1000:
+                one = self.tools.prints(self.pcm, [spans])[0]
+                if one:
+                    self.voices[person] = (one, _mt_length(spans))
+
+        def change(now):
+            now["corrections"] = meeting["corrections"] + now["corrections"][len(meeting["corrections"]):]
+        _mt_change(self.key, change)
+
+
+def _mt_end(key, written=False):
+    """Closes a recording. What was written along stays if the page asks for that and it worked."""
+    recording = _mt_open.pop(key, None)
+    fine = recording.finish() if recording else False
+    problem = recording.problem if recording else ""
+
+    def change(meeting):
+        options = _mt_options(meeting["username"])[0]
+        ready = fine and meeting["turns"]
+        meeting["state"] = "sound" if ready else "waits" if options["auto"] and options["ear"] else "new"
+        meeting["problem"] = "" if ready else problem if meeting["state"] == "new" else ""
+        if not ready:
+            meeting["turns"] = []
+    with contextlib.suppress(_MtError):
+        _mt_change(key, change)
+    _mt_wake.set()
+
+
+# --- The worker ---
+
+def _mt_step():
+    """Works on the oldest meeting that waits. Returns whether there was one."""
+    with _gr_db() as db:
+        row = db.execute("SELECT id, state FROM meetings WHERE state IN ('waits','sound') ORDER BY state='waits', started LIMIT 1").fetchone()
+    if row is None:
+        return False
+    key, stop = row["id"], threading.Event()
+    _mt_now[key] = {"stage": "prepare", "done": 0.0, "stop": stop}
+    problem = None
+    try:
+        writer = _MtWriter(key, stop, lambda stage, done=0.0: _mt_now[key].update(stage=stage, done=done))
+        if row["state"] == "sound":        # already written along
+            writer.sound()
+            meeting = _mt_change(key, lambda m: m.update(state="done"))
+            if not _mt_options(meeting["username"])[0]["keep_sound"]:
+                with _gr_db() as db:
+                    _mt_drop_sound(db, key)
+            shutil.rmtree(_mt_folder(key), ignore_errors=True)
+        else:
+            writer.write()
+    except _MtStopped:
+        problem = ""
+    except _MtError as err:
+        problem = str(err)
+    except Exception as err:
+        log.exception("meeting: writing down failed")
+        problem = "Something went wrong on the server (%s)." % type(err).__name__
+    finally:
+        _mt_now.pop(key, None)
+    if problem is not None:
+        with contextlib.suppress(_MtError):
+            _mt_change(key, lambda m: m.update(state="stopped", problem=problem))
+    return True
+
+
+def _mt_tidy(now=None):
+    """The rules of each user for old recordings, and recordings that nobody closed."""
+    for key, recording in list(_mt_open.items()):
+        if time.monotonic() - recording.seen > _MT_QUIET_S:
+            _mt_end(key)
+    with _gr_db() as db:
+        users = [r[0] for r in db.execute("SELECT DISTINCT username FROM meetings")]
+    for username in users:
+        for key, whole in _mt_old(username, _mt_options(username)[0], now or time.time()):
+            with contextlib.suppress(_MtError):
+                _mt_delete(key, only_sound=not whole)
+
+
+def _mt_old(username, options, now):
+    """[(id, whether the text goes too)] of what the rules delete. Without a text there is nothing that could stay, so such a sound does too."""
+    if not options["keep_last"] and not options["delete_days"]:
+        return []
+    with _gr_db() as db:
+        rows = db.execute("SELECT id, started, state, kept, data FROM meetings WHERE username=? ORDER BY started DESC", (username,)).fetchall()
+    out = []
+    for place, row in enumerate(rows):
+        old = options["keep_last"] and place >= options["keep_last"] or options["delete_days"] and now - row["started"] > options["delete_days"] * 86400
+        if old and not row["kept"] and row["state"] == "done" and (options["delete_text"] or _mt_sound(row["id"]).is_file()):
+            out.append((row["id"], options["delete_text"]))
+    return out
+
+
+def _mt_loop():
+    tidied = 0.0
+    while True:
+        _mt_wake.wait(60)
+        _mt_wake.clear()
+        try:
+            if _ha_on() and not _ha_active():
+                continue
+            if time.monotonic() - tidied > 600 or not tidied:
+                tidied = time.monotonic()
+                _mt_tidy()
+            while _mt_step():
+                pass
+        except Exception:
+            log.exception("meetings")
+
+
+def _mt_start():
+    with _gr_db() as db:
+        _mt_tables(db)
+        # the recording ended with the program, but what arrived is here
+        rows = db.execute("SELECT id FROM meetings WHERE state='records'").fetchall()
+    for row in rows:
+        _mt_end(row["id"])
+    _mt_wake.set()
+    threading.Thread(target=_mt_loop, name="meetings", daemon=True).start()
+
+
+# --- Getting the models ---
+
+def _mt_load(what, gpu=False):
+    if what != "gpu" and what not in _MT_MODELS:
+        raise _MtError("There is no such model.")
+    with _mt_lock:
+        if _mt_loads.get(what, {}).get("error") == "":
+            return
+        _mt_loads[what] = {"done": 0, "size": sum(f[2] for f in _MT_MODELS[what][2]) if what in _MT_MODELS else 0, "error": ""}
+    threading.Thread(target=_mt_load_now, args=(what,), name="speech-model", daemon=True).start()
+
+
+def _mt_load_now(what):
+    state = _mt_loads[what]
+    try:
+        _MT_HOME.mkdir(parents=True, exist_ok=True, mode=0o755)
+        if shutil.disk_usage(_MT_HOME).free < state["size"] + _MT_SERVER_FREE:
+            raise _MtError("There is not enough free disk space.")
+        if what == "gpu" or what != "whisper" and not _mt_python().is_file():
+            _mt_set_up(what == "gpu")
+        if what in _MT_MODELS:
+            folder = _mt_model_dir(what)
+            for name, url, size, sha in _MT_MODELS[what][2]:
+                _mt_fetch(url, folder / name, size, sha, state)
+            (folder / "ready").write_text("1")
+        _mt_loads.pop(what, None)
+        log.info("meetings: %s is ready", what)
+    except _MtError as err:
+        state["error"] = str(err)
+    except Exception as err:
+        log.warning("meetings: getting %s failed: %s", what, err)
+        state["error"] = "It could not be downloaded (%s)." % type(err).__name__
+
+
+def _mt_set_up(gpu):
+    """A Python environment of its own for sherpa-onnx, next to NOIR and not in it."""
+    home, new = _MT_HOME / "python", _MT_HOME / "python.new"
+    shutil.rmtree(new, ignore_errors=True)
+    never = threading.Event()
+    try:
+        _mt_run([sys.executable, "-m", "venv", str(new)], never, 300, "Setting up Python")
+    except _MtError:
+        raise _MtError("Python cannot set up an environment for the models. On Debian and Ubuntu, install the package python3-venv and try again.")
+    package = ["sherpa-onnx==%s+cuda13.cudnn9.onnxruntime1.32.0" % _MT_SHERPA, "-f", "https://k2-fsa.github.io/sherpa/onnx/cuda.html"] if gpu else ["sherpa-onnx==" + _MT_SHERPA]
+    _mt_run([str(new / "bin" / "python"), "-m", "pip", "install", "-q", "--disable-pip-version-check", "--no-cache-dir", "--only-binary=:all:", "numpy", *package],
+            never, 1800, "Installing sherpa-onnx")
+    _mt_run([str(new / "bin" / "python"), "-I", "-c", "import numpy, sherpa_onnx"], never, 120, "Starting sherpa-onnx")
+    shutil.rmtree(home, ignore_errors=True)
+    os.rename(new, home)
+    if gpu:
+        (_MT_HOME / "gpu").write_text("1")
+    else:
+        (_MT_HOME / "gpu").unlink(missing_ok=True)
+
+
+def _mt_fetch(url, target, size, sha, state):
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+    if target.is_file() and target.stat().st_size == size:
+        state["done"] += size
+        return
+    part, digest = target.with_name(target.name + ".part"), hashlib.sha256()
+    before = state["done"]
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "NOIR"}), timeout=60) as source, open(part, "wb") as out:
+        while True:
+            block = source.read(1 << 20)
+            if not block:
+                break
+            digest.update(block)
+            out.write(block)
+            state["done"] += len(block)
+            if state["done"] - before > size:
+                break
+    if state["done"] - before != size or digest.hexdigest() != sha:
+        part.unlink(missing_ok=True)
+        raise _MtError("The file %s did not arrive as expected, so it was not used." % target.name)
+    os.replace(part, target)
+
+
+# --- The page ---
+
+def _mt_admin(u):
+    return u["role"] in ("owner", "admin")
+
+
+def _mt_show(meeting):
+    """A meeting for the page, without how the voices sound."""
+    now, recording = _mt_now.get(meeting["id"]), _mt_open.get(meeting["id"])
+    out = {k: meeting[k] for k in ("id", "title", "started", "length", "state", "problem", "by", "expected", "language", "turns", "people", "marks")}
+    out.update(kept=bool(meeting["kept"]), sound=_mt_sound(meeting["id"]).is_file())
+    if now:
+        out.update(state="works", stage=now["stage"], done=round(now["done"], 3))
+    if recording:
+        out.update(size=recording.size, problem=recording.problem, live=recording.live is not None)
+    return out
+
+
+def _mt_list(username):
+    with _gr_db() as db:
+        rows = db.execute("SELECT * FROM meetings WHERE username=? ORDER BY started DESC", (username,)).fetchall()
+    out = []
+    for row in rows:
+        meeting = _mt_show(_mt_row(row))
+        turns = meeting.pop("turns")
+        meeting["people"] = [p["name"] for p in meeting["people"] if p["name"]] or len(meeting["people"])
+        meeting["text"] = " ".join(t[3] for t in turns[:3])[:160]
+        out.append(meeting)
+    return out
+
+
+def _mt_settings_view(u):
+    options, words = _mt_options(u["username"])
+    return {"options": options, "words": words, "voices": _mt_known(u["username"], prints=False), "ears": _mt_ears(u["username"]), "admin": _mt_admin(u),
+            "extras": {k: {"title": _MT_MODELS[k][0], "note": _MT_MODELS[k][1], "ready": _mt_has(k) and _mt_python().is_file(),
+                           "size": sum(f[2] for f in _MT_MODELS[k][2])} for k in ("voices", "noise")},
+            "loads": _mt_loads if _mt_admin(u) else {}, "gpu": (_MT_HOME / "gpu").is_file(), "nvidia": bool(shutil.which("nvidia-smi")),
+            "family": _family_source(u["username"])[1]}
+
+
+def _mt_name(meeting, who):
+    person = next((p for p in meeting["people"] if p["id"] == who), None)
+    return "" if person is None else person["name"] or "Person %d" % who
+
+
+def _mt_clock(ms):
+    s = ms // 1000
+    return "%d:%02d:%02d" % (s // 3600, s // 60 % 60, s % 60) if s >= 3600 else "%d:%02d" % (s // 60, s % 60)
+
+
+def _mt_text(meeting, kind):
+    """The transcript as Markdown, text or subtitles."""
+    if kind == "srt":
+        out, number = [], 0
+        stamp = lambda ms: "%02d:%02d:%02d,%03d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
+        for a, b, who, text in meeting["turns"]:
+            parts, rest = [], re.sub(r"\s+", " ", text).strip()
+            while len(rest) > 84:
+                cut = max(rest.rfind(c, 28, 84) for c in ".?!。？！") + 1 or rest.rfind(" ", 1, 84) + 1 or 84
+                parts.append(rest[:cut].strip())
+                rest = rest[cut:].strip()
+            parts += [rest] if rest else []
+            total, said, name = sum(map(len, parts)) or 1, 0, _mt_name(meeting, who)
+            for part in parts:
+                number += 1
+                start = a + (b - a) * said // total
+                said += len(part)
+                out.append("%d\n%s --> %s\n%s%s\n" % (number, stamp(start), stamp(a + (b - a) * said // total), name + ": " if name else "", part))
+        return "\n".join(out)
+    bold, marks, out = "**" if kind == "md" else "", sorted(meeting["marks"]), []
+    title = meeting["title"] or "Meeting"
+    when = datetime.fromtimestamp(meeting["started"]).strftime("%Y-%m-%d %H:%M")
+    people = [_mt_name(meeting, p["id"]) for p in meeting["people"]]
+    out += [("# " if kind == "md" else "") + title, "%s, %s%s" % (when, _mt_clock(meeting["length"]), ". " + ", ".join(people) if people else "")]
+    for a, b, who, text in meeting["turns"]:
+        while marks and marks[0] < b:
+            out.append("%s%s Marked%s" % (bold, _mt_clock(marks.pop(0)), bold))
+        name = _mt_name(meeting, who)
+        out.append("%s%s%s%s %s" % (bold, _mt_clock(a) + " " if name else _mt_clock(a), name + ":" if name else "", bold, text))
+    return "\n\n".join(out) + "\n"
+
+
+def _mt_send_sound(h, key):
+    """The sound, also in pieces: browsers ask for those to jump to a place."""
+    path = _mt_sound(key)
+    try:
+        source = open(path, "rb")
+    except OSError:
+        return h._json(404, {"error": "The sound of this meeting is gone."})
+    with source:
+        size = os.fstat(source.fileno()).st_size
+        start, end = 0, size - 1
+        wish = re.fullmatch(r"bytes=(\d*)-(\d*)", h.headers.get("Range") or "")
+        if wish and (wish[1] or wish[2]):
+            start = int(wish[1]) if wish[1] else max(0, size - int(wish[2]))
+            end = min(int(wish[2]), end) if wish[1] and wish[2] else end
+            if start > end:
+                h.send_response(416)
+                h.send_header("Content-Range", "bytes */%d" % size)
+                h.send_header("Content-Length", "0")
+                return h.end_headers()
+        h.send_response(206 if wish else 200)
+        h.send_header("Content-Type", "audio/mp4")
+        h.send_header("Accept-Ranges", "bytes")
+        h.send_header("Content-Length", str(end - start + 1))
+        if wish:
+            h.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        h.end_headers()
+        source.seek(start)
+        left = end - start + 1
+        while left > 0:
+            block = source.read(min(left, 1 << 18))
+            if not block:
+                h.close_connection = True
+                return None
+            h.wfile.write(block)
+            left -= len(block)
+
+
+def _mt_route_get(h, u, path):
+    if _is_share_principal(u["username"]):
+        return h._json(403, {"error": "Guests cannot use meetings."})
+    try:
+        if not path:
+            return h._json(200, {"meetings": _mt_list(u["username"]), "ready": bool(_mt_options(u["username"])[0]["ear"])})
+        if path == "settings":
+            return h._json(200, _mt_settings_view(u))
+        key, _, what = path.partition("/")
+        meeting = _mt_get(key, u["username"])
+        if not what:
+            return h._json(200, _mt_show(meeting))
+        if what == "sound":
+            return _mt_send_sound(h, key)
+        kind = {"text.md": "md", "text.txt": "txt", "text.srt": "srt"}.get(what)
+        if kind:
+            body = _mt_text(meeting, kind).encode()
+            h.send_response(200)
+            h.send_header("Content-Type", "text/plain; charset=utf-8")
+            h.send_header("Content-Length", str(len(body)))
+            h.send_header("Content-Disposition", 'attachment; filename="%s"' % _cd_filename((meeting["title"] or "meeting") + "." + kind))
+            h.end_headers()
+            return h.wfile.write(body)
+        return h._json(404, {"error": "not found"})
+    except _MtError as err:
+        return h._json(404, {"error": str(err)})
+
+
+def _mt_route_post(h, u, path, query):
+    """Everything the page changes. The sound comes as it is, everything else as JSON."""
+    username = u["username"]
+    if _is_share_principal(username):
+        h.close_connection = True
+        return h._json(403, {"error": "Guests cannot use meetings."})
+    try:
+        if path == "add":
+            return _mt_add(h, username, query)
+        if path == "sound":
+            data = h._read_body(8 * 1024 * 1024)
+            if data is None:
+                return None
+            _mt_get(query.get("id"), username)
+            recording = _mt_open.get(query["id"])
+            if recording is None:
+                return h._json(410, {"error": "This recording is already closed."})
+            at = query.get("at", "")
+            return h._json(200, {"size": recording.add(int(at) if re.fullmatch(r"\d{1,15}", at) else -1, data)})
+        body = h._json_object_body(1024 * 1024)
+        if body is None:
+            return None
+        action = _MT_ACTIONS.get(path)
+        if action is None:
+            return h._json(404, {"error": "not found"})
+        with _mt_lock:
+            answer = action(u, body)
+        return h._json(200, answer or {"ok": True})
+    except _MtError as err:
+        return h._json(400, {"error": str(err)})
+
+
+def _mt_word(value, most=200):
+    value = re.sub(r"\s+", " ", value).strip() if isinstance(value, str) else ""
+    if len(value) > most:
+        raise _MtError("This is too long.")
+    return value
+
+
+def _mt_expected(body):
+    count = body.get("expected")
+    if count is not None and (not isinstance(count, int) or isinstance(count, bool) or not 1 <= count <= 50):
+        raise _MtError("The number of people has to be between 1 and 50.")
+    return count
+
+
+def _mt_add(h, username, query):
+    """Takes in a recording of a past meeting."""
+    try:
+        size = int(h.headers.get("Content-Length") or "")
+    except ValueError:
+        size = 0
+    if not 0 < size <= UPLOAD_MAX_BYTES:
+        return h._upload_refuse(None, 413, "The file is too large. This server takes up to %d MB." % (UPLOAD_MAX_BYTES >> 20) if size > 0 else "The file is empty.")
+    if shutil.disk_usage(STATE).free < size + _MT_SERVER_FREE:
+        return h._upload_refuse(None, 507, "This server has not enough free disk space.")
+    started = query.get("at", "")
+    meeting = _mt_new(username, _mt_word(query.get("title", "")[:200]), "comes", min(int(started) / 1000, time.time()) if re.fullmatch(r"\d{10,14}", started) else None)
+    source = _F22Body(h, size)
+    _deadline_arm(h.connection, 60.0 + size / 65536.0)
+    try:
+        with open(_mt_folder(meeting["id"]) / "raw", "wb") as out:
+            shutil.copyfileobj(source, out, 1 << 18)
+        if source.left:
+            raise OSError
+    except (OSError, ValueError):
+        _mt_delete(meeting["id"])
+        h.close_connection = True
+        return h._json(400, {"error": "The file did not arrive completely."})
+    finally:
+        _deadline_disarm(h.connection)
+    options = _mt_options(username)[0]
+    _mt_change(meeting["id"], lambda m: m.update(state="waits" if options["auto"] and options["ear"] else "new"))
+    _mt_wake.set()
+    return h._json(200, {"id": meeting["id"]})
+
+
+def _mt_do_start(u, body):
+    username = u["username"]
+    if _ha_on() and not _ha_active():
+        raise _MtError("This server is the standby of the pair.")
+    if sum(1 for r in _mt_open.values() if r.username == username) >= 2 or len(_mt_open) >= 8:
+        raise _MtError("Too many recordings are running at once.")
+    options = _mt_options(username)[0]
+    meeting = _mt_new(username, _mt_word(body.get("title")), "records")
+    _mt_open[meeting["id"]] = _MtRecording(meeting["id"], username, options["live"] and bool(options["ear"]))
+    return {"id": meeting["id"], "live": options["live"] and bool(options["ear"])}
+
+
+def _mt_do_stop(u, body):
+    key = _mt_get(body.get("id"), u["username"])["id"]
+    if key in _mt_open:
+        threading.Thread(target=_mt_end, args=(key,), name="meeting-end", daemon=True).start()
+
+
+def _mt_do_mark(u, body):
+    at = body.get("at")
+    if not isinstance(at, int) or not 0 <= at < 10 ** 9:
+        raise _MtError("This is no time.")
+    _mt_change(body.get("id"), lambda m: m.update(marks=sorted({*m["marks"], at})[:500]), u["username"])
+
+
+def _mt_do_rename(u, body):
+    title = _mt_word(body.get("title"))
+    _mt_change(body.get("id"), lambda m: m.update(title=title), u["username"])
+
+
+def _mt_do_keep(u, body):
+    _mt_change(body.get("id"), lambda m: m.update(kept=int(body.get("keep") is True)), u["username"])
+
+
+def _mt_person(meeting, number):
+    person = next((p for p in meeting["people"] if p["id"] == number), None)
+    if person is None:
+        raise _MtError("This person is not in the meeting.")
+    return person
+
+
+def _mt_do_person(u, body):
+    """A name for a voice, and whether NOIR remembers how it sounds."""
+    username, name = u["username"], _mt_word(body.get("name"), 60)
+
+    def change(meeting):
+        person = _mt_person(meeting, body.get("person"))
+        person.update(name=name, said=False)
+        if body.get("remember") is True:
+            one = meeting["prints"].get(str(person["id"]))
+            if not name or not one:
+                raise _MtError("NOIR needs a name and a few seconds of this voice to remember it." if name else "First enter a name.")
+            heard = sum(b - a for a, b, who, _ in meeting["turns"] if who == person["id"])
+            person["voice"] = _mt_remember(username, name, _mt_unpack(one), heard)
+        elif person.get("voice") and all(v["id"] != person["voice"] or v["name"] != name for v in _mt_known(username, prints=False)):
+            person["voice"] = None
+    _mt_change(body.get("id"), change, username)
+
+
+def _mt_do_merge(u, body):
+    """Two voices are one person."""
+    def change(meeting):
+        old, new = _mt_person(meeting, body.get("person")), _mt_person(meeting, body.get("to"))
+        if old is new:
+            raise _MtError("These are the same person already.")
+        prints = meeting["prints"]
+        a, b = prints.pop(str(old["id"]), None), prints.get(str(new["id"]))
+        meeting["corrections"].append({"from": old["id"], "to": new["id"], "same": True, "start": 0, "end": 0,
+                                       "alike": _mt_alike(_mt_unpack(a), _mt_unpack(b)) if a and b else None})
+        if not new["name"]:
+            new.update(name=old["name"], voice=old.get("voice"), said=old.get("said", False))
+        for turn in meeting["turns"]:
+            if turn[2] == old["id"]:
+                turn[2] = new["id"]
+        meeting["people"].remove(old)
+        meeting["turns"] = _mt_join(meeting["turns"])
+    _mt_change(body.get("id"), change, u["username"])
+
+
+def _mt_do_turn(u, body):
+    """Corrects the text of one passage, or whose it was."""
+    username = u["username"]
+    options, words = _mt_options(username)
+
+    def change(meeting):
+        turn = next((t for t in meeting["turns"] if t[0] == body.get("start")), None)
+        if turn is None:
+            raise _MtError("This passage has just changed. Try again.")
+        if "text" in body:
+            text = body["text"].strip() if isinstance(body["text"], str) else ""
+            if len(text) > 20000:
+                raise _MtError("This is too long.")
+            new = _mt_fixes(turn[3], text) if options["learn"] else []
+            if not text:
+                meeting["turns"].remove(turn)
+            else:
+                turn[3] = text
+            if new:
+                _mt_save_options(username, options, _mt_learn(words, new))
+                for other in meeting["turns"]:
+                    if other is not turn:
+                        other[3] = _mt_fix(other[3], new)
+        if "person" in body:
+            number = body["person"]
+            if number == 0:
+                number = max([p["id"] for p in meeting["people"]] + [0]) + 1
+                meeting["people"].append({"id": number, "name": _mt_word(body.get("name"), 60), "voice": None})
+            _mt_person(meeting, number)
+            if turn[2] != number:
+                if turn[2] is not None:
+                    meeting["corrections"].append({"from": turn[2], "to": number, "same": False, "start": turn[0], "end": turn[1], "alike": None})
+                turn[2] = number
+    _mt_change(body.get("id"), change, username)
+    return _mt_show(_mt_get(body.get("id")))
+
+
+def _mt_do_again(u, body):
+    """Writes everything down again, or goes on where it stopped."""
+    username, expected = u["username"], _mt_expected(body)
+
+    def change(meeting):
+        if not _mt_options(username)[0]["ear"]:
+            raise _MtError("First choose what writes down your meetings, in the options.")
+        if meeting["state"] in ("records", "waits", "sound", "comes") or meeting["id"] in _mt_now:
+            raise _MtError("NOIR is already working on it.")
+        if not _mt_sound(meeting["id"]).is_file() and not any((_mt_folder(meeting["id"]) / n).is_file() for n in ("raw", "sound.pcm")):
+            raise _MtError("The sound of this meeting is gone.")
+        meeting.update(state="waits", problem="", expected=expected)
+    _mt_change(body.get("id"), change, username)
+    _mt_wake.set()
+
+
+def _mt_do_halt(u, body):
+    key = _mt_get(body.get("id"), u["username"])["id"]
+    if key in _mt_now:
+        _mt_now[key]["stop"].set()
+    else:
+        _mt_change(key, lambda m: m.update(state="stopped" if m["state"] == "waits" else m["state"]))
+
+
+def _mt_do_delete(u, body):
+    _mt_delete(_mt_get(body.get("id"), u["username"])["id"], body.get("only_sound") is True)
+
+
+def _mt_do_settings(u, body):
+    username = u["username"]
+    options, words = _mt_options(username)
+    new = _mt_check_options(options, body)
+    if new["ear"] and new["ear"] != options["ear"] and "model" not in body:
+        new["model"] = ""
+    if new["ear"] not in ("", options["ear"]) and not re.fullmatch(r"local:(parakeet|sense|qwen3)|whisper:[\w.-]+|cloud:(%s)|own" % "|".join(_MT_CLOUD), new["ear"]):
+        raise _MtError("There is no such model.")
+    key, service = body.get("key"), new["ear"].partition(":")[2] if new["ear"].startswith("cloud:") else "meetings" if new["ear"] == "own" else None
+    if isinstance(key, str) and key.strip() and service:
+        key = key.strip()
+        if len(key) > 500 or not key.isascii() or not key.isprintable():
+            raise _MtError("This does not look like an API key.")
+        if service != "meetings" and _family_source(username)[1]:
+            raise _MtError("Your account uses the keys of the owner.")
+        set_setting("model_key_" + service, key, username)
+    if new["ear"] == "own" and username != DAEMON_OWNER and new["url"] and _custom_base_blocked(new["url"]):
+        raise _MtError("Only the owner can use servers in the local network.")
+    if new["ear"] == "own" and new["url"] != options["url"] and not (isinstance(key, str) and key.strip()):
+        set_setting("model_key_meetings", "", username)       # a saved key never goes to another address
+    _mt_save_options(username, new, words)
+    return _mt_settings_view(u) | {"would_delete": len(_mt_old(username, new, time.time())) if body.get("ask") else 0}
+
+
+def _mt_do_ask_tidy(u, body):
+    """How many meetings new rules would delete right now, so that the page can ask first."""
+    options = _mt_check_options(_mt_options(u["username"])[0], body)
+    return {"count": len(_mt_old(u["username"], options, time.time())), "text": options["delete_text"]}
+
+
+def _mt_do_forget(u, body):
+    username = u["username"]
+    if "voice" in body:
+        with _gr_db() as db:
+            db.execute("DELETE FROM meeting_voices WHERE id=? AND username=?", (str(body["voice"]), username))
+    else:
+        options, words = _mt_options(username)
+        _mt_save_options(username, options, [w for w in words if w[0] != body.get("word")])
+    return _mt_settings_view(u)
+
+
+def _mt_do_load(u, body):
+    if not _mt_admin(u):
+        raise _MtError("Only an admin can download models.")
+    _mt_load(body.get("what"))
+    return _mt_settings_view(u)
+
+
+_MT_ACTIONS = {"start": _mt_do_start, "stop": _mt_do_stop, "mark": _mt_do_mark, "rename": _mt_do_rename, "keep": _mt_do_keep, "person": _mt_do_person,
+               "merge": _mt_do_merge, "turn": _mt_do_turn, "again": _mt_do_again, "halt": _mt_do_halt, "delete": _mt_do_delete, "settings": _mt_do_settings,
+               "tidy": _mt_do_ask_tidy, "forget": _mt_do_forget, "load": _mt_do_load}
+
+
+WEB_UI_MEETINGS = r'''<!DOCTYPE html>
+<html lang="en" data-theme="neon"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/mara/">
+<title>NOIR // Meetings</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
+''' + HELP_CSS + r'''<style>
+body{min-height:100dvh;display:flex;flex-direction:column}.hide{display:none!important}
+header{display:flex;gap:12px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);z-index:3}
+header a{color:var(--dim);text-decoration:none;font-size:14px}header b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+main{flex:1;width:100%;max-width:820px;margin:0 auto;padding:16px 16px 60px}
+button,.btn{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:9px 14px;font:inherit;font-size:14px;cursor:pointer;min-height:42px;text-decoration:none;display:inline-flex;align-items:center;gap:8px}
+button.main,.btn.main{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}button.bad{border-color:#ff5c6c;color:#ff5c6c}
+button:disabled{opacity:.5;cursor:default}:is(button,.btn,input,textarea,select,summary,a,.t):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input[type=text],input[type=number],input[type=password],input[type=search],textarea,select{width:100%;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;font:inherit;font-size:16px}
+input[type=checkbox],input[type=radio]{accent-color:var(--accent);width:18px;height:18px;flex:none;margin-top:3px}
+label.f{display:block;margin:14px 0 5px;font-size:13px;color:var(--dim)}label.c{display:flex;gap:10px;align-items:flex-start;margin:10px 0;font-size:14.5px;cursor:pointer}label.c small,.hint{color:var(--dim);font-size:12.5px;display:block}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}.err{color:#ff5c6c;font-size:14px;margin:8px 0}.err:empty{display:none}
+.g{display:flex;gap:12px;align-items:center;width:100%;text-align:left;margin:8px 0;padding:14px}.g span{flex:1;min-width:0}.g small{color:var(--dim);display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar{height:4px;border-radius:2px;background:var(--border);overflow:hidden;margin:8px 0}.bar i{display:block;height:100%;background:var(--accent);width:0;transition:width .4s}
+audio{width:100%;margin:6px 0;height:44px}#stick{position:sticky;top:63px;background:var(--bg);z-index:2;padding-bottom:6px;border-bottom:1px solid var(--border)}
+.t{display:grid;grid-template-columns:54px 1fr;gap:2px 10px;padding:9px 8px;border-radius:10px;margin:2px 0}.t:hover{background:var(--surface)}.t.now{background:var(--glow);box-shadow:inset 3px 0 var(--accent)}
+.t time{color:var(--dim);font-size:12.5px;padding-top:3px;cursor:pointer;background:none;border:0;min-height:0;text-align:left}.t .who{font-weight:600;font-size:13.5px;background:none;border:0;padding:2px 0;min-height:0;justify-self:start;border-radius:4px}
+.t p{grid-column:2;margin:0;font-size:15.5px;overflow-wrap:anywhere;cursor:text}.t textarea{grid-column:2}.mark{color:var(--accent2);font-size:13px;margin:6px 8px}
+#clock{font-size:44px;font-variant-numeric:tabular-nums;margin:0}#meter{display:flex;gap:3px;align-items:flex-end;height:44px;margin:10px 0}#meter i{flex:1;max-width:9px;background:var(--accent);border-radius:3px;height:4px}
+.rec{display:inline-block;width:11px;height:11px;border-radius:50%;background:#ff5c6c;animation:p 1.4s infinite}@keyframes p{50%{opacity:.25}}@media (prefers-reduced-motion:reduce){.rec{animation:none}}
+section{border:1px solid var(--border);border-radius:14px;padding:14px 16px;margin:14px 0;background:var(--surface)}section h2{margin:0 0 6px}section input,section select{background:var(--bg)!important}
+.o{border-top:1px solid var(--border);padding:10px 0}.o:first-of-type{border-top:0}.o .row{margin:6px 0 0 28px}.tag{border:1px solid var(--accent);color:var(--accent);border-radius:8px;font-size:11.5px;padding:1px 7px;margin-left:6px;white-space:nowrap}
+dialog{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:14px;padding:18px;max-width:min(520px,94vw);width:100%;margin:auto;max-height:88dvh;overflow:auto}dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{margin-top:0}
+</style></head><body>
+<header><a href="." id="back">&larr; Chat</a><b id="title">Meetings</b><button id="opt">Options</button></header>
+<main id="list"><p class="hint" style="font-size:14px">NOIR writes down who said what, in a meeting that you record here or in a recording that you have. <a href="help/meetings">How it works</a></p>
+<p class="err" id="lErr" role="alert"></p>
+<div class="row"><button class="main" id="rec">Record a meeting</button><button id="add">Add a recording</button><input type="file" id="file" accept="audio/*,video/*,.m4a,.mp3,.ogg,.opus,.wav,.flac,.mkv,.mp4,.webm" hidden></div>
+<div id="up" class="hide"><span class="hint" id="upText"></span><div class="bar"><i id="upBar"></i></div></div>
+<input type="search" id="find" placeholder="Search meetings" aria-label="Search meetings" class="hide"><div id="all"></div><p class="hint" style="margin-top:28px">__NOIR_VER__</p></main>
+<main id="live" class="hide"><p><span class="rec" id="dot"></span> <span id="lState">Recording</span></p><p id="clock">0:00</p><div id="meter" aria-hidden="true"></div>
+<p class="err" id="rErr" role="alert"></p><div class="row"><button class="main" id="stop">Stop and save</button><button id="pause">Pause</button><button id="mark">Mark this moment</button></div>
+<p class="hint">Keep this page open. If the browser may, it keeps the screen on.</p><div id="liveText" aria-live="polite"></div></main>
+<main id="one" class="hide"><p class="err" id="oErr" role="alert"></p><p class="hint" id="oInfo"></p><div id="work"></div>
+<div id="stick"><audio id="play" controls preload="metadata"></audio><input type="search" id="look" placeholder="Search in the text" aria-label="Search in the text"></div>
+<div id="tools" class="row"></div><div id="text"></div></main>
+<main id="set" class="hide"></main>
+<dialog id="dlg"></dialog>
+<script>
+const $=i=>document.getElementById(i),STAGE={prepare:'Getting ready…',clean:'Removing noise…',voices:'Telling the voices apart…',text:'Writing down the words…',finish:'Finishing…'};
+const COLOR=['#00c8e6','#ff5fa8','#ffb020','#6fd46f','#b58cff','#ff8a5c','#5ca8ff','#e0d050'];
+let view='list',cur=null,m=null,poll=0,S=null,R=null,shown='';
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function btn(x,f,c){const b=el('button',c||'',x);b.type='button';b.onclick=f;return b}
+const clock=ms=>{const s=Math.floor(ms/1000),h=Math.floor(s/3600),p=n=>String(n).padStart(2,'0');return h?h+':'+p(Math.floor(s/60)%60)+':'+p(s%60):Math.floor(s/60)+':'+p(s%60)};
+const size=n=>n>1e9?(n/1e9).toFixed(1)+' GB':Math.round(n/1e6)+' MB',name=(m,w)=>{const p=m.people.find(p=>p.id===w);return p?p.name||'Person '+w:''},color=w=>COLOR[(w-1)%COLOR.length];
+const title=m=>m.title||'Meeting, '+new Date(m.started*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'});
+async function api(p,b){const r=await fetch('api/meetings'+(p?'/'+p:''),Object.assign({credentials:'same-origin'},b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{}));
+ if(r.status===401){location.href='login';throw Error('Signed out.')}const d=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(Error(d.error||'That did not work.'),{status:r.status});return d}
+function show(w){view=w;clearTimeout(poll);for(const x of ['list','live','one','set'])$(x).classList.toggle('hide',x!==w);$('opt').classList.toggle('hide',w!=='list');$('back').textContent=w==='list'?'← Chat':'← Meetings';if(w!=='one')$('play').pause();scrollTo(0,0)}
+function ask(head,body,buttons){const d=$('dlg');d.textContent='';d.append(el('h2','',head));for(const x of [].concat(body))d.append(typeof x==='string'?el('p','',x):x);const e=el('p','err');e.setAttribute('role','alert');const r=el('div','row');
+ for(const [text,run,c] of buttons){const b=btn(text,async()=>{b.disabled=true;try{if(run)await run();d.close()}catch(x){e.textContent=x.message}b.disabled=false},c);r.append(b)}d.append(e,r);d.showModal();return d}
+const field=(text,input)=>{const l=el('label','f',text);input.id='f'+Math.random().toString(36).slice(2);l.htmlFor=input.id;const b=el('div');b.append(l,input);return b};
+const tick=(text,small,on,run,type,group)=>{const l=el('label','c'),i=el('input');i.type=type||'checkbox';if(group)i.name=group;i.checked=!!on;i.onchange=()=>run(i.checked,i);const s=el('span','',text);if(small)s.append(el('small','',small));l.append(i,s);l.box=i;return l};
+$('back').onclick=e=>{if(view==='list')return;e.preventDefault();if(view==='live'){if(R)return $('rErr').textContent='First stop the recording.'}location.hash='';home()};
+addEventListener('beforeunload',e=>{if(R)e.preventDefault()});
+
+// --- All meetings ---
+let all=[];
+async function home(){show('list');$('title').textContent='Meetings';try{const d=await api('');all=d.meetings;S=S||null;$('lErr').textContent='';drawAll(d.ready)}catch(e){$('lErr').textContent=e.message;return}
+ if(view==='list'&&all.some(m=>['works','waits','records','comes','sound'].includes(m.state)))poll=setTimeout(home2,3000)}
+async function home2(){try{const d=await api('');if(view!=='list')return;all=d.meetings;drawAll(d.ready)}catch(e){}if(view==='list'&&all.some(m=>['works','waits','records','comes','sound'].includes(m.state)))poll=setTimeout(home2,3000)}
+function stateText(m){return m.state==='works'?(STAGE[m.stage]||'')+(m.done?' '+Math.round(m.done*100)+'%':''):({waits:'Waiting',sound:'Saving the sound…',records:'Recording',comes:'Arriving…',stopped:'Stopped before the end',new:'Not written down yet'})[m.state]||''}
+function drawAll(ready){const box=$('all');box.textContent='';const q=$('find').value.toLowerCase();$('find').classList.toggle('hide',all.length<6);
+ if(!ready){const s=el('section');s.append(el('h2','','First choose what writes'),el('p','','A model on this server, a service, or a server of your own.'));const r=el('div','row');r.append(btn('Choose',()=>options(),'main'));s.append(r);box.append(s)}
+ if(!all.length)box.append(el('p','hint','No meetings yet.'));
+ for(const m of all){const who=Array.isArray(m.people)?m.people.join(', '):m.people?m.people+(m.people===1?' person':' people'):'';if(q&&!(title(m)+who+m.text).toLowerCase().includes(q))continue;
+  const b=btn('',()=>open_(m.id),'g'),s=el('span','',title(m));s.append(el('small','',[m.title?new Date(m.started*1000).toLocaleDateString():'',m.length?clock(m.length):'',who,stateText(m)].filter(Boolean).join(' · ')));if(m.text)s.append(el('small','',m.text));b.append(s);box.append(b)}}
+$('find').oninput=()=>drawAll(true);$('opt').onclick=()=>options();
+
+// --- Recording ---
+$('rec').onclick=()=>{if(!navigator.mediaDevices||!window.MediaRecorder)return ask('No microphone',['Browsers only allow the microphone on pages with HTTPS or on localhost. A recording that you already have can be added on any page.'],[['Close']]);
+ const t=el('input');t.type='text';t.maxLength=200;const mic=el('select');mic.append(new Option('Standard microphone',''));navigator.mediaDevices.enumerateDevices().then(l=>{for(const d of l)if(d.kind==='audioinput'&&d.deviceId&&d.deviceId!=='default')mic.append(new Option(d.label||'Microphone '+mic.length,d.deviceId));mic.value=localStorage.getItem('noir-mic')||'';if(mic.selectedIndex<0)mic.value=''}).catch(()=>{});
+ ask('Does everybody know?',['In many places everybody has to agree before a conversation is recorded. Please ask first.',field('Title (optional)',t),field('Microphone',mic)],[['Everybody agrees',async()=>{localStorage.setItem('noir-mic',mic.value);await record(t.value,mic.value)},'main'],['Cancel']])};
+async function record(name,mic){let stream;try{stream=await navigator.mediaDevices.getUserMedia({audio:Object.assign({channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:true},mic?{deviceId:{exact:mic}}:{})})}catch(e){throw Error(e.name==='NotAllowedError'?'The browser does not let this page use the microphone.':'The microphone cannot be used: '+e.message)}
+ const type=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus'].find(t=>MediaRecorder.isTypeSupported(t))||'';let d;try{d=await api('start',{title:name})}catch(e){stream.getTracks().forEach(t=>t.stop());throw e}
+ const r=R={id:d.id,stream,queue:[],sent:0,ms:0,since:Date.now(),busy:false,over:false,m:null};r.rec=new MediaRecorder(stream,Object.assign({audioBitsPerSecond:48000},type?{mimeType:type}:{}));
+ r.rec.ondataavailable=e=>{if(e.data.size){r.queue.push(e.data);push(r)}};r.rec.onerror=()=>{$('rErr').textContent='The browser stopped the recording.';stop()};stream.getAudioTracks()[0].onended=()=>{if(R===r){$('rErr').textContent='The microphone is gone.';stop()}};r.rec.start(3000);
+ const c=r.sound=new AudioContext(),a=c.createAnalyser();a.fftSize=64;c.createMediaStreamSource(stream).connect(a);const v=new Uint8Array(24);$('meter').textContent='';for(let i=0;i<24;i++)$('meter').append(el('i'));
+ (function draw(){if(R!==r)return;a.getByteFrequencyData(v);[...$('meter').children].forEach((b,i)=>b.style.height=4+v[i]*0.155+'px');requestAnimationFrame(draw)})();
+ r.lock=()=>navigator.wakeLock&&document.visibilityState==='visible'&&navigator.wakeLock.request('screen').then(l=>r.wake=l).catch(()=>{});r.lock();document.addEventListener('visibilitychange',r.lock);
+ r.timer=setInterval(()=>{$('clock').textContent=clock(now(r));if(!r.queue.length&&Date.now()-(r.last||0)>30000)beat(r)},500);
+ $('rErr').textContent='';$('liveText').textContent='';shown='';$('pause').textContent='Pause';$('lState').textContent='Recording';$('stop').disabled=false;$('title').textContent=name||'Recording';show('live');if(d.live){$('liveText').append(el('p','hint','The first words appear after about half a minute.'));along(r)}}
+const now=r=>r.ms+(r.since?Date.now()-r.since:0);
+async function send(r,b){const q=await fetch('api/meetings/sound?id='+r.id+'&at='+r.sent,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/octet-stream'},body:b});if(q.status===410)throw Object.assign(Error('The server closed this recording.'),{gone:true});if(!q.ok)throw Error('HTTP '+q.status);r.last=Date.now();return(await q.json()).size}
+async function beat(r){r.last=Date.now();try{await send(r,new Blob([]))}catch(e){}}
+async function push(r){if(r.busy)return;r.busy=true;while(r.queue.length){const b=r.queue[0];try{const n=await send(r,b);if(n===r.sent+b.size||n===r.sent){if(n===r.sent&&b.size)throw Error('not taken')}else throw Object.assign(Error('The recording on the server does not fit.'),{gone:true});r.sent=n;r.queue.shift();if($('rErr').dataset.net){$('rErr').textContent='';delete $('rErr').dataset.net}}
+ catch(e){if(e.gone){r.queue=[];r.lost=true;$('rErr').textContent=e.message;break}$('rErr').textContent='The server cannot be reached. The recording goes on and is sent as soon as possible.';$('rErr').dataset.net=1;await new Promise(f=>setTimeout(f,3000));try{r.sent=await fix(r,b)}catch(x){}}}r.busy=false;if(r.done)r.done()}
+async function fix(r,b){const n=(await api(r.id)).size;if(n===r.sent+b.size)r.queue.shift();return n===undefined?r.sent:n}
+$('pause').onclick=()=>{const r=R;if(!r)return;if(r.since){r.ms=now(r);r.since=0;r.rec.pause();$('pause').textContent='Go on';$('lState').textContent='Paused'}else{r.since=Date.now();r.rec.resume();$('pause').textContent='Pause';$('lState').textContent='Recording'}$('dot').classList.toggle('hide',!r.since)};
+$('mark').onclick=async()=>{const r=R;if(!r)return;try{await api('mark',{id:r.id,at:Math.round(now(r))});$('mark').textContent='Marked ✓';setTimeout(()=>$('mark').textContent='Mark this moment',1500)}catch(e){$('rErr').textContent=e.message}};
+$('stop').onclick=()=>stop();
+async function stop(){const r=R;if(!r||r.over)return;r.over=true;$('stop').disabled=true;$('lState').textContent='Saving…';if(r.rec.state!=='inactive')await new Promise(f=>{r.rec.onstop=f;r.rec.stop()});r.stream.getTracks().forEach(t=>t.stop());clearInterval(r.timer);
+ while((r.queue.length||r.busy)&&!r.lost)await new Promise(f=>setTimeout(f,300));document.removeEventListener('visibilitychange',r.lock);if(r.wake)r.wake.release();r.sound.close();try{await api('stop',{id:r.id})}catch(e){}R=null;$('dot').classList.remove('hide');open_(r.id)}
+async function along(r){while(R===r){try{const d=await api(r.id);if(R!==r)break;if(d.problem)$('rErr').textContent='NOIR cannot write along right now: '+d.problem+' The recording goes on, and the text is written afterwards.';if(d.turns.length&&!busyText()){m=d;turns($('liveText'),d)}}catch(e){}await new Promise(f=>setTimeout(f,3000))}}
+
+// --- Adding a recording ---
+$('add').onclick=()=>$('file').click();
+$('file').onchange=()=>{const f=$('file').files[0];$('file').value='';if(!f)return;$('up').classList.remove('hide');$('upText').textContent='Sending '+f.name;$('lErr').textContent='';const x=new XMLHttpRequest();
+ x.open('POST','api/meetings/add?title='+encodeURIComponent(f.name.replace(/\.[^.]*$/,'').slice(0,200))+'&at='+f.lastModified);x.setRequestHeader('Content-Type','application/octet-stream');x.upload.onprogress=e=>$('upBar').style.width=100*e.loaded/e.total+'%';
+ x.onloadend=()=>{$('up').classList.add('hide');let d={};try{d=JSON.parse(x.responseText)}catch(e){}if(x.status===200)open_(d.id);else $('lErr').textContent=d.error||'The file could not be sent.'};x.send(f)};
+
+// --- One meeting ---
+function open_(id){cur=id;location.hash=id;m=null;shown='';$('text').textContent='';$('tools').textContent='';$('work').textContent='';$('oInfo').textContent='';$('look').value='';$('stick').classList.add('hide');$('play').removeAttribute('src');show('one');load()}
+async function load(){clearTimeout(poll);const id=cur;try{const d=await api(id);if(cur!==id||view!=='one')return;m=d;draw()}catch(e){if(e.status===404){location.hash='';return home()}$('oErr').textContent=e.message}
+ if(view==='one'&&(!m||!['done','new','stopped'].includes(m.state)))poll=setTimeout(load,2500)}
+const busyText=()=>!!document.querySelector('.t textarea')||$('dlg').open;
+function draw(){$('title').textContent=title(m);$('oErr').textContent=m.state==='stopped'||m.state==='new'?m.problem:'';$('oInfo').textContent=[new Date(m.started*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'}),m.length?clock(m.length):'',m.people.length?m.people.length+(m.people.length===1?' person':' people'):'',m.by?'written by '+m.by:''].filter(Boolean).join(' · ');
+ const w=$('work'),going=['works','waits','comes','sound','records'].includes(m.state);w.textContent='';if(going){w.append(el('p','',stateText(m)));const b=el('div','bar'),i=el('i');i.style.width=100*(m.done||0)+'%';b.append(i);w.append(b);if(m.state==='works'||m.state==='waits'){const r=el('div','row');r.append(btn('Stop for now',()=>act('halt')));w.append(r,el('p','hint','You can leave this page. NOIR goes on.'))}}
+ else if(m.state!=='done'){const r=el('div','row');r.append(btn(m.state==='stopped'?'Go on':'Write it down',()=>again(m.state==='stopped'),'main'));if(m.state==='stopped')w.append(el('p','hint','What is done was kept.'));w.append(r)}
+ $('stick').classList.toggle('hide',!m.sound);const src='api/meetings/'+m.id+'/sound';if(m.sound&&$('play').getAttribute('src')!==src)$('play').src=src;
+ const t=$('tools');t.textContent='';if(m.turns.length&&!going){t.append(btn('Ask your AI about it',askAi,'main'));const s=el('select');s.style.width='auto';s.setAttribute('aria-label','Save as');s.append(new Option('Save as…',''),new Option('Markdown','md'),new Option('Text','txt'),new Option('Subtitles','srt'));if(m.sound)s.append(new Option('Sound','m4a'));s.onchange=()=>{const a=el('a');a.href='api/meetings/'+m.id+(s.value==='m4a'?'/sound':'/text.'+s.value);a.download=title(m).replace(/[\/\\:]/g,'-')+'.'+s.value;document.body.append(a);a.click();a.remove();s.value=''};t.append(s)}
+ t.append(btn('Rename',()=>{const i=el('input');i.type='text';i.maxLength=200;i.value=m.title;ask('Rename',[i],[['Save',()=>act('rename',{title:i.value}),'main'],['Cancel']])}));
+ if(m.sound&&m.state==='done')t.append(btn('Write it down again',()=>again(false)));t.append(btn('Delete…',()=>{const x=[['Everything',async()=>{await api('delete',{id:m.id});location.hash='';home()},'bad']];if(m.sound&&m.turns.length)x.push(['Only the sound',()=>act('delete',{only_sound:true})]);ask('Delete this meeting?',['Without the sound you cannot listen or have it written down again.'],[...x,['Cancel']])}));
+ if(!going)t.append(tick('Never delete automatically','',m.kept,on=>act('keep',{keep:on})));if(!busyText())turns($('text'),m);if(m.state==='done'&&!m.turns.length)$('text').append(el('p','hint','Nobody can be heard in this recording.'))}
+async function act(what,more){await api(what,Object.assign({id:m.id},more||{}));if(view==='one')await load()}
+function again(goOn){if(goOn)return act('again',{expected:m.expected}).catch(e=>$('oErr').textContent=e.message);const n=el('input');n.type='number';n.min=1;n.max=50;n.value=m.expected||'';ask('Write it down'+(m.turns.length?' again':''),[m.turns.length?'NOIR listens to the whole recording once more and replaces this text, with your corrections. An online service may cost money again.':'This can take a while. You can leave the page meanwhile.',field('How many people spoke? (optional)',n)],[['Start',()=>act('again',{expected:n.value?+n.value:null}),'main'],['Cancel']])}
+function turns(box,m){const key=JSON.stringify([m.turns,m.people,m.marks]);if(key===shown&&box.childElementCount)return;shown=key;const low=box===$('liveText')&&innerHeight+scrollY>document.body.scrollHeight-120;box.textContent='';let k=0;
+ const mark=ms=>{const p=el('p','mark','⚑ '+clock(ms)+' You marked this moment');box.append(p)};
+ for(const t of m.turns){while(k<m.marks.length&&m.marks[k]<t[0])mark(m.marks[k++]);const d=el('div','t');d.start=t[0];d.end=t[1];d.words=(name(m,t[2])+' '+t[3]).toLowerCase();const c=el('button','',clock(t[0]));c.title='Play from here';c.style.cssText='background:none;border:0;padding:0;min-height:0;color:var(--dim);font-size:12.5px;align-self:start;margin-top:4px';c.onclick=()=>{if(m.sound){$('play').currentTime=t[0]/1000;$('play').play()}};d.append(c);
+  if(t[2]!=null){const w=btn(name(m,t[2]),()=>person(m,t),'who');w.style.color=color(t[2]);w.title='Who is it?';d.append(w)}const p=el('p','',t[3]);p.title='Correct the text';p.tabIndex=0;p.setAttribute('role','button');p.onclick=()=>edit(m,t,d,p);p.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();edit(m,t,d,p)}};d.append(p);box.append(d)}while(k<m.marks.length)mark(m.marks[k++]);look();if(low)scrollTo(0,document.body.scrollHeight)}
+function edit(m,t,d,p){if(getSelection().toString())return;const a=el('textarea');a.value=t[3];a.rows=Math.min(12,2+t[3].length/60);a.setAttribute('aria-label','Text');const r=el('div','row');r.style.gridColumn=2;const end=()=>{a.remove();r.remove();p.classList.remove('hide')};
+ r.append(btn('Save',async()=>{try{const n=await api('turn',{id:m.id,start:t[0],text:a.value});end();redraw(n)}catch(e){(view==='live'?$('rErr'):$('oErr')).textContent=e.message;end()}},'main'),btn('Cancel',end));p.classList.add('hide');d.append(a,r);a.focus()}
+function redraw(n){if($('dlg').open)$('dlg').close();m=n;shown='';if(view==='live')turns($('liveText'),n);else draw()}
+function person(m,t){const id=t[2],p=m.people.find(p=>p.id===id),i=el('input');i.type='text';i.maxLength=60;i.value=p.name;const rem=tick('Remember this voice','NOIR then recognizes this person in later recordings. How the voice sounds is stored encrypted, only on this server.',!!p.voice,()=>{}),parts=[field('Name',i)];if(p.said)parts.push(el('p','hint','They said this name themselves.'));parts.push(rem);
+ const s=el('select');s.append(new Option('Someone else…',''));for(const o of m.people)if(o.id!==id)s.append(new Option(name(m,o.id),o.id));s.append(new Option('Someone new','0'));const all=tick('Everything that '+name(m,id)+' said','',false,()=>{},'radio','which'),one=tick('Only this passage','',true,()=>{},'radio','which'),more=el('div','hide');more.append(all,one);s.onchange=()=>{more.classList.toggle('hide',!s.value);all.classList.toggle('hide',s.value==='0');if(s.value==='0')one.box.checked=true};parts.push(field('It was someone else',s),more);
+ const d=ask('Who is it?',parts,[['Save',async()=>{let to=s.value;if(to!==''){if(all.box.checked)await api('merge',{id:m.id,person:id,to:+to});else await api('turn',{id:m.id,start:t[0],person:+to})}else await api('person',{id:m.id,person:id,name:i.value,remember:rem.box.checked&&!(p.voice&&p.name===i.value)});redraw(await api(m.id))},'main'],['Cancel']]);i.focus()}
+function look(){const q=$('look').value.trim().toLowerCase();for(const d of $('text').children)if(d.words!==undefined)d.classList.toggle('hide',!!q&&!d.words.includes(q))}
+$('look').oninput=look;$('play').ontimeupdate=()=>{const n=$('play').currentTime*1000;for(const d of $('text').children)if(d.words!==undefined)d.classList.toggle('now',!$('play').paused&&n>=d.start&&n<d.end)};
+async function askAi(){try{const r=await fetch('api/meetings/'+m.id+'/text.md',{credentials:'same-origin'});if(!r.ok)throw Error('That did not work.');sessionStorage.setItem('noir-ask',JSON.stringify({name:title(m).replace(/[\/\\:]/g,'-').slice(0,80)+'.md',file:await r.text(),text:'Sum up this meeting: the most important points, decisions, tasks with the names of who does them, and open questions.'}));location.href='.'}catch(e){$('oErr').textContent=e.message}}
+
+// --- Options ---
+async function options(){show('set');$('title').textContent='Options for meetings';try{S=await api('settings');drawSet()}catch(e){$('set').textContent=e.message}}
+async function save(change){try{S=await api('settings',change);drawSet()}catch(e){const old=$('sErr');if(old){old.textContent=e.message;old.scrollIntoView({block:'center'})}}}
+function group(head,hint){const s=el('section');s.append(el('h2','',head));if(hint)s.append(el('p','hint',hint));$('set').append(s);return s}
+function loader(what,x){const r=el('div','row'),l=S.loads[what];if(l&&!l.error){r.append(el('span','hint',l.size?'Downloading, '+Math.floor(100*Math.min(l.done,l.size)/l.size)+'%':'Installing…'))}else{if(S.admin)r.append(btn('Download '+(x.size?size(x.size):''),async()=>{try{S=await api('load',{what});drawSet()}catch(e){$('sErr').textContent=e.message}}));else r.append(el('span','hint','An admin of this server can download it.'));if(l&&l.error)r.append(el('span','err',l.error))}return r}
+function drawSet(){clearTimeout(poll);const o=S.options,box=$('set'),y=scrollY;box.textContent='';const err=el('p','err');err.id='sErr';err.setAttribute('role','alert');box.append(err);
+ let g=group('On this server','The sound stays here.');for(const x of S.ears.local){const d=el('div','o');const c=tick(x.title,x.note,o.ear===x.id,()=>save({ear:x.id}),'radio','ear');c.box.disabled=!x.ready;if(x.id.startsWith('local:parakeet')||x.id.includes('large-v3-turbo'))c.lastChild.firstChild.after(el('span','tag','Recommended'));d.append(c);if(!x.ready)d.append(loader(x.load||x.id.slice(6),x));g.append(d)}
+ g=group('Online services','The whole recording is sent to the service, which costs money there.');for(const x of S.ears.cloud){const d=el('div','o'),on=o.ear==='cloud:'+x.id;d.append(tick(x.title,(x.voices?'Tells voices apart itself. ':'')+'Best for meetings: '+x.models[0]+(x.ready?'':'. Needs an API key'),on,()=>x.ready?save({ear:'cloud:'+x.id}):key(x),'radio','ear'));
+  if(on){const r=el('div','row'),s=el('input');s.type='text';s.setAttribute('list','models');s.value=o.model||x.models[0];s.setAttribute('aria-label','Model');s.style.maxWidth='320px';const l=el('datalist');l.id='models';for(const n of x.models)l.append(new Option(n));s.onchange=()=>save({model:s.value===x.models[0]?'':s.value});r.append(s,l);if(!S.family)r.append(btn('Other key',()=>key(x)));d.append(r);if(s.value.endsWith('-diarize'))d.append(el('p','hint','OpenAI switches this model off on February 26, 2027.'))}g.append(d)}
+ g=group('Your own server','Anything that works like OpenAI, such as Speaches, LocalAI or the server of whisper.cpp, also on a computer with a strong graphics card.');g.append(tick('Use '+(o.url||'my own server'),o.url?o.model||'whisper-1':'',o.ear==='own',()=>o.url?save({ear:'own'}):own(),'radio','ear'));const r1=el('div','row');r1.append(btn(o.url?'Change':'Set up',own));g.append(r1);
+ g=group('Who said what');const v=S.extras.voices;for(const [id,a,b] of [['auto','Automatic','The online service if it can, otherwise this server'],['here','Always this server','Also with an online service'],['off','Do not tell voices apart','Only the words']])g.append(tick(a,b,o.voices===id,()=>save({voices:id}),'radio','voices'));
+ if(!v.ready&&o.voices!=='off'){const d=el('div','o');d.append(el('p','',v.title),el('p','hint',v.note),loader('voices',v));g.append(d)}
+ g=group('Sound');const n=S.extras.noise,nt=tick('Remove noise','For recordings with a fan, traffic or wind. Turn it off if words are missing. The recording itself stays as it is.',o.clean,on=>save({clean:on}));nt.box.disabled=!n.ready&&!o.clean;g.append(nt);if(!n.ready)g.append(loader('noise',n));g.append(tick('Keep the sound','As a small file, about 14 MB for an hour, to listen again',o.keep_sound,on=>save({keep_sound:on})),tick('Write it down right away','As soon as the recording ends',o.auto,on=>save({auto:on})),tick('Write along while recording','You can correct names and words at once. Turn it off if the server is slow.',o.live,on=>save({live:on})));
+ const lang=el('input');lang.type='text';lang.maxLength=12;lang.placeholder='Automatic';lang.value=o.language;lang.style.maxWidth='200px';lang.onchange=()=>save({language:lang.value.trim()});g.append(field('Language, such as en or de',lang));
+ const c=el('select');for(const [a,b] of [['auto','Automatic'],['cpu','Only the processor'],['gpu','The graphics card']])c.append(new Option(b,a));c.value=o.compute;c.style.maxWidth='260px';c.onchange=()=>save({compute:c.value});g.append(field('Calculate speech with',c),el('p','hint','whisper.cpp uses whatever it was built for: NVIDIA, AMD, Intel or Apple. The other models use the processor'+(S.gpu?' or your NVIDIA card.':', or an NVIDIA card with the package for it.')));if(S.nvidia&&!S.gpu&&S.admin)g.append(S.loads.gpu?loader('gpu',{size:0}):gpu());
+ g=group('Words','If you correct a name or a term, NOIR corrects the same mistake everywhere from then on.');g.append(tick('Learn from corrections','Models that take hints also hear it better.',o.learn,on=>save({learn:on})));for(const w of S.words){const r=el('div','row');r.append(el('span','',w[1]),el('span','hint','instead of “'+w[0]+'”'),btn('Forget',async()=>{S=await api('forget',{word:w[0]});drawSet()}));g.append(r)}
+ g=group('Voices that NOIR knows','A voice is only remembered if you choose that for a person. Ask them first: how someone sounds is personal.');if(!S.voices.length)g.append(el('p','hint','None yet.'));for(const w of S.voices){const r=el('div','row');r.append(el('span','',w.name),el('span','hint','from '+clock(w.heard)+' of speech'),btn('Forget',async()=>{S=await api('forget',{voice:w.id});drawSet()}));g.append(r)}
+ g=group('Clean up automatically');const kl=el('input'),dd=el('input'),u=el('select');kl.type=dd.type='number';kl.min=dd.min=0;kl.max=9999;dd.max=999;kl.placeholder='All';dd.placeholder='Never';kl.value=o.keep_last||'';const months=o.delete_days&&o.delete_days%30===0;dd.value=o.delete_days?months?o.delete_days/30:o.delete_days:'';u.append(new Option('days','1'),new Option('months','30'));u.value=months?'30':'1';kl.style.width=dd.style.width='110px';u.style.width='auto';u.setAttribute('aria-label','Unit');
+ const r2=el('div','row');r2.append(dd,u);g.append(field('Keep only the newest',kl),field('Delete after',dd));dd.after(u);const dt=tick('Also delete the text','Otherwise only the sound goes, and only if there is a text',o.delete_text,()=>{});g.append(dt);const r3=el('div','row');r3.append(btn('Save',async()=>{const w={keep_last:Math.max(0,Math.floor(+kl.value||0)),delete_days:Math.max(0,Math.floor(+dd.value||0))*+u.value,delete_text:dt.box.checked};try{const q=await api('tidy',w);if(!q.count)return save(w);ask('Delete now?',[q.text?'This deletes '+q.count+(q.count===1?' meeting':' meetings')+' with sound and text.':'This deletes the sound of '+q.count+(q.count===1?' meeting. The text stays.':' meetings. The texts stay.')],[['Delete',()=>save(w),'bad'],['Cancel']])}catch(e){$('sErr').textContent=e.message}},'main'));g.append(r3);
+ scrollTo(0,y);if(Object.values(S.loads).some(l=>!l.error))poll=setTimeout(async()=>{try{const n=await api('settings');if(view==='set'&&!$('dlg').open&&!['INPUT','SELECT'].includes((document.activeElement||{}).tagName)){S=n;drawSet()}else if(view==='set')poll=setTimeout(options,3000)}catch(e){}},2000)}
+function gpu(){const r=el('div','row');r.append(btn('Get the package for NVIDIA',async()=>{try{S=await api('load',{what:'gpu'});drawSet()}catch(e){$('sErr').textContent=e.message}}),el('span','hint','Needs CUDA 13 and cuDNN 9 on this server. Large.'));return r}
+const secret=()=>{const i=el('input');i.type='password';i.autocomplete='off';return i};
+function key(x){const i=secret();ask('API key for '+x.title,S.family?['Your account uses the keys of the owner, and there is none for this service.']:[field('API key',i),el('p','hint','It is only stored on this server.')],S.family?[['Close']]:[['Save',async()=>{if(!i.value.trim())throw Error('First enter the key.');S=await api('settings',{ear:'cloud:'+x.id,key:i.value});drawSet()},'main'],['Cancel']]).addEventListener('close',()=>drawSet(),{once:true})}
+function own(){const o=S.options,u=el('input'),n=el('input'),k=secret();u.type=n.type='text';u.value=o.url;u.placeholder='http://192.0.2.10:8000/v1';n.value=o.ear==='own'?o.model:'';n.placeholder='whisper-1';ask('Your own server',[field('Address',u),field('Model',n),field(S.ears.own?'Another API key (optional)':'API key (optional)',k),el('p','hint','NOIR asks it for the time of each sentence. If it cannot say that, NOIR sends the parts one by one.')],[['Use',async()=>{if(!/^https?:\/\/[^\s\/]+/.test(u.value.trim()))throw Error('The address starts with http:// or https://.');S=await api('settings',{ear:'own',url:u.value.trim(),model:n.value.trim(),key:k.value});drawSet()},'main'],['Cancel']]).addEventListener('close',()=>drawSet(),{once:true})}
+if(/^#[0-9a-f]{24}$/.test(location.hash))open_(location.hash.slice(1));else home();
+</script></body></html>'''
+
+
 def main():
     global TLS_SERVED, _TLS_RUNTIME, _TLS_SERVED_CERT
     if "--pack-release" in sys.argv[1:]:
@@ -42652,6 +45012,7 @@ def main():
     _ha_install_gate()
     _p1c_install_dispatch_safety()  # P1-C/F9: no handler bug may leave a client dangling
     _gr_start()
+    _mt_start()
     _vw_clean()
     _f18_start()  # F18 scheduler (daemon thread, never kills boot)
     _f20_init()     # F20 updater dirs (0700)

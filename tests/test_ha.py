@@ -91,7 +91,8 @@ class CopyTest(unittest.TestCase):
         a.ha("leave")
         pair.until(lambda: not a.ha()["on"] and not b.ha()["on"])
         for server in (a, b):
-            self.assertEqual([], server.sql("SELECT name FROM sqlite_master WHERE name LIKE 'ha~_i~_%' ESCAPE '~' OR name='ha_log'"))
+            # "Off" is shown just before the last things of it are taken out.
+            pair.until(lambda: not server.sql("SELECT name FROM sqlite_master WHERE name LIKE 'ha~_i~_%' ESCAPE '~' OR name='ha_log'"))
             self.assertEqual(5, server.sql("SELECT count(*) FROM messages")[0][0])
 
 
