@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.8.6.1",
+  "version": "0.8.7",
   "min_allowed_version": "0.6",
-  "nonce": 41,
-  "released_utc": "2026-12-26T17:09:29Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.6.1/",
+  "nonce": 42,
+  "released_utc": "2026-12-26T19:48:39Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "538d301389ced818ee41f6b725d8c65d3c2219075953cdac7f0d22ca85495906",
-      "bytes": 2840545
+      "sha256": "4951f01f7f5115730e65b7f4a5efcd7500a7a2f94b49e7346ab037681dbe5834",
+      "bytes": 2986492
     }
   ],
-  "notes": "NOIR 0.8.6.1 - import from Kate (Alexandria), version numbers with up to six parts, and the version number the server and the Android app now share. Settings, Export / Import gains Kate (Alexandria): chats keep their titles, order and times; importing the same or a newer file again adds only what is new; memory notes and past tasks go into one memory file, kate-memories.md, and past tasks are history only and never run. Version numbers may now carry six parts, so 0.8.6.1 installs from a 0.7-series server as usual. The published file stays packed: the connectors folder rides inside it. Nonce 41.",
-  "sig": "7sthSqsOXcDd1byCBsOoSxNxfGayJBa/WJTjGRpJXt5tsTKdlTOZm1/hMOWZRfmOoy6pEkMKnqzRdPC0R4Q6CA=="
+  "notes": "NOIR 0.8.7 - Meetings: record one or add a recording, and NOIR writes down who said what, on this server (sherpa-onnx, whisper.cpp), with an online service or your own speech server; media files left out of compaction behind a per-kind switch; face marks hidden everywhere, including while an answer is being written. Version 0.8.7: the server and the Android app share their version numbers. The published file stays packed: the connectors folder rides inside it. Nonce 42.",
+  "sig": "mi94YkV8RBguiC2K6GPEMPmYO86ZaDdh1Ls7HY1jkiQF28OJqX2w5S4JVr6/EXNSeT0Wa9Ud0H+ywJ/FA0c/Dg=="
 }
