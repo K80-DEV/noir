@@ -12295,7 +12295,7 @@ HELP_HOME_ASSISTANT = """
 <h2>Setup</h2>
 <ol>
 <li>In Home Assistant: your profile &rarr; Security &rarr; Long-lived access tokens &rarr; Create token. Copy it, it is shown only once.</li>
-<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.168.1.10:8123</code>, and the token.</li>
+<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.0.2.10:8123</code>, and the token.</li>
 <li>Ask your agent: &ldquo;Which lights are on?&rdquo;</li>
 </ol>
 <h2>What your agent can do</h2>
