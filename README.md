@@ -38,6 +38,10 @@ keeping the lights on.
   can execute on the server or be claimed and run by your phone
 - **Meetings**: record one or add a recording, and NOIR writes down who said what, on
   this server (sherpa-onnx, whisper.cpp), with an online service or your own speech server
+- **Translator**: two people talk in different languages, with the speech model, chat model
+  and voice of your choice
+- **Notebook for long chats**: what must last stays word for word when a chat is summed up,
+  and the agent can look back at everything
 - **Android sync**: two-way conversation sync with the NOIR for Android app —
   branches, attachments and full history, conflict resolution by asking, not
   guessing

@@ -40,7 +40,7 @@ class CompactionTest(unittest.TestCase):
     def test_notes_instead_of_media(self):
         text = self.compact("")
         self.assertIsInstance(text, str)
-        self.assertIn("[USER]\nLook\n\n[Picture: a (1).png (was here, not included)]\n\n[Video: trip.mp4 (was here, not included)]", text)
+        self.assertIn("[USER #1]\nLook\n\n[Picture: a (1).png (was here, not included)]\n\n[Video: trip.mp4 (was here, not included)]", text)
         self.assertIn("Friday", text)
         self.assertNotIn("base64", text)
         # This used to be thousands of letters for each picture.

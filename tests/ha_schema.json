@@ -167,6 +167,21 @@
     "id"
    ]
   ],
+  "chat_notes": [
+   [
+    "by_user",
+    "conv_id",
+    "gone",
+    "id",
+    "kind",
+    "message_id",
+    "text",
+    "ts"
+   ],
+   [
+    "id"
+   ]
+  ],
   "compactions": [
    [
     "conv_id",
@@ -197,6 +212,7 @@
     "guest_id",
     "id",
     "model_override",
+    "notebook",
     "sys_extra",
     "title",
     "updated_at",
