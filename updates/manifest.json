@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7w",
+  "version": "0.8.6.1",
   "min_allowed_version": "0.6",
-  "nonce": 40,
-  "released_utc": "2026-12-26T01:11:38Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7w/",
+  "nonce": 41,
+  "released_utc": "2026-12-26T17:09:29Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.6.1/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "887bedc0c0d14515f47aeadaed24339ff9126da20603e98d1122440efcdb1f07",
-      "bytes": 2837735
+      "sha256": "538d301389ced818ee41f6b725d8c65d3c2219075953cdac7f0d22ca85495906",
+      "bytes": 2840545
     }
   ],
-  "notes": "NOIR 0.7w - one clear layout for every web page, context limits per provider or model, spending limits you choose, and the help written anew. Chat, settings, groups, shares and help use one layout that fits computers, tablets, unfolded phones and foldables. Every provider or model can get its own context limit: the model's limit counts first, then the provider's, then the general window, and it follows you when you switch mid-chat. Spending limits by day and month are off until you turn them on; you choose the amount, whether NOIR stops or only tells you, and the prices it counts with. The help is written anew in plain words and grouped by what you want to do; readers who are signed in see the version on every page, visitors never do. The published file stays packed: the connectors folder rides inside it. Nonce 40.",
-  "sig": "1jGwSnaNPovHf0DUMInl3NqfMP3H84P3C7fePcz8F2glZnRboF95e4qifvN+n+oMxKv1n2AE2mtR6TfN+X6GCQ=="
+  "notes": "NOIR 0.8.6.1 - import from Kate (Alexandria), version numbers with up to six parts, and the version number the server and the Android app now share. Settings, Export / Import gains Kate (Alexandria): chats keep their titles, order and times; importing the same or a newer file again adds only what is new; memory notes and past tasks go into one memory file, kate-memories.md, and past tasks are history only and never run. Version numbers may now carry six parts, so 0.8.6.1 installs from a 0.7-series server as usual. The published file stays packed: the connectors folder rides inside it. Nonce 41.",
+  "sig": "7sthSqsOXcDd1byCBsOoSxNxfGayJBa/WJTjGRpJXt5tsTKdlTOZm1/hMOWZRfmOoy6pEkMKnqzRdPC0R4Q6CA=="
 }
