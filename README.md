@@ -26,6 +26,8 @@ keeping the lights on.
 - **BYOK**: any OpenAI-compatible endpoint (OpenAI, OpenRouter, Featherless,
   Ollama on your own box, …). The website never shows a saved key, and keys are never logged.
   The NOIR app can sync them with your account if you turn that on there and enter your password.
+- **Limits that fit**: a context limit for each provider or model, and spending
+  limits by day and month (off until you turn them on)
 - **Two servers as one** (optional): a second server with a complete copy that
   can take over, a tiny witness for a third device, and updates one after the other
 - **Multi-user with tiers** (owner/admin/user) and per-user memory isolation
@@ -54,7 +56,8 @@ keeping the lights on.
 - **Full encrypted backup and restore** (your password, max reasonable KDF): on a schedule to a
   folder you choose, or by hand; restoring works from the website and undoes itself when it fails
 - **Pull-updater**: signed manifest (Ed25519), stage-before-swap,
-  gold-boot smoke test, automatic pre-update backup — disabled by default
+  gold-boot smoke test, automatic pre-update backup. Security updates are on by default,
+  all other automatic updates are your choice
 - No telemetry. No accounts. No cloud required. The only door is yours.
 
 ## Android client
