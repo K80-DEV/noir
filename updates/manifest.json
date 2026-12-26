@@ -1,17 +1,17 @@
 {
   "schema": 1,
-  "version": "0.7v",
+  "version": "0.7w",
   "min_allowed_version": "0.6",
-  "nonce": 39,
-  "released_utc": "2026-12-25T21:30:20Z",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7v/",
+  "nonce": 40,
+  "released_utc": "2026-12-26T01:11:38Z",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.7w/",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "bc15dedcb2dd47c1e23ebe976e4a9a9c941501d0c892e85815b9ba593a210367",
-      "bytes": 2807874
+      "sha256": "887bedc0c0d14515f47aeadaed24339ff9126da20603e98d1122440efcdb1f07",
+      "bytes": 2837735
     }
   ],
-  "notes": "NOIR 0.7v - long tasks, answers that do not stop halfway, and updates that wait. Automatic updates wait for answers, tasks, loops, group answers, background commands, downloads and backups, and look once more right before the swap; a long task holds updates back for one day at most. Long tasks: Work until it is done - the AI keeps notes and goes on step by step, stops and asks when it needs you, after three steps in a row did nothing, or at your limit (up to 1,000 steps and 720 hours); Go on continues; you get a notification when it is finished or waits. An answer that hits the output limit goes on in the same message, at most twelve times, and an answer that only promises is reminded, at most twice per turn - on from the start. Output limits go up to 1,048,576 tokens and you can type your own number. Every step and every go on costs tokens. The help page is /help/long-tasks. The published file stays packed: the connectors folder rides inside it. Nonce 39.",
-  "sig": "vIKi1oT/YNKJbDDPtbKKd1hHN/0T4GGtuWyxvIhlkNNXPmyGXahOc3Dns6zlVm2ONzkbOV+UHs5NJMPtY73SCA=="
+  "notes": "NOIR 0.7w - one clear layout for every web page, context limits per provider or model, spending limits you choose, and the help written anew. Chat, settings, groups, shares and help use one layout that fits computers, tablets, unfolded phones and foldables. Every provider or model can get its own context limit: the model's limit counts first, then the provider's, then the general window, and it follows you when you switch mid-chat. Spending limits by day and month are off until you turn them on; you choose the amount, whether NOIR stops or only tells you, and the prices it counts with. The help is written anew in plain words and grouped by what you want to do; readers who are signed in see the version on every page, visitors never do. The published file stays packed: the connectors folder rides inside it. Nonce 40.",
+  "sig": "1jGwSnaNPovHf0DUMInl3NqfMP3H84P3C7fePcz8F2glZnRboF95e4qifvN+n+oMxKv1n2AE2mtR6TfN+X6GCQ=="
 }
