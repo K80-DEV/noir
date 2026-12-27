@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.5/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.6/",
   "files": [
     {
-      "bytes": 3140300,
+      "bytes": 3169637,
       "path": "cairn.py",
-      "sha256": "0756e3f573169dba52a7d10624ca32b796a572faf73dcf4d91841abacd946b3a"
+      "sha256": "c896dce13ddbf8daf68be831065b258984bc012cb8360e5c8008fbccb2202e8a"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 46,
-  "notes": "NOIR 0.8.7.5 - the server in parts, and new columns survive an update of two servers: the single 47k-line file is now split into 63 server modules and 10 web pages that pack back into one file at release, so the code is readable and changeable; a database migration that adds columns to two servers at once no longer loses them; search is faster. Version 0.8.7.5, shared with the Android app. Nonce 46.",
-  "released_utc": "2026-12-27T21:40:00Z",
+  "nonce": 47,
+  "notes": "NOIR 0.8.7.6 - Gmail, personal Microsoft accounts, and mail where you just log in: a personal Microsoft connection of its own (Outlook.com, Hotmail, Live, Microsoft 365 Personal and Family - mail, calendar, contacts, OneDrive, To Do and OneNote, without mixing in work or school); Google sign-in for mail alone; and e-mail for any provider where NOIR finds the servers from the address domain and says so while you type if an app password is needed. Up to nine Gmail and nine personal Microsoft accounts. Version 0.8.7.6, shared with the Android app. Nonce 47.",
+  "released_utc": "2026-12-27T23:20:00Z",
   "schema": 1,
-  "version": "0.8.7.5",
-  "sig": "/KBTR0cX6CiD54o/riS/ALHddA07xAp/qxqK7gBhqhn/YqBNZtp/KCcMhIk+FpIBO1VgVyQQ+a1VZbtOu+UfBg=="
+  "version": "0.8.7.6",
+  "sig": "Yuypv/COpKtVYxpbJ1zSqIIsAkZPoJz95qfBAB8jvyCnsvVAYp+mXFAlS1wk5ZsK8T3teUK/iajpRJQN1l9hAw=="
 }
