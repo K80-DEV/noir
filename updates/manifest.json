@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.2/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.3/",
   "files": [
     {
-      "bytes": 3086818,
+      "bytes": 3105814,
       "path": "cairn.py",
-      "sha256": "273df7f946cb1a2fcca071fc4e51cbd195b572bcf2eb16c6e7d575d2f106f15a"
+      "sha256": "9092d2c3d36cbfa2eddeadf40b6833b76b53d1dfea6eac994c2296ad59d58e7a"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 43,
-  "notes": "NOIR 0.8.7.2 - Translator: two people talk in different languages with the speech model, chat model and voice of your choice; a notebook for long chats keeps what must last word for word; speech providers and voice lists choose like chat does; the face can be a tab. Version 0.8.7.2: the server and the Android app share their version numbers. The published file stays packed: the connectors folder rides inside it. Nonce 43.",
-  "released_utc": "2026-12-26T23:42:28Z",
+  "nonce": 44,
+  "notes": "NOIR 0.8.7.3 - A test for one's own model server: send it an invented list over and over, watch the first-token time, and learn whether the server remembers the chat; then it optimizes itself per server - read-ahead only when it helps, thinking resend, title timing, tool-result shortening - and recognizes the two-card trap. tools/tune_server.py tunes one or several cards behind a hidden-word correctness gate. Version 0.8.7.3, shared with the Android app. Nonce 44.",
+  "released_utc": "2026-12-27T00:33:25Z",
   "schema": 1,
-  "version": "0.8.7.2",
-  "sig": "0hrfsYKSAyvHfmg1fP4IIwjxP2N2C8YK0TwSRNp04Dy/t5TFzGeLYo+9migl2zT+Qmjf9na5F0wqfSUoLO6zCQ=="
+  "version": "0.8.7.3",
+  "sig": "cnDFrcxWtuMc1umgP+hvftJWiZA2Yov0Jjj3LUnppzHmoLLApEf7wPApkGuRRHd1MjTEdP+wFfFvE6SkGlahDQ=="
 }
