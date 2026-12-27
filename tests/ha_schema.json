@@ -469,6 +469,17 @@
     "id"
    ]
   ],
+  "turn_steps": [
+   [
+    "conv_id",
+    "message_id",
+    "service",
+    "steps"
+   ],
+   [
+    "message_id"
+   ]
+  ],
   "usage_days": [
    [
     "cached",

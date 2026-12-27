@@ -104,7 +104,7 @@ class NotebookTest(unittest.TestCase):
         self.assertEqual(noir.execute_tool("look_back", {"what": "thinking"}, "owner", conv_id=conv).count("because of"), 2)
         self.fold(conv)
         self.assertEqual(noir._lg_block(conv, noir._lg_options("owner", conv)).count("web_search"), 3)
-        self.assertEqual(send(options={"thinking": 0})[1]["options"], {"on": True, "early": True, "tools": 3, "thinking": 0})
+        self.assertEqual(send(options={"thinking": 0})[1]["options"], {"on": True, "early": True, "tools": 3, "thinking": 0, "steps": "own", "result": 24000})
         self.assertIn("switched off", noir.execute_tool("look_back", {"what": "thinking"}, "owner", conv_id=conv))
         for wrong in ({"thinking": -1}, {"tools": 501}, {"tools": True}, {"on": 1}, {"other": 1}, []):
             self.assertEqual(send(options=wrong)[0], 400, wrong)

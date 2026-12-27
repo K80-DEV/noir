@@ -19,6 +19,8 @@ def says(text, end="stop"):
 
 
 def calls(name, end="tool_calls", **arguments):
+    if name == "execute_shell":
+        arguments.setdefault("command", "ls")
     return [{"tool_calls": [{"index": 0, "id": "c1", "function": {"name": name, "arguments": json.dumps(arguments)}}]}, end]
 
 
@@ -140,7 +142,8 @@ class LongTasksTest(unittest.TestCase):
             text = self.turn(*[calls("execute_shell")] * 14, says("Finished"), messages=[{"role": "user", "content": "Do it"}])
         self.assertEqual("Finished", text)
         self.assertIn("NOIR shortened this older result", json.dumps(self.asked[-1]["messages"]))
-        self.assertEqual("x" * 20000, self.asked[-1]["messages"][-1]["content"])
+        # From the third time on, a note says that the same call gave the same result.
+        self.assertTrue(self.asked[-1]["messages"][-1]["content"].startswith("x" * 20000))
 
     # long tasks
 
