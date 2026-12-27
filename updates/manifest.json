@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.3/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.4/",
   "files": [
     {
-      "bytes": 3105814,
+      "bytes": 3128742,
       "path": "cairn.py",
-      "sha256": "9092d2c3d36cbfa2eddeadf40b6833b76b53d1dfea6eac994c2296ad59d58e7a"
+      "sha256": "436fa9e66478daeb81eca612038014ef7c147f47cd2573e31676c34e6d968611"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 44,
-  "notes": "NOIR 0.8.7.3 - A test for one's own model server: send it an invented list over and over, watch the first-token time, and learn whether the server remembers the chat; then it optimizes itself per server - read-ahead only when it helps, thinking resend, title timing, tool-result shortening - and recognizes the two-card trap. tools/tune_server.py tunes one or several cards behind a hidden-word correctness gate. Version 0.8.7.3, shared with the Android app. Nonce 44.",
-  "released_utc": "2026-12-27T00:33:25Z",
+  "nonce": 45,
+  "notes": "NOIR 0.8.7.4 - A leaner harness, with less to read for the model: every step goes back as the model wrote it (thinking, words, then the call) so hybrid models like Qwen4 do not re-read the whole conversation; long tool results keep their head and tail with a read_more tool for the middle; terminal output is tidied; web searches and pages run in parallel up to six; the tool list goes to the model once instead of twice; tool steps of earlier answers go along; repeated identical calls are flagged; notebook settings decide how much the agent sees. Version 0.8.7.4, shared with the Android app. Nonce 45.",
+  "released_utc": "2026-12-27T14:45:36Z",
   "schema": 1,
-  "version": "0.8.7.3",
-  "sig": "cnDFrcxWtuMc1umgP+hvftJWiZA2Yov0Jjj3LUnppzHmoLLApEf7wPApkGuRRHd1MjTEdP+wFfFvE6SkGlahDQ=="
+  "version": "0.8.7.4",
+  "sig": "XonAM8Kmv5gtpW4V7v1oEMOqyRGq8cqiR7t3TeF5ivfo8IhE1rQamNpHWt8mGvbU7eU6Kaxr9OFtj+JXU5YkDg=="
 }
