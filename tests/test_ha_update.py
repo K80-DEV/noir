@@ -8,7 +8,7 @@ import time
 import unittest
 from pathlib import Path
 
-from ha_pair import SOURCE, Pair, variant
+from ha_pair import SOURCE, one_file, Pair, variant
 from test_updates import Publisher
 
 FAST = [(r"(?m)^F18_TICK_SECONDS = \d+", "F18_TICK_SECONDS = 1"), (r"(?m)^_F20_EVERY = .*", "_F20_EVERY = 2"),
@@ -106,7 +106,7 @@ class SchemaTest(unittest.TestCase):
         pair.until(lambda: server.ha()["contact"])
 
     def test_a_new_column_and_a_new_table(self):
-        source = SOURCE.read_text(encoding="utf-8")
+        source = one_file()
         old = variant(source, "9.0")
         new = variant(source, "9.1", None, with_tables(
             'c = [x[1] for x in _t.execute("PRAGMA table_info(conversations)")]\n'
@@ -134,8 +134,42 @@ class SchemaTest(unittest.TestCase):
         self.assertEqual([("Mo",)], a.sql("SELECT name FROM pets"))
         pair.same()
 
+    def test_a_new_column_and_a_change_that_was_not_sent_yet(self):
+        source = one_file()
+        mood = ('c = [x[1] for x in _t.execute("PRAGMA table_info(conversations)")]\n'
+                '        "mood" in c or _t.execute("ALTER TABLE conversations ADD COLUMN mood TEXT DEFAULT \'calm\'")')
+        old, new = variant(source, "9.0"), variant(source, "9.1", None, with_tables(mood))
+        pair = Pair(self, (old, old), after=30)
+        a, b = pair.a, pair.b
+        for name in ("one", "two", "three"):
+            a.add_chat(name, name)
+        pair.connect()
+        self.swap(pair, b, new)
+        # Both have asked once and told what they can store. That takes a moment after the servers were connected.
+        for server in (a, b):
+            pair.until(lambda: server.sql("SELECT count(*) FROM ha_state WHERE k IN ('peer_gen', 'peer_tables', 'columns')")
+                       == [(3,)])
+        b.kill()
+        b.sql("INSERT OR REPLACE INTO ha_state VALUES('applying', '1')")      # as if the values had come long ago
+        b.sql("UPDATE conversations SET mood='happy'")
+        b.sql("DELETE FROM ha_state WHERE k='applying'")
+        a.sql("UPDATE conversations SET title='One?' WHERE id='one'")          # alpha cannot send this any more
+        a.kill()
+        a.code.write_bytes(new)
+        a.start()
+        pair.until(lambda: a.sql("SELECT count(*) FROM pragma_table_info('conversations') WHERE name='mood'") == [(1,)])
+        a.sql("UPDATE conversations SET mood='brave' WHERE id='two'")          # set here, before the others arrived
+        b.start()
+        want = [("one", "One?", "happy"), ("three", "three", "happy"), ("two", "two", "brave")]
+        for server in (a, b):
+            pair.until(lambda: server.sql("SELECT id, title, mood FROM conversations ORDER BY id") == want)
+        pair.until(lambda: a.ha()["peer"].get("synced"))
+        a.sql("UPDATE conversations SET mood='calm' WHERE id='one'")           # the default is a value like any other now
+        pair.until(lambda: b.sql("SELECT mood FROM conversations WHERE id='one'") == [("calm",)])
+        pair.same()
+
     def test_a_renamed_column(self):
-        source = SOURCE.read_text(encoding="utf-8")
+        source = one_file()
         old = variant(source, "9.0", None, with_tables('_t.execute("CREATE TABLE IF NOT EXISTS pets(id TEXT PRIMARY KEY, name TEXT)")'))
         new = variant(source, "9.1", None, [*with_tables(
             '_t.execute("CREATE TABLE IF NOT EXISTS pets(id TEXT PRIMARY KEY, name TEXT)")\n'

@@ -1,0 +1,189 @@
+
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NOIR</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="static/color.png">
+<link rel="apple-touch-icon" href="static/color.png">
+<style>
+html,body{margin:0;height:100%}
+body{background:#000;color:#e8e8f0;font-family:ui-sans-serif,system-ui,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}
+.wrap{width:min(92vw,400px);text-align:center;padding:24px 0}
+.emblem{width:76px;height:76px;display:block;margin:0 auto 16px;filter:drop-shadow(0 0 6px rgba(255,59,92,0.5))}
+.word{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:28px;font-weight:700;letter-spacing:12px;margin:0 0 8px;color:#f2f2f8;text-shadow:0 0 14px rgba(255,59,92,0.45)}
+.word i{font-style:normal;color:#ff3b5c}
+.exp{font-size:10px;text-transform:uppercase;letter-spacing:2px;color:#6a6a7a;margin:0 0 28px}
+h1{font-size:17px;font-weight:600;margin:0 0 20px}
+form{text-align:left}
+label{display:block;font-size:10.5px;text-transform:uppercase;letter-spacing:.08em;color:#7a7a8a;margin:13px 0 5px}
+input{width:100%;box-sizing:border-box;background:#0a0a10;border:1px solid #23232e;border-radius:10px;color:#e8e8f0;padding:11px 13px;font-size:15px;outline:none}
+input:focus{border-color:#ff3b5c}
+button{margin-top:20px;width:100%;background:#ff3b5c;color:#000;border:0;border-radius:10px;padding:12px;font-size:15px;font-weight:700;cursor:pointer}
+button:hover{background:#ff5c76}
+.msg{margin-top:14px;font-size:13px;min-height:18px}
+.msg.err{color:#ff5c76}
+.msg.ok{color:#6fe3a5}
+.alt{margin-top:18px;font-size:13px;color:#7a7a8a}
+.alt a{color:#ff5c76;text-decoration:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+<svg class="emblem" viewBox="0 0 100 100" fill="none" stroke="#ff3b5c" stroke-width="2.5">
+<g opacity="0.95">
+<ellipse cx="50" cy="50" rx="36" ry="13"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(72 50 50)"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(144 50 50)"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(216 50 50)"/>
+<ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(288 50 50)"/>
+<circle cx="50" cy="50" r="11"/>
+<circle cx="50" cy="50" r="4" fill="#ff3b5c" stroke="none"/>
+</g>
+</svg>
+<p class="word">N<i>.</i>O<i>.</i>I<i>.</i>R<i>.</i></p>
+<p class="exp">Network of Ongoing Intelligence and Recall</p>
+<!-- AUDIT/G1: the plain-HTTP warning lives INSIDE .wrap now. It used to sit
+     after </div> as a second child of the flex-row <body>, so when it showed
+     (exactly the phone-on-LAN case) it rendered BESIDE the form and shoved
+     the form off the left edge of a phone screen. -->
+<div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
+padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
+You are reaching NOIR over plain HTTP from a non-localhost address. Session cookies cannot be marked Secure over plain HTTP, so your login WILL stick here and your session token travels in the clear - readable by anyone on the network path. Open http://localhost:8470 (default port) on the machine itself, or put NOIR behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.
+</div>
+<h1>__TITLE__</h1>
+<form id="f">
+<div id="extra" style="__SHOW__">
+<label for="au_dn">Display name</label>
+<input id="au_dn" name="display_name" maxlength="48" autocomplete="name">
+<label for="au_an">Agent name</label>
+<input id="au_an" name="agent_name" maxlength="32" placeholder="What do you call your agent?">
+<div id="door" style="opacity:.65;font-size:.9em;margin-top:4px"></div>
+<label for="au_inv">Invite code (optional)</label>
+<input id="au_inv" name="invite" maxlength="64" autocomplete="off" placeholder="only if the owner invited you">
+</div>
+<label for="au_user">Username</label>
+<input id="au_user" name="username" maxlength="32" autocomplete="username" required>
+<label for="au_pw">Password</label>
+<input id="au_pw" name="password" type="password" autocomplete="__AUTOPW__" required>
+<button type="submit">__BTN__</button>
+<div class="msg" id="msg"></div>
+</form>
+<div id="si2" style="display:none;text-align:left">
+<p style="font-size:14px;line-height:1.5;margin:0" id="si2t"></p>
+<form id="si2f"><label for="si2c">Code</label>
+<input id="si2c" autocomplete="one-time-code" maxlength="30" autocapitalize="none" spellcheck="false">
+<label id="si2r" style="text-transform:none;letter-spacing:0;font-size:13px;display:flex;gap:8px;align-items:center;margin-top:16px"><input type="checkbox" id="si2k" style="width:auto"> Do not ask on this device for 30 days</label>
+<button type="submit">Continue</button></form>
+</div>
+<div id="siKeyBox" style="display:none"><button type="button" id="siKey" style="background:transparent;color:#ff5c76;border:1px solid #ff3b5c">Sign in with a passkey</button></div>
+<p id="siOpen" style="display:none"><a id="siLink" style="display:block;background:#ff3b5c;color:#000;border-radius:10px;padding:14px;font-weight:700;text-decoration:none">Open the NOIR app</a></p>
+<div class="msg" id="siMsg" role="status"></div>
+<p class="alt">__ALT__</p>
+</div>
+<script>
+const MODE = "__MODE__";
+const form = document.getElementById("f");
+const msg = document.getElementById("msg");
+function show(t, c) { msg.textContent = t; msg.className = "msg " + c; }
+var doorAg = form.querySelector('input[name="agent_name"]');
+doorAg.addEventListener("input", function () {
+  var ds = doorAg.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  document.getElementById("door").textContent = ds ? ("your door: /" + ds + "/") : "";
+});
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  try {
+    const f = {};
+    new FormData(form).forEach((v, k) => { f[k] = v; });
+    show("working", "ok");
+    const r = await fetch(MODE === "signup" ? "api/signup" : "api/login", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(siApp ? {...f, app: siApp} : f)
+    });
+    const d = await r.json();
+    if (d.second) { siSecond(d.second); return; }
+    if (r.ok) {
+      if (MODE === "signup") { show(d.message || "ok", "ok"); form.reset(); }
+      else { siDone(d); }  // T-A6: server names a target it serves
+    } else {
+      show(d.error || "something went wrong", "err");
+    }
+  } catch (err) {
+    // L31: addEventListener returns undefined - the old trailing .catch()
+    // dangled on that void value and threw a TypeError at page load, so the
+    // network-failure notice could never appear. Failures now surface here.
+    show("request failed - check connection", "err");
+  }
+});
+</script>
+<script>
+/* Second step, passkeys, and signing in for the app (it opens this page with ?app=...&state=...). */
+var siApp = null, siState = "", siTicket = "";
+(function () {
+  if (MODE !== "login") return;
+  var $ = function (i) { return document.getElementById(i); }, q = new URLSearchParams(location.search);
+  if (/^[A-Za-z0-9_-]{43}$/.test(q.get("app") || "")) {
+    siApp = q.get("app"); siState = q.get("state") || "";
+    document.querySelector("h1").textContent = "Sign in to the NOIR app on this phone";
+    $("si2r").style.display = "none"; document.querySelector(".alt").style.display = "none";
+    say("Only go on if you just pressed the button in the NOIR app.", "");
+  }
+  function say(t, c) { $("siMsg").textContent = t; $("siMsg").className = "msg " + (c || ""); }
+  function dec(s) { s = s.replace(/-/g, "+").replace(/_/g, "/"); return Uint8Array.from(atob(s), function (c) { return c.charCodeAt(0); }); }
+  function enc(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
+  function post(p, b) {
+    if (siApp) b.app = siApp;
+    return fetch("api/login/" + p, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(b)})
+      .then(function (r) { return r.json().then(function (d) { d.good = r.ok; return d; }); });
+  }
+  window.siDone = function (d) {
+    if (!siApp) { location.href = d.redirect || "."; return; }
+    form.style.display = $("si2").style.display = $("siKeyBox").style.display = "none";
+    $("siLink").href = "noir://signed-in?code=" + encodeURIComponent(d.app_code) + "&state=" + encodeURIComponent(siState);
+    $("siOpen").style.display = ""; say("Signed in. This link works for two minutes.", "ok"); $("siLink").focus();
+  };
+  window.siSecond = function (s) {
+    siTicket = s.ticket; form.style.display = document.querySelector(".alt").style.display = "none"; $("si2").style.display = ""; msg.textContent = "";
+    $("si2t").textContent = s.ways.indexOf("code") >= 0 ? "Enter the code from your authenticator app, or one of your recovery codes."
+      : "Use your passkey, or enter one of your recovery codes.";
+    $("siKeyBox").style.display = s.ways.indexOf("passkey") >= 0 ? "" : "none"; say("", ""); $("si2c").focus();
+  };
+  $("si2f").addEventListener("submit", function (e) {
+    e.preventDefault(); say("working", "ok");
+    post("second", {ticket: siTicket, code: $("si2c").value, trust: $("si2k").checked}).then(function (d) {
+      if (d.good) { siDone(d); return; }
+      $("si2c").value = ""; say(d.error || "That did not work.", "err");
+      if (d.again) { $("si2").style.display = "none"; form.style.display = ""; }
+    }).catch(function () { say("request failed - check connection", "err"); });
+  });
+  if (!window.PublicKeyCredential || !window.isSecureContext || /^[0-9.]+$|:/.test(location.hostname)) return;
+  $("siKeyBox").style.display = "";
+  $("siKey").onclick = function () {
+    say("", "");
+    post("passkey-start", {}).then(function (o) {
+      if (!o.good) throw new Error(o.error);
+      return navigator.credentials.get({publicKey: {challenge: dec(o.challenge), rpId: o.rpId, userVerification: "required", timeout: 120000}});
+    }).then(function (c) {
+      return post("passkey", {id: enc(c.rawId), clientDataJSON: enc(c.response.clientDataJSON),
+        authenticatorData: enc(c.response.authenticatorData), signature: enc(c.response.signature)});
+    }).then(function (d) { if (d.good) siDone(d); else say(d.error, "err"); })
+      .catch(function (e) { say(e.name === "NotAllowedError" ? "No passkey was used." : (e.message || "That did not work."), "err"); });
+  };
+})();
+</script>
+<script>
+/* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
+   so isSecureContext covers exactly the transports where the Secure cookie sticks. */
+(function(){ try {
+var host = (location.hostname || "").toLowerCase();
+  var local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]"
+              || host.indexOf("127.") === 0;
+  if (window.isSecureContext || local) return;
+  var d = document.getElementById("f25w"); if (d) d.style.display = "block";
+} catch (e) {} })();
+</script>
+</body>
+</html>

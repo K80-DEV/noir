@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="neon"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/mara/">
+<title>NOIR // Translator</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
+@@HELP_CSS@@<style>
+body{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.hide{display:none!important}
+header{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--border);flex:none}header a{color:var(--dim);text-decoration:none;font-size:14px}header b{flex:1}
+button,select,input{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:8px 12px;font:inherit;font-size:14px;min-height:42px;max-width:100%}
+button{cursor:pointer}button.main,button.on{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}button:disabled{opacity:.5}
+:is(button,input,select,a):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#talk{flex:1;min-height:0;display:flex;flex-direction:column}.half{flex:1;min-height:0;display:flex;flex-direction:column;padding:10px 14px;gap:8px}
+#talk.face #hb{transform:rotate(180deg)}#mid{flex:none;display:flex;gap:8px;align-items:center;justify-content:center;padding:8px 12px;border:solid var(--border);border-width:1px 0;flex-wrap:wrap}
+.log{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:12px}.log>:first-child{margin-top:auto}
+.t{font-size:clamp(18px,2.6vh + 8px,30px);line-height:1.35;margin:0;overflow-wrap:anywhere}.t small{display:block;color:var(--dim);font-size:14px;margin-top:3px}.t.mine{opacity:.75;font-size:17px}
+.bar{display:flex;gap:8px;align-items:center;flex:none;flex-wrap:wrap}.bar select{flex:1;min-width:120px}
+#level{height:6px;width:90px;border-radius:3px;background:var(--border);overflow:hidden}#level i{display:block;height:100%;width:0;background:var(--accent)}
+#state{font-size:13px;color:var(--dim);min-width:90px}.err{color:#ff5c6c;font-size:14px;margin:0;text-align:center}.err:empty{display:none}
+@media (min-width:700px) and (orientation:landscape){#talk:not(.face){flex-direction:row}#talk:not(.face) #mid{flex-direction:column;border-width:0 1px}}
+@media (vertical-viewport-segments:2){#talk #hb{flex:none;height:calc(env(viewport-segment-bottom 0 0,50vh) - 60px)}}
+#set{overflow:auto;max-width:720px;width:100%;margin:0 auto;padding:16px}#set label.f{display:block;margin:14px 0 5px;font-size:13px;color:var(--dim)}#set select,#set input:not([type=checkbox]){width:100%}
+#set label.c{display:flex;gap:10px;margin:14px 0;font-size:14.5px}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;min-height:0;flex:none}.hint{color:var(--dim);font-size:13px}
+</style></head><body>
+<header><a href="." id="back">&larr; Chat</a><b>Translator</b><button id="opt">Options</button></header>
+<p class="err" id="err" role="alert"></p>
+<main id="talk"><section class="half" id="hb"><div class="bar"><select id="b" aria-label="Language of the other person"></select><button id="pb">Speak</button></div><div class="log" id="lb" aria-live="polite"></div></section>
+<div id="mid"><button class="main" id="go">Start</button><div id="level" aria-hidden="true"><i></i></div><span id="state"></span><button id="flip" title="Turn the other half around, for somebody opposite you">Turn around</button><button id="loud">Speak aloud</button></div>
+<section class="half" id="ha"><div class="log" id="la" aria-live="polite"></div><div class="bar"><select id="a" aria-label="Your language"></select><button id="pa">Speak</button></div></section></main>
+<main id="set" class="hide"></main>
+<script>
+const $=i=>document.getElementById(i),get=(k,d)=>{try{return localStorage.getItem('noir-tl-'+k)??d}catch(e){return d}},put=(k,v)=>{try{localStorage.setItem('noir-tl-'+k,v)}catch(e){}};
+let V=null,M=null,said=[],queue=Promise.resolve(),speaking=0,found='';
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+const fail=e=>{$('err').textContent=e?e.message||e:''},state=x=>{$('state').textContent=x};
+@@_VOICE_JS@@
+async function call(p,b,raw){const r=await fetch('api/translator/'+p,b===undefined?{}:{method:'POST',headers:{'Content-Type':raw?'application/octet-stream':'application/json'},body:raw?b:JSON.stringify(b)});
+ if(r.status===401){location.href='login';throw Error('')}if(!r.ok){const d=await r.json().catch(()=>({}));throw Error(d.error||'That did not work.')}return r}
+const lang=s=>s==='a'?$('a').value:$('b').value||found;
+function paint(){$('talk').classList.toggle('face',get('face','')==='1');$('flip').classList.toggle('on',get('face','')==='1');$('loud').classList.toggle('on',get('loud','1')==='1');$('flip').setAttribute('aria-pressed',get('face','')==='1');$('loud').setAttribute('aria-pressed',get('loud','1')==='1')}
+$('flip').onclick=()=>{put('face',get('face','')==='1'?'':'1');paint()};$('loud').onclick=()=>{put('loud',get('loud','1')==='1'?'0':'1');paint();if(get('loud')==='0')hush()};
+// --- Listening: 16 kHz, cut at pauses, with what came just before the first loud moment
+async function mic(){if(M)return M;if(!navigator.mediaDevices)throw Error('Browsers only allow the microphone on pages with HTTPS or on localhost.');const id=get('mic','');let stream;
+ const want=d=>({audio:Object.assign({channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},d?{deviceId:{exact:d}}:{})});
+ try{stream=await navigator.mediaDevices.getUserMedia(want(id)).catch(e=>{if(!id||e.name==='NotAllowedError')throw e;return navigator.mediaDevices.getUserMedia(want(''))})}catch(e){throw Error(e.name==='NotAllowedError'?'The browser does not let this page use the microphone.':'The microphone cannot be used: '+e.message)}
+ const c=new AudioContext(),src=c.createMediaStreamSource(stream),n=c.createScriptProcessor(4096,1,1),quiet=c.createGain();quiet.gain.value=0;
+ const m=M={stream,c,auto:false,hold:'',before:[],now:null,still:0,noise:.004,loud:0,step:4096/c.sampleRate*1000};
+ n.onaudioprocess=e=>{if(M!==m)return;const x=new Float32Array(e.inputBuffer.getChannelData(0));let sum=0;for(let i=0;i<x.length;i+=2)sum+=x[i]*x[i];hear(m,x,Math.sqrt(sum/(x.length/2)))};
+ src.connect(n);n.connect(quiet);quiet.connect(c.destination);stream.getAudioTracks()[0].onended=()=>{off();fail('The microphone is gone.')};if(navigator.wakeLock)navigator.wakeLock.request('screen').then(l=>m.wake=l).catch(()=>{});return m}
+function hear(m,x,v){$('level').firstChild.style.width=Math.min(100,v*600)+'%';
+ if(speaking&&!m.hold&&get('over','')!=='1'){m.before=[];m.now=null;return}
+ if(m.hold){(m.now=m.now||[]).push(x);return}if(!m.auto)return;
+ const loud=v>Math.max(.008,m.noise*3);if(!loud&&!m.now)m.noise=m.noise*.95+v*.05;
+ if(!m.now){m.before.push(x);if(m.before.length>4)m.before.shift();m.loud=loud?m.loud+1:0;if(m.loud>=2){m.now=m.before;m.before=[];m.still=0;state('Listening…')}return}
+ m.now.push(x);m.still=loud?0:m.still+m.step;const long=m.now.length*m.step;if(m.still>+get('pause','800')||long>25000)cut(m,'')}
+function cut(m,side){const parts=m.now;m.now=null;m.still=0;m.loud=0;if(!parts||parts.length*m.step<350)return;const blob=wav(parts,m.c.sampleRate);queue=queue.then(()=>one(blob,side)).catch(e=>{fail(e);state(M&&M.auto?'Listening':'')})}
+function wav(parts,rate){const all=new Float32Array(parts.reduce((n,p)=>n+p.length,0));let at=0;for(const p of parts){all.set(p,at);at+=p.length}
+ const step=rate/16000,len=Math.floor(all.length/step),b=new DataView(new ArrayBuffer(44+len*2)),t=(o,s)=>{for(let i=0;i<4;i++)b.setUint8(o+i,s.charCodeAt(i))};
+ t(0,'RIFF');b.setUint32(4,36+len*2,true);t(8,'WAVE');t(12,'fmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);b.setUint32(24,16000,true);b.setUint32(28,32000,true);b.setUint16(32,2,true);b.setUint16(34,16,true);t(36,'data');b.setUint32(40,len*2,true);
+ for(let i=0;i<len;i++){const from=Math.floor(i*step),to=Math.max(from+1,Math.floor((i+1)*step));let s=0;for(let j=from;j<to;j++)s+=all[j]||0;b.setInt16(44+i*2,Math.max(-1,Math.min(1,s/(to-from)))*32767,true)}return new Blob([b],{type:'audio/wav'})}
+async function one(blob,side){state('Writing it down…');const l=side?lang(side):'';const text=(await(await call('hear'+(l?'?language='+l:''),blob,true)).json()).text;if(text.trim())await say(text,side);else state(M&&M.auto?'Listening':'I heard nothing.')}
+async function say(text,side){state('Translating…');fail('');const d=await(await call('text',{text,a:$('a').value,b:$('b').value||found,side,before:said.slice(-4)})).json();
+ if(!$('b').value&&d.from==='b'&&d.language&&d.language!==$('a').value&&V.languages[d.language]){found=d.language;$('b').options[0].textContent='Automatic: '+V.languages[found]}
+ said.push([d.from.toUpperCase(),text]);const to=d.from==='a'?'b':'a';add(to,d.text,text,false);add(d.from,text,'',true);state(M&&M.auto?'Listening':'');if(get('loud','1')==='1')await aloud(d.text,lang(to))}
+function add(half,text,small,mine){const p=el('p','t'+(mine?' mine':''),text);if(small)p.append(el('small','',small));const l=lang(half);if(l)p.lang=l;p.dir='auto';if(!mine&&text){p.tabIndex=0;p.role='button';p.title='Say it again';p.onclick=()=>aloud(text,l).catch(fail)}const g=$('l'+half);g.append(p);g.scrollTop=g.scrollHeight}
+// --- Speaking
+const player=new Audio();let ends=null;
+function hush(){player.pause();if(window.speechSynthesis)speechSynthesis.cancel();if(ends)ends()}
+async function aloud(text,l){if(!text)return;hush();speaking++;state('Speaking…');try{
+ if(V.options.voice){const u=URL.createObjectURL(await(await call('say',{text})).blob());player.src=u;const s=get('out','');if(player.setSinkId)await player.setSinkId(s).catch(()=>player.setSinkId(''));await new Promise((ok,no)=>{ends=ok;player.onended=ok;player.onerror=()=>no(Error('The browser cannot play this sound.'));player.play().catch(no)});URL.revokeObjectURL(u)}
+ else if(window.speechSynthesis)await new Promise(ok=>{ends=ok;const u=new SpeechSynthesisUtterance(text),v=speechSynthesis.getVoices().filter(v=>v.lang.toLowerCase().startsWith(l));u.lang=l;if(v.length)u.voice=v.find(x=>x.localService)||v[0];u.onend=u.onerror=ok;speechSynthesis.speak(u);setTimeout(ok,2000+text.length*150)})
+ }finally{ends=null;speaking--;state(M&&M.auto?'Listening':'')}}
+function off(){const m=M;M=null;if(!m)return;m.stream.getTracks().forEach(t=>t.stop());m.c.close();if(m.wake)m.wake.release();$('go').textContent='Start';$('go').classList.add('main');state('');$('level').firstChild.style.width=0}
+$('go').onclick=async()=>{fail('');if(M&&M.auto){if(M.now)cut(M,'');off();return}try{if($('a').value===$('b').value)throw Error('Please choose two different languages.');player.play().catch(()=>{});const m=await mic();m.auto=true;$('go').textContent='Stop';$('go').classList.remove('main');state('Listening')}catch(e){fail(e)}};
+for(const s of ['a','b']){const b=$('p'+s),down=async e=>{e.preventDefault();fail('');b.setPointerCapture&&e.pointerId!==undefined&&b.setPointerCapture(e.pointerId);b.dataset.on=1;b.classList.add('on');hush();try{const m=await mic();if(!b.dataset.on)return;m.now=null;m.hold=s;state('Speak now')}catch(x){fail(x);up()}},
+ up=()=>{if(!b.dataset.on)return;delete b.dataset.on;b.classList.remove('on');const m=M;if(!m)return;setTimeout(()=>{if(m.hold===s){m.hold='';cut(m,s)}if(!m.auto&&!m.hold)off()},250)};
+ b.onpointerdown=down;b.onpointerup=b.onpointercancel=up;b.onkeydown=e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat)down(e)};b.onkeyup=e=>{if(e.key===' '||e.key==='Enter')up()};b.title='Hold it while speaking';$(s).onchange=()=>{put(s,$(s).value);found='';if($('b').options[0])$('b').options[0].textContent='Automatic'}}
+// --- Options
+const field=(t,i,h)=>{const l=el('label','f',t);i.id='f'+Math.random().toString(36).slice(2);l.htmlFor=i.id;const d=el('div');d.append(l,i);if(h)d.append(el('p','hint',h));return d};
+const pick=(list,v,run)=>{const s=el('select');for(const [i,t,no] of list){const o=new Option(t,i);o.disabled=!!no;s.append(o)}s.value=v;if(s.selectedIndex<0&&v){s.append(new Option(v,v));s.value=v}s.onchange=()=>run(s.value);return s};
+const text=(v,run,h)=>{const i=el('input');i.type='text';i.value=v;i.placeholder=h||'';i.onchange=()=>run(i.value.trim());return i};
+async function save(c){try{V=await(await call('options',c)).json();fail('');options()}catch(e){fail(e)}}
+async function options(){const o=V.options,s=$('set');s.textContent='';s.append(el('h2','','What listens'));
+ const own=V.ears.local.concat(V.ears.cloud).find(e=>e.id===V.meetings);s.append(field('Speech recognition',pick([['',own?'The same as for meetings: '+own.title:'Choose…']].concat(V.ears.local.filter(e=>e.ready).map(e=>[e.id,e.title+', on this server']),V.ears.cloud.map(e=>[e.id,e.title+(e.ready?'':' (no key)'),!e.ready])),o.ear,v=>save({ear:v,model:''})),'More models and services: in the options of the meetings.'));
+ const c=V.ears.cloud.find(e=>e.id===o.ear);if(c)s.append(field('Model',text(o.model,v=>save({model:v}),c.models[0])));
+ s.append(el('h2','','What translates'),field('Provider',pick([['','The provider of your chats']].concat(V.providers.map(p=>[p.id,p.name])),o.provider,v=>save({provider:v}))),field('Model',text(o.brain,v=>save({brain:v}),'the model of your chats'),'A small, fast model is best here.'));
+ s.append(el('h2','','What speaks'),field('Voice',pick([['','The voice of this device']].concat(V.voices.map(v=>[v.id,v.title+(v.ready?'':' (no key)'),!v.ready])),o.voice,v=>save({voice:v,say_model:'',speaker:''}))));
+ const w=V.voices.find(v=>v.id===o.voice);if(w){const m=o.say_model||w.models[0];s.append(field('Model',pick(w.models.map(m=>[m,m]),m,v=>save({say_model:v,speaker:''}))));const l=el('datalist');l.id='voices';for(const v of w.voices[m]||[])l.append(new Option(v.name,v.id));const i=text(o.speaker,v=>save({speaker:v}),((w.voices[m]||[])[0]||{}).name||'');i.setAttribute('list','voices');s.append(field('Which one',i,'Empty: the first one.'),l,voiceButton(i,()=>({service:w.id,model:m})))}
+ s.append(el('h2','','Microphone and speaker'));let all=[];try{all=await navigator.mediaDevices.enumerateDevices()}catch(e){}const of=k=>[['','Device default']].concat(all.filter(d=>d.kind===k&&d.deviceId&&d.deviceId!=='default').map((d,i)=>[d.deviceId,d.label||(k==='audioinput'?'Microphone ':'Speaker ')+(i+1)]));
+ s.append(field('Microphone',pick(of('audioinput'),get('mic',''),v=>{put('mic',v);off()})));if(player.setSinkId)s.append(field('Speaker',pick(of('audiooutput'),get('out',''),v=>put('out',v)),'Only for the voice of a service. The voice of this device always uses the device default.'));
+ s.append(field('A sentence is over after',pick([['500','half a second'],['800','0.8 seconds'],['1200','1.2 seconds'],['2000','2 seconds']],get('pause','800'),v=>put('pause',v))));
+ const t=el('label','c'),i=el('input');i.type='checkbox';i.checked=get('over','')==='1';i.onchange=()=>put('over',i.checked?'1':'');t.append(i,el('span','','Keep listening while the translation is spoken. Only with headphones, otherwise NOIR hears itself.'));s.append(t);
+ const h=el('p','hint','Nothing of a conversation is stored. '),a=el('a','','How it works');a.href='help/translator';h.append(a);s.append(h)}
+$('opt').onclick=()=>{if(!V)return;off();$('talk').classList.add('hide');$('set').classList.remove('hide');$('opt').classList.add('hide');options()};
+$('back').onclick=e=>{if($('set').classList.contains('hide'))return;e.preventDefault();$('set').classList.add('hide');$('talk').classList.remove('hide');$('opt').classList.remove('hide')};
+(async()=>{paint();try{V=await(await call('view')).json()}catch(e){return fail(e)}const mine=(navigator.language||'en').split('-')[0];for(const s of ['a','b']){if(s==='b')$('b').append(new Option('Automatic',''));for(const [k,t] of Object.entries(V.languages))$(s).append(new Option(t,k))}
+ $('a').value=get('a',V.languages[mine]?mine:'en');$('b').value=get('b','');if(!V.options.ear&&!V.meetings)fail('First choose in the options what listens.')})();
+</script></body></html>

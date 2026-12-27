@@ -96,6 +96,10 @@ python3 noir.py           # listens on http://127.0.0.1:8470 (loopback)
 > TLS terminator you control (a Cloudflare Tunnel, or a two-line Caddy
 > `tls internal`, both do it).
 
+`noir.py` in this repository needs the folders `server` and `connectors` next to it.
+For a machine that should get a single file, make one with
+`python3 noir.py --pack-release cairn.py`. Releases are such files.
+
 A `.deb` (with systemd unit + unprivileged service user) is the target
 install path for 1.0; manual run above already works on any box with
 Python 3.11+.

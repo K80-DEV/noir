@@ -282,13 +282,18 @@ the folder for temporary files (as in the tests) stays out of it, unless
 
 ### Publishing a release
 
-An update brings one file, so the connectors have to be inside it:
+The source is in parts (see `server/README.md`), but an update brings one file. So
+the parts, the pages and the connectors are put into it:
 
 ```
 NOIR_HOME=$(mktemp -d) python3 noir.py --pack-release updates/<version>/cairn.py
 ```
 
-This prints the size and the sha256 for the manifest. Sign the manifest as before
+**Never publish or install `noir.py` from the source by itself.** It is only the
+beginning, needs the folder `server` next to it, and says so when it is missing.
+
+The command prints the size and the sha256 for the manifest. The same source always
+gives the same file, so anyone can check a release against the source. Sign the manifest as before
 and publish it as `updates/manifest.json`. For a **security update**, put
 `"security": true` into the manifest before signing, and publish the same signed
 file as `updates/security.json`, too. That file always holds the latest security

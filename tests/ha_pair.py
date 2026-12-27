@@ -1,5 +1,6 @@
 """Two real NOIR processes, connected through a "cable" that a test can cut, and the real witness."""
 import contextlib
+import functools
 import http.client
 import json
 import os
@@ -82,7 +83,8 @@ class Server:
         self.code.parent.mkdir()
         if source is None:
             shutil.copy(SOURCE, self.code)
-            (self.code.parent / "connectors").symlink_to(SOURCE.parent / "connectors")
+            for folder in ("connectors", "server"):
+                (self.code.parent / folder).symlink_to(SOURCE.parent / folder)
         else:
             self.code.write_bytes(source)
         self.env = dict(os.environ, NOIR_HOME=str(self.home / "data"), NOIR_REGISTRY=str(self.home / "users.db"), NOIR_HOST="127.0.0.1",
@@ -242,6 +244,15 @@ class Witness:
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait(10)
+
+
+@functools.lru_cache
+def one_file():
+    """The text of a release."""
+    with tempfile.TemporaryDirectory() as folder:
+        env = dict(os.environ, NOIR_HOME=folder + "/data", NOIR_REGISTRY=folder + "/users.db")
+        subprocess.run([sys.executable, str(SOURCE), "--pack-release", folder + "/x.py"], env=env, check=True, capture_output=True, timeout=30)
+        return Path(folder, "x.py").read_text(encoding="utf-8")
 
 
 def variant(source, version, pin=None, changes=()):
