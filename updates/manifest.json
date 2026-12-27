@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.4/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.5/",
   "files": [
     {
-      "bytes": 3128742,
+      "bytes": 3140300,
       "path": "cairn.py",
-      "sha256": "436fa9e66478daeb81eca612038014ef7c147f47cd2573e31676c34e6d968611"
+      "sha256": "0756e3f573169dba52a7d10624ca32b796a572faf73dcf4d91841abacd946b3a"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 45,
-  "notes": "NOIR 0.8.7.4 - A leaner harness, with less to read for the model: every step goes back as the model wrote it (thinking, words, then the call) so hybrid models like Qwen4 do not re-read the whole conversation; long tool results keep their head and tail with a read_more tool for the middle; terminal output is tidied; web searches and pages run in parallel up to six; the tool list goes to the model once instead of twice; tool steps of earlier answers go along; repeated identical calls are flagged; notebook settings decide how much the agent sees. Version 0.8.7.4, shared with the Android app. Nonce 45.",
-  "released_utc": "2026-12-27T14:45:36Z",
+  "nonce": 46,
+  "notes": "NOIR 0.8.7.5 - the server in parts, and new columns survive an update of two servers: the single 47k-line file is now split into 63 server modules and 10 web pages that pack back into one file at release, so the code is readable and changeable; a database migration that adds columns to two servers at once no longer loses them; search is faster. Version 0.8.7.5, shared with the Android app. Nonce 46.",
+  "released_utc": "2026-12-27T21:40:00Z",
   "schema": 1,
-  "version": "0.8.7.4",
-  "sig": "XonAM8Kmv5gtpW4V7v1oEMOqyRGq8cqiR7t3TeF5ivfo8IhE1rQamNpHWt8mGvbU7eU6Kaxr9OFtj+JXU5YkDg=="
+  "version": "0.8.7.5",
+  "sig": "/KBTR0cX6CiD54o/riS/ALHddA07xAp/qxqK7gBhqhn/YqBNZtp/KCcMhIk+FpIBO1VgVyQQ+a1VZbtOu+UfBg=="
 }
