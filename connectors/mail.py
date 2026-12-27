@@ -1,5 +1,5 @@
 """E-mail over IMAP and SMTP, for every provider that offers them. Proton Mail does through its Bridge."""
-import base64, datetime, email, email.message, email.policy, email.utils, html, imaplib, re, smtplib, ssl, time
+import base64, concurrent.futures, datetime, email, email.message, email.policy, email.utils, html, imaplib, re, smtplib, ssl, time
 
 net = None  # net.py next to this file; whoever loads this one sets it
 
@@ -28,6 +28,76 @@ def address(typed):
 
 def servers(text):
     return [(h.strip("[]"), int(p)) for h, _, p in (s.rpartition(":") for s in text.split(", "))]
+
+
+def provider(user, known):
+    """What the catalogue knows about the provider of an address, or None."""
+    domain = str(user or "").strip().rpartition("@")[2].lower().rstrip(".")
+    return next((p for p in known if domain in p["domains"]), None)
+
+
+def _published(domain):
+    """The servers that the domain itself names for mail programs. Only the domain is asked for, never the address."""
+    for url in ("https://autoconfig.%s/mail/config-v1.1.xml", "https://%s/.well-known/autoconfig/mail/config-v1.1.xml"):
+        try: status, _, body = net.request("GET", url % domain, cap=100000, total=10, wait=5)
+        except net.NetError: continue
+        if status == 200:
+            found = published(body.decode("utf-8", "replace"))
+            if found: return found
+    return None
+
+
+def published(text):
+    """Reads such an answer: "server, server", or None if it holds no encrypted server for reading."""
+    out = []
+    for name, kind, sure in (("incoming", "imap", 993), ("outgoing", "smtp", 465)):
+        rows = []
+        for block in re.findall(r'<%sServer\s+type="%s"\s*>(.*?)</%sServer>' % (name, kind, name), text, re.S | re.I):
+            host, port, safe = ((re.search(r"<%s>\s*([^<\s]+)\s*</%s>" % (k, k), block, re.I) or ("", ""))[1] for k in ("hostname", "port", "socketType"))
+            # Another port than the usual one is taken for STARTTLS, see _open.
+            if port.isdigit() and safe.upper() == ("SSL" if int(port) == sure else "STARTTLS"): rows.append((int(port) != sure, host, port))
+        if rows: out.append("%s:%s" % min(rows, key=lambda r: r[0])[1:])   # of equals the first, as the provider wants it
+        elif not out: return None
+    try: return address(", ".join(out))
+    except net.NetError: return None
+
+
+def _answers(kind, host, port):
+    try: _close(_open(kind, host, port, ""))
+    except (net.NetError, OSError): return False
+    return True
+
+
+def find(user, known):
+    """The servers for a mail address: from the catalogue, from the domain itself, or by trying the usual names.
+    Only servers with a certificate for their name are taken by guessing. No password is sent here."""
+    p = provider(user, known)
+    if p:
+        if p.get("servers"): return address(p["servers"])
+        raise MailError(p["hint"])
+    domain = str(user or "").strip().rpartition("@")[2].rstrip(".")
+    try: domain = domain.encode("idna").decode().lower()
+    except UnicodeError: domain = ""
+    if "@" not in str(user or "") or not re.fullmatch(r"(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", domain) or len(domain) > 240:
+        raise MailError("Enter your whole e-mail address, or write the servers yourself, such as imap.example.org, smtp.example.org")
+    found = _published(domain)
+    if found: return found
+    tries = [(_Imap, "imap.", 993), (_Imap, "mail.", 993), (_Smtp, "smtp.", 465), (_Smtp, "mail.", 465), (_Smtp, "smtp.", 587), (_Smtp, "mail.", 587)]
+    with concurrent.futures.ThreadPoolExecutor(len(tries)) as pool:
+        good = list(pool.map(lambda t: _answers(t[0], t[1] + domain, t[2]), tries))
+    reading, sending = ([t for t, ok in zip(tries, good) if ok and t[0] is kind] for kind in (_Imap, _Smtp))
+    if not reading:
+        raise MailError("The mail servers of %s were not found. Your provider lists them; write the one for reading and the one for sending, such as imap.example.org, smtp.example.org" % domain)
+    return ", ".join("%s%s:%d" % (name, domain, port) for _, name, port in reading[:1] + sending[:1])
+
+
+# These want only the part before the @, at least from some of their users.
+SHORT = {"imap.mail.me.com", "imap.free.fr", "smtp.free.fr", "imap.laposte.net", "smtp.laposte.net", "imap.uol.com.br", "smtps.uol.com.br",
+         "imap.wp.pl", "smtp.wp.pl", "poczta.o2.pl", "imap.web.de", "smtp.web.de"}
+
+
+def _names(host, user):
+    return [user] + ([user.partition("@")[0]] if host in SHORT and "@" in user else [])
 
 
 class _Trust:
@@ -243,11 +313,15 @@ class Box:
             line = _connect(_Imap, *self.servers[0], self.trusted)
             self.line = line
             user, secret = self.entry.get("user") or "", self.entry.get("secret") or ""
-            try:
-                if "AUTH=PLAIN" in line.capabilities and "\0" not in user + secret:
-                    line.authenticate("PLAIN", lambda _: ("\0%s\0%s" % (user, secret)).encode())
-                else: line.login(_quote(user) if '"' in user else user, secret)
-            except (imaplib.IMAP4.error, UnicodeError):
+            names = _names(self.servers[0][0], user)
+            for name in names:
+                try:
+                    if "AUTH=PLAIN" in line.capabilities and "\0" not in name + secret:
+                        line.authenticate("PLAIN", lambda _: ("\0%s\0%s" % (name, secret)).encode())
+                    else: line.login(_quote(name) if '"' in name else name, secret)
+                    break
+                except (imaplib.IMAP4.error, UnicodeError) as e:
+                    if name is not names[-1] and not isinstance(e, imaplib.IMAP4.abort): continue
                 self.close()
                 raise MailError("the mail server did not accept the login. Many providers want an app password or the one that Proton Bridge shows")
         return self.line
@@ -479,8 +553,11 @@ class Box:
         line = _connect(_Smtp, *self.servers[1], self.trusted)
         try:
             user, secret = self.entry.get("user") or "", self.entry.get("secret") or ""
-            try: line.login(user, secret)
-            except (smtplib.SMTPAuthenticationError, UnicodeError): raise MailError("the server for sending did not accept the login")
+            names = _names(self.servers[1][0], user)
+            for name in names:
+                try: line.login(name, secret); break
+                except (smtplib.SMTPAuthenticationError, UnicodeError):
+                    if name is names[-1]: raise MailError("the server for sending did not accept the login")
             utf8 = [] if all(a.isascii() for a in [sender] + people) else ["SMTPUTF8"]
             data = mail.as_bytes(policy=email.policy.SMTPUTF8) if utf8 else mail.as_bytes()
             try: refused = line.sendmail(sender, people, data, mail_options=utf8)

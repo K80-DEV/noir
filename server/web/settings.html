@@ -1813,7 +1813,7 @@ function cxOpen(box, c) {
     cxPerms(box, c, say);
     act.appendChild(cxBtn('Test', 'alt', async () => { status.className = 'status'; status.textContent = 'Testing…'; say(await cxPost({ op: 'try', id: c.id }), 'It works.'); }));
   }
-  const edit = cxEl('details'); edit.appendChild(cxEl('summary', '', 'Address and sign-in')); edit.open = !c.ready;
+  const edit = cxEl('details', 'cxForm'); edit.appendChild(cxEl('summary', '', 'Address and sign-in')); edit.open = !c.ready;
   cxForm(edit, cxService(c.service), c); 
   act.appendChild(cxBtn('Remove', 'alt cxDel', async () => {
     if (!window.confirm('Remove ' + c.title + '? Its key is deleted here. To end the access for good, delete the key at the service as well.')) return;
@@ -1850,22 +1850,30 @@ function cxPerms(box, c, say) {
   box.appendChild(d);
 }
 function cxForm(box, s, c) {
-  const f = {}, status = cxEl('div', 'status'), opt = s.optional || [];
+  const f = {}, status = cxEl('div', 'status'), opt = s.optional || []; let fields = box;
   const add = (key, label, type, value, hint) => {
     const i = cxEl('input'); i.type = type; i.value = value || ''; if (hint) i.placeholder = hint;
     i.autocomplete = type === 'password' ? 'new-password' : 'off'; i.spellcheck = false; f[key] = i;
-    box.appendChild(cxRow(label + (opt.includes(key) ? ' (optional)' : ''), i));
+    fields.appendChild(cxRow(label + (opt.includes(key) && !(s.oauth && key === 'user') ? ' (optional)' : ''), i));
   };
+  const kind = s.oauth && (s.oauth === 'google' ? 'Google' : 'Microsoft'), known = s.oauth && cxData.sign_in && cxData.sign_in[s.oauth];
+  if (known && !(c && c.user)) {   // nothing to fill in, only a button; the rest is for those who want their own registration
+    box.appendChild(cxEl('div', 'hint', 'Sign in with your ' + kind + ' account. NOIR never sees your password.'));
+    const own = cxEl('details'); own.appendChild(cxEl('summary', '', 'Use another registration')); box.appendChild(own); fields = own;
+  }
   if (s.setup || s.link) {
     const h = cxEl('div', 'hint', (s.setup || '') + ' ');
     if (s.link) { const a = cxEl('a', '', 'Open the page'); a.href = s.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; h.appendChild(a); }
-    box.appendChild(h);
+    fields.appendChild(h);
   }
-  if (s.id === 'google') { const h = cxEl('div', 'hint', 'Redirect URI to allow in the Google console: '); h.appendChild(cxEl('code', '', cxData.google_redirect || 'the owner first has to set the public https address of NOIR')); box.appendChild(h); }
-  if (s.address) add('address', s.mail ? 'Servers' : 'Address', s.mail ? 'text' : 'url', c && c.address, s.address);
+  if (s.oauth === 'google') { const h = cxEl('div', 'hint', 'Redirect URI to allow in the Google console: '); h.appendChild(cxEl('code', '', cxData.google_redirect || 'the owner first has to set the public https address of NOIR')); fields.appendChild(h); }
+  const where = () => { if (s.address) add('address', s.mail ? 'Servers' : 'Address', s.mail ? 'text' : 'url', c && c.address, opt.includes('address') ? 'found automatically' : s.address); };
+  if (!opt.includes('address')) where();
   if (s.user) add('user', s.user, 'text', c && c.user);
+  if (s.id === 'email') cxMailHint(fields, f.user);
   if (s.secret) add('secret', s.secret, 'password', '', c && c.has_secret ? 'saved – leave empty to keep it' : '');
-  if (!s.oauth) add('label', 'Your name for it', 'text', c && c.label, 'only needed if you have several');
+  if (opt.includes('address')) where();
+  if (!s.oauth || !['google', 'microsoft'].includes(s.id)) add('label', 'Your name for it', 'text', c && c.label, 'only needed if you have several');
   const act = cxEl('div', 'taskActs'); let force = false, certificate = '';
   const save = async () => {
     status.className = 'status'; status.textContent = 'Checking…';
@@ -1876,7 +1884,7 @@ function cxForm(box, s, c) {
     const before = new Set(cxData.connections.map((x) => x.id)), r = await cxPost(body);
     act.querySelectorAll('button').forEach((b) => { b.disabled = false; });
     status.className = 'status ' + (r.ok ? 'ok' : 'err'); status.textContent = '';
-    if (r.ok) { const now = c ? c.id : (cxData.connections.find((x) => !before.has(x.id)) || {}).id; if (!c) cxPick(false); cxDraw(now); return true; }
+    if (r.ok) { const now = c ? c.id : (cxData.connections.find((x) => !before.has(x.id)) || {}).id; if (!c) cxPick(false); cxDraw(now); return now; }
     if (r.certificate) {
       status.append(r.changed ? 'The certificate of ' + r.host + ' changed. If you did not renew it, somebody may be in between.' : r.host + ' uses its own certificate, which is normal for devices at home. Compare the fingerprint with the one the device shows, if you want to be sure:',
         cxEl('code', 'cxCert', r.certificate), cxBtn('Trust it', 'alt', () => { certificate = r.certificate; save(); }));
@@ -1886,23 +1894,41 @@ function cxForm(box, s, c) {
     if (r.can_save) status.append(' ', cxBtn('Save anyway', 'alt', () => { force = true; save(); }));
     return false;
   };
-  act.appendChild(cxBtn(c ? 'Save' : 'Connect', '', save));
-  box.append(act, status);
-  if (s.oauth && c) {
-    let scope = c.scope === 'work' ? 'work' : 'full';
+  if (!s.oauth) act.appendChild(cxBtn(c ? 'Save' : 'Connect', '', save));
+  if (s.oauth) {
+    let scope = c && c.scope === 'work' ? 'work' : 'full';
     const kinds = [['full', 'Everything (you decide below what is allowed)'], ['read', 'Only reading']];
     if (s.id === 'microsoft') kinds.splice(1, 0, ['work', 'Everything, with Teams (work or school account)']);
-    if (c.ready && c.scope !== 'full' && c.scope !== 'work') box.appendChild(cxEl('div', 'hint', 'Connected for reading only. Sign in again to allow more.'));
+    if (c && c.ready && c.scope !== 'full' && c.scope !== 'work') box.appendChild(cxEl('div', 'hint', 'Connected for reading only. Sign in again to allow more.'));
     box.appendChild(cxRow('Access', cxSelect(kinds, scope, (v) => { scope = v; })));
-    const go = cxEl('div', 'status'), b = cxBtn(c.ready ? 'Sign in again' : 'Sign in with ' + (s.id === 'google' ? 'Google' : 'Microsoft'), 'alt', async () => {
-      const r = await cxPost({ op: 'sign_in', id: c.id, scope: scope });
-      if (!r.ok) { go.className = 'status err'; go.textContent = r.error; return; }
+    if (c) act.appendChild(cxBtn('Save', 'alt', save));
+    act.appendChild(cxBtn(c && c.ready ? 'Sign in again' : 'Sign in with ' + kind, '', async () => {
+      if (!known && !f.user.value.trim()) { status.className = 'status err'; status.textContent = s.user + ' is missing.'; return; }
+      const id = await save(); if (!id) return;   // this form is gone now, the connection has a new one
+      const r = await cxPost({ op: 'sign_in', id: id, scope: scope });
       if (r.open) { location.href = r.open; return; }
-      cxWait(go);
-    });
-    const line = cxEl('div', 'taskActs'); line.appendChild(b); box.append(line, go);
-    if (s.id === 'microsoft' && cxData.microsoft_flow && cxData.microsoft_flow.status === 'pending') cxWait(go);
+      cxDraw(id); if (!r.ok) cxSay(id, r.error);
+    }));
+    box.append(act, status);
+    const flow = cxData.microsoft_flow;
+    if (c && s.oauth === 'microsoft' && flow && flow.id === c.id && flow.status === 'pending') cxWait(status);
+  } else {
+    box.append(act, status);
   }
+}
+function cxSay(id, text) {   // under the form of a connection that was just drawn again
+  const box = [...s$('cxList').querySelectorAll('details[data-id]')].find((d) => d.dataset.id === id); if (!box) return;
+  const all = box.querySelectorAll('.cxForm > .status'), at = all[all.length - 1]; if (at) { at.className = 'status err'; at.textContent = text; at.parentElement.open = true; }
+}
+function cxMailHint(box, input) {   // what is known about the provider of the address, while it is typed
+  const h = cxEl('div', 'hint'); box.appendChild(h);
+  const show = () => {
+    const at = input.value.trim().toLowerCase().split('@'), p = at.length === 2 && (cxCat.mail || []).find((x) => x.domains.includes(at[1]));
+    h.textContent = ''; h.hidden = !p; if (!p) return;
+    h.append(cxEl('b', '', p.name), (p.hint ? ': ' + p.hint : '') + ' ');
+    if (p.link) { const a = cxEl('a', '', 'Make one'); a.href = p.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; h.appendChild(a); }
+  };
+  input.addEventListener('input', show); show();
 }
 function cxWait(box) {
   clearInterval(cxFlow);
@@ -1911,7 +1937,7 @@ function cxWait(box) {
     if (m.status === 'pending') {
       const a = cxEl('a', '', m.uri); a.href = /^https:/.test(m.uri) ? m.uri : 'https://microsoft.com/devicelogin'; a.target = '_blank'; a.rel = 'noopener noreferrer';
       box.append('Open ', a, ' and enter the code ', cxEl('b', '', m.user_code));
-    } else { clearInterval(cxFlow); if (m.status === 'connected') cxDraw('microsoft'); else { box.className = 'status err'; box.textContent = 'Microsoft did not connect: ' + (m.detail || m.status); } }
+    } else { clearInterval(cxFlow); if (m.status === 'connected') cxDraw(m.id); else { box.className = 'status err'; box.textContent = 'Microsoft did not connect: ' + (m.detail || m.status); } }
   };
   show();
   cxFlow = setInterval(async () => { if (!box.isConnected) { clearInterval(cxFlow); return; } try { cxData = await (await fetch('api/connections')).json(); show(); } catch (e) {} }, 4000);
@@ -1925,10 +1951,10 @@ function cxPick(on) {
     cxForm(list, s, null); const first = list.querySelector('input'); if (first) first.focus();
   };
   const chips = (services) => { const w = cxEl('div', 'cxChips'); services.forEach((s) => w.appendChild(cxBtn(s.title, 'alt', () => choose(s)))); return w; };
-  const free = (s) => !s.oauth || !cxData.connections.some((c) => c.service === s.id);
+  const free = (s) => !['google', 'microsoft'].includes(s.id) || !cxData.connections.some((c) => c.service === s.id);
   const draw = () => {
     const q = find.value.trim().toLowerCase(); list.textContent = '';
-    if (q) { const hit = cxCat.services.filter((s) => free(s) && (s.title + ' ' + s.id + ' ' + s.cat).toLowerCase().includes(q)); list.appendChild(hit.length ? chips(hit) : cxEl('div', 'hint', 'Nothing found. “Any other service” connects anything with a web API.')); return; }
+    if (q) { const hit = cxCat.services.filter((s) => free(s) && (s.title + ' ' + s.id + ' ' + s.cat + ' ' + (s.words || '')).toLowerCase().includes(q)); list.appendChild(hit.length ? chips(hit) : cxEl('div', 'hint', 'Nothing found. “Any other service” connects anything with a web API.')); return; }
     cxCat.categories.forEach((cat) => { const d = cxEl('details'), of = cxCat.services.filter((s) => s.cat === cat && free(s)); d.append(cxEl('summary', '', cat + ' (' + of.length + ')'), chips(of)); list.appendChild(d); });
   };
   find.addEventListener('input', draw); draw(); find.focus();

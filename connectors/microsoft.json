@@ -1,9 +1,13 @@
 {
 "id":"microsoft",
-"title":"Microsoft 365",
+"title":"Microsoft 365 (work or school)",
+"words":"outlook exchange teams sharepoint entra office",
 "cat":"Mail, calendar and office",
 "base":"https://graph.microsoft.com/v1.0",
 "user":"Application (client) ID",
+"optional":[
+"user"
+],
 "oauth":"microsoft",
 "auth":{
 "headers":{
@@ -12,7 +16,7 @@
 },
 "drop":"^(@odata\\.(etag|context)|changeKey|webLink|parentFolderId|conversationIndex|internetMessageId|cTag|eTag)$",
 "link":"https://entra.microsoft.com",
-"setup":"Register an application for all account types and allow public client flows. No secret is needed.",
+"setup":"For work and school accounts. For Outlook.com, Hotmail or Microsoft 365 Personal choose \u201cOutlook.com and Microsoft 365 Personal\u201d. Register an application for all account types and allow public client flows. No secret is needed.",
 "notes":"Everything is Microsoft Graph below /me. Times need a zone: {\"dateTime\":\"2026-05-01T09:00:00\",\"timeZone\":\"Europe/Berlin\"}. Keep answers small with $select and $top. $search takes a quoted text and cannot be combined with $orderby.",
 "check":{
 "op":"me",

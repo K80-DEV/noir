@@ -49,6 +49,429 @@
 "."
 ]
 ],
+"sign_in":{
+"google":{
+"id":"",
+"secret":""
+},
+"microsoft":{
+"id":""
+}
+},
+"mail":[
+{
+"name":"Gmail",
+"domains":[
+"gmail.com",
+"googlemail.com"
+],
+"servers":"imap.gmail.com, smtp.gmail.com",
+"link":"https://myaccount.google.com/apppasswords",
+"hint":"Google wants an app password, which needs 2-Step Verification."
+},
+{
+"name":"iCloud Mail",
+"domains":[
+"icloud.com",
+"me.com",
+"mac.com"
+],
+"servers":"imap.mail.me.com, smtp.mail.me.com:587",
+"link":"https://account.apple.com",
+"hint":"Apple wants an app-specific password."
+},
+{
+"name":"Yahoo Mail",
+"domains":[
+"yahoo.com",
+"ymail.com",
+"rocketmail.com",
+"myyahoo.com",
+"yahoo.co.uk",
+"yahoo.de",
+"yahoo.fr",
+"yahoo.it",
+"yahoo.es",
+"yahoo.ca",
+"yahoo.ie",
+"yahoo.gr",
+"yahoo.in",
+"yahoo.co.in",
+"yahoo.co.id",
+"yahoo.com.br",
+"yahoo.com.ar",
+"yahoo.com.mx",
+"yahoo.com.au",
+"yahoo.com.sg",
+"yahoo.com.ph",
+"yahoo.com.vn",
+"cox.net"
+],
+"servers":"imap.mail.yahoo.com, smtp.mail.yahoo.com",
+"link":"https://login.yahoo.com/account/security",
+"hint":"Yahoo wants an app password."
+},
+{
+"name":"AOL",
+"domains":[
+"aol.com",
+"aim.com",
+"verizon.net"
+],
+"servers":"imap.aol.com, smtp.aol.com",
+"link":"https://login.aol.com/account/security",
+"hint":"AOL wants an app password."
+},
+{
+"name":"GMX",
+"domains":[
+"gmx.net",
+"gmx.de",
+"gmx.at",
+"gmx.ch"
+],
+"servers":"imap.gmx.net, mail.gmx.net",
+"hint":"Allow IMAP in the settings of GMX first. With two-factor sign-in, GMX wants an app password."
+},
+{
+"name":"GMX",
+"domains":[
+"gmx.com",
+"gmx.us",
+"gmx.co.uk",
+"gmx.fr",
+"gmx.es"
+],
+"servers":"imap.gmx.com, mail.gmx.com",
+"hint":"Allow IMAP in the settings of GMX first. With two-factor sign-in, GMX wants an app password."
+},
+{
+"name":"WEB.DE",
+"domains":[
+"web.de"
+],
+"servers":"imap.web.de, smtp.web.de",
+"hint":"Allow IMAP in the settings of WEB.DE first. With two-factor sign-in, WEB.DE wants an app password."
+},
+{
+"name":"mail.com",
+"domains":[
+"mail.com",
+"email.com",
+"usa.com"
+],
+"servers":"imap.mail.com, smtp.mail.com",
+"hint":"mail.com may only allow IMAP with a paid plan."
+},
+{
+"name":"Fastmail",
+"domains":[
+"fastmail.com",
+"fastmail.fm"
+],
+"servers":"imap.fastmail.com, smtp.fastmail.com",
+"link":"https://app.fastmail.com/settings/security",
+"hint":"Fastmail wants an app password."
+},
+{
+"name":"Zoho Mail",
+"domains":[
+"zoho.com",
+"zohomail.com"
+],
+"servers":"imap.zoho.com, smtp.zoho.com",
+"hint":"Allow IMAP in the settings of Zoho first. With two-factor sign-in, Zoho wants an app password."
+},
+{
+"name":"Zoho Mail",
+"domains":[
+"zohomail.eu"
+],
+"servers":"imap.zoho.eu, smtp.zoho.eu",
+"hint":"Allow IMAP in the settings of Zoho first. With two-factor sign-in, Zoho wants an app password."
+},
+{
+"name":"Posteo",
+"domains":[
+"posteo.de",
+"posteo.net",
+"posteo.eu",
+"posteo.org"
+],
+"servers":"posteo.de, posteo.de"
+},
+{
+"name":"mailbox.org",
+"domains":[
+"mailbox.org"
+],
+"servers":"imap.mailbox.org, smtp.mailbox.org"
+},
+{
+"name":"Telekom Mail",
+"domains":[
+"t-online.de",
+"magenta.de"
+],
+"servers":"secureimap.t-online.de, securesmtp.t-online.de",
+"hint":"Telekom wants the separate password for mail programs."
+},
+{
+"name":"Yandex Mail",
+"domains":[
+"yandex.com",
+"yandex.ru",
+"ya.ru"
+],
+"servers":"imap.yandex.com, smtp.yandex.com",
+"link":"https://id.yandex.com/security/app-passwords",
+"hint":"Yandex wants an app password."
+},
+{
+"name":"Mail.ru",
+"domains":[
+"mail.ru",
+"bk.ru",
+"inbox.ru",
+"list.ru",
+"internet.ru"
+],
+"servers":"imap.mail.ru, smtp.mail.ru",
+"hint":"Mail.ru wants an app password."
+},
+{
+"name":"Comcast",
+"domains":[
+"comcast.net"
+],
+"servers":"imap.comcast.net, smtp.comcast.net",
+"hint":"Allow other mail programs in the settings of Xfinity first."
+},
+{
+"name":"AT&T",
+"domains":[
+"att.net",
+"sbcglobal.net",
+"bellsouth.net"
+],
+"servers":"imap.mail.att.net, smtp.mail.att.net",
+"hint":"AT&T wants a secure mail key instead of your password."
+},
+{
+"name":"BT",
+"domains":[
+"btinternet.com"
+],
+"servers":"mail.btinternet.com, mail.btinternet.com"
+},
+{
+"name":"Bluewin",
+"domains":[
+"bluewin.ch"
+],
+"servers":"imaps.bluewin.ch, smtpauths.bluewin.ch"
+},
+{
+"name":"Ziggo",
+"domains":[
+"ziggo.nl"
+],
+"servers":"imap.ziggo.nl, smtp.ziggo.nl:587"
+},
+{
+"name":"Orange",
+"domains":[
+"orange.fr",
+"wanadoo.fr"
+],
+"servers":"imap.orange.fr, smtp.orange.fr"
+},
+{
+"name":"Free",
+"domains":[
+"free.fr"
+],
+"servers":"imap.free.fr, smtp.free.fr"
+},
+{
+"name":"La Poste",
+"domains":[
+"laposte.net"
+],
+"servers":"imap.laposte.net, smtp.laposte.net"
+},
+{
+"name":"Libero",
+"domains":[
+"libero.it"
+],
+"servers":"imapmail.libero.it, smtp.libero.it"
+},
+{
+"name":"Seznam",
+"domains":[
+"seznam.cz"
+],
+"servers":"imap.seznam.cz, smtp.seznam.cz"
+},
+{
+"name":"WP",
+"domains":[
+"wp.pl"
+],
+"servers":"imap.wp.pl, smtp.wp.pl"
+},
+{
+"name":"o2",
+"domains":[
+"o2.pl"
+],
+"servers":"poczta.o2.pl, poczta.o2.pl"
+},
+{
+"name":"UOL",
+"domains":[
+"uol.com.br"
+],
+"servers":"imap.uol.com.br, smtps.uol.com.br:587"
+},
+{
+"name":"Naver",
+"domains":[
+"naver.com"
+],
+"servers":"imap.naver.com, smtp.naver.com",
+"hint":"Allow IMAP in the settings of Naver first."
+},
+{
+"name":"QQ Mail",
+"domains":[
+"qq.com"
+],
+"servers":"imap.qq.com, smtp.qq.com",
+"hint":"QQ Mail wants an authorization code instead of your password."
+},
+{
+"name":"Outlook.com",
+"domains":[
+"outlook.com",
+"hotmail.com",
+"live.com",
+"msn.com",
+"passport.com",
+"outlook.de",
+"outlook.fr",
+"outlook.it",
+"outlook.es",
+"outlook.at",
+"outlook.be",
+"outlook.dk",
+"outlook.cl",
+"outlook.jp",
+"outlook.kr",
+"outlook.ie",
+"outlook.pt",
+"outlook.sg",
+"outlook.in",
+"outlook.com.br",
+"outlook.com.ar",
+"outlook.com.au",
+"outlook.co.id",
+"outlook.co.th",
+"outlook.co.uk",
+"outlook.nl",
+"outlook.ca",
+"outlook.no",
+"outlook.se",
+"outlook.fi",
+"outlook.com.mx",
+"outlook.cn",
+"outlook.ru",
+"hotmail.de",
+"hotmail.fr",
+"hotmail.it",
+"hotmail.es",
+"hotmail.at",
+"hotmail.be",
+"hotmail.dk",
+"hotmail.cl",
+"hotmail.jp",
+"hotmail.kr",
+"hotmail.ie",
+"hotmail.pt",
+"hotmail.sg",
+"hotmail.in",
+"hotmail.com.br",
+"hotmail.com.ar",
+"hotmail.com.au",
+"hotmail.co.id",
+"hotmail.co.th",
+"hotmail.co.uk",
+"hotmail.nl",
+"hotmail.ca",
+"hotmail.no",
+"hotmail.se",
+"hotmail.fi",
+"hotmail.com.mx",
+"hotmail.cn",
+"hotmail.ru",
+"live.de",
+"live.fr",
+"live.it",
+"live.es",
+"live.at",
+"live.be",
+"live.dk",
+"live.cl",
+"live.jp",
+"live.kr",
+"live.ie",
+"live.pt",
+"live.sg",
+"live.in",
+"live.com.br",
+"live.com.ar",
+"live.com.au",
+"live.co.id",
+"live.co.th",
+"live.co.uk",
+"live.nl",
+"live.ca",
+"live.no",
+"live.se",
+"live.fi",
+"live.com.mx",
+"live.cn",
+"live.ru"
+],
+"use":"outlook",
+"hint":"Microsoft no longer accepts passwords here. Choose “Outlook.com and Microsoft 365 Personal” and sign in there."
+},
+{
+"name":"Proton Mail",
+"domains":[
+"proton.me",
+"protonmail.com",
+"protonmail.ch",
+"pm.me"
+],
+"use":"proton",
+"hint":"Proton only lets mail programs in through its Bridge. Choose “Proton Mail (with Proton Bridge)”."
+},
+{
+"name":"Tuta",
+"domains":[
+"tuta.com",
+"tutanota.com",
+"tutanota.de",
+"tutamail.com",
+"tuta.io",
+"keemail.me"
+],
+"use":"",
+"hint":"Tuta lets no other mail programs in, so it cannot be connected."
+}
+],
 "services":[
 {
 "id":"caldav",
@@ -79,13 +502,17 @@
 },
 {
 "id":"email",
-"title":"E-mail (IMAP and SMTP)",
+"title":"E-mail (any provider)",
 "cat":"Mail, calendar and office",
 "address":"imap.example.org, smtp.example.org",
 "user":"E-mail address",
 "secret":"Password or app password",
-"setup":"Works with nearly every provider. Write the server for reading (IMAP) and the one for sending (SMTP); your provider lists both. Ports are only needed if they are not 993 and 465, such as smtp.example.org:587. Providers with two-factor sign-in want an app password. Outlook.com and Microsoft 365 no longer accept passwords here; use the Microsoft connector.",
+"setup":"Enter your address and password. NOIR finds the servers by itself. Many providers want an app password instead of your normal one; NOIR shows where to make it. Outlook.com and Microsoft 365 do not accept passwords here; use their own connection. If the servers are not found, write the one for reading (IMAP) and the one for sending (SMTP), such as imap.example.org, smtp.example.org:587.",
 "mail":true,
+"optional":[
+"address"
+],
+"words":"imap smtp gmail icloud yahoo aol gmx web.de mail.com fastmail zoho posteo mailbox.org t-online yandex orange comcast",
 "areas":[
 "Drafts and sending",
 "Folders",
@@ -115,11 +542,13 @@
 "user":"Client ID",
 "secret":"Client secret",
 "optional":[
+"user",
 "secret"
 ],
 "oauth":"google",
 "link":"https://console.cloud.google.com/apis/credentials",
 "setup":"Create a project, switch on the APIs you want (Gmail, Calendar, Drive, Docs, Sheets, Slides, Tasks, People), fill in the consent screen and create an OAuth client ID.",
+"words":"gmail calendar drive docs sheets contacts",
 "areas":[
 "Calendar",
 "Contacts",
@@ -163,12 +592,16 @@
 },
 {
 "id":"microsoft",
-"title":"Microsoft 365",
+"title":"Microsoft 365 (work or school)",
 "cat":"Mail, calendar and office",
 "user":"Application (client) ID",
 "oauth":"microsoft",
 "link":"https://entra.microsoft.com",
-"setup":"Register an application for all account types and allow public client flows. No secret is needed.",
+"setup":"For work and school accounts. For Outlook.com, Hotmail or Microsoft 365 Personal choose “Outlook.com and Microsoft 365 Personal”. Register an application for all account types and allow public client flows. No secret is needed.",
+"optional":[
+"user"
+],
+"words":"outlook exchange teams sharepoint entra office",
 "areas":[
 "Calendar",
 "Contacts",
@@ -2214,6 +2647,49 @@
 "setup":"For every service with a web API that is not in this list. What is in the first field decides how the key is sent: empty sends Authorization: Bearer KEY; a header name with a colon at the end, such as X-Api-Key:, sends that header; a name with a question mark at the front, such as ?api_key, puts it into the address; anything else is a user name.",
 "areas":[],
 "count":0
+},
+{
+"id":"gmail",
+"title":"Gmail",
+"cat":"Mail, calendar and office",
+"user":"Client ID",
+"secret":"Client secret",
+"optional":[
+"user",
+"secret"
+],
+"oauth":"google",
+"link":"https://console.cloud.google.com/apis/credentials",
+"setup":"Sign in with Google, for mail only. Google wants NOIR to be registered once: create a project, switch on the Gmail API, fill in the consent screen and create an OAuth client ID. Quicker without any of that: choose “E-mail” instead and use an app password.",
+"words":"google mail googlemail email",
+"areas":[
+"Mail"
+],
+"count":66
+},
+{
+"id":"outlook",
+"title":"Outlook.com and Microsoft 365 Personal",
+"cat":"Mail, calendar and office",
+"user":"Application (client) ID",
+"optional":[
+"user"
+],
+"oauth":"microsoft",
+"tenant":"consumers",
+"link":"https://entra.microsoft.com",
+"setup":"For personal accounts: Outlook.com, Hotmail, Live, Microsoft 365 Personal and Family. NOIR has to be registered at Microsoft once, under App registrations: choose an account type that includes personal accounts, and allow public client flows under Authentication. The registration only names NOIR; you then sign in with your personal account. No secret is needed.",
+"words":"hotmail live msn mail email family onedrive",
+"areas":[
+"Calendar",
+"Contacts",
+"Files",
+"Mail",
+"OneNote",
+"Profile and search",
+"To Do"
+],
+"count":813
 }
 ]
 }

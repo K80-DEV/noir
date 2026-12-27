@@ -26,7 +26,7 @@ def _mobile_secrets_read(username):
                 entries[prefix + ":" + name] = value
     master = _vault_master_key()
     try:
-        connections = [c for c in _cx_list(username) if c["ready"] and c["service"] not in _CX_REFRESH]
+        connections = [c for c in _cx_list(username) if c["ready"] and not _cx_signs_in(c["service"])]
     except Exception as e:
         log.warning("connections are not available: %s", e)
         connections = []
@@ -57,7 +57,7 @@ def _mobile_secrets_store(username, name, value):
             return "not a valid key"
         set_setting("%s_key_%s" % (group, item), value, username)
         return None
-    if group != "connect" or not re.fullmatch(r"[a-z0-9]+(_[2-9])?", item) or item.split("_")[0] in _CX_REFRESH:
+    if group != "connect" or not re.fullmatch(r"[a-z0-9]+(_[2-9])?", item) or _cx_signs_in(item.split("_")[0]):
         return "NOIR does not know this service"
     try:
         catalogue, _engine, net = _cx()
@@ -67,6 +67,8 @@ def _mobile_secrets_store(username, name, value):
             return "not a valid value"
         service = item.split("_")[0]
         address, user, secret = _cx_fields(catalogue, net, service, address, user, secret)
+        if catalogue.services[service].get("address") and not address:
+            return "not a valid value"
         what = catalogue.services[service]
         if what.get("secret") and not secret and "secret" not in what.get("optional", ()):
             return "not a valid value"

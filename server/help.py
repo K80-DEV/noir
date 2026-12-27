@@ -195,14 +195,17 @@ HELP_BODIES = {
 <p>You can set each kind to <b>Allow</b>, <b>Ask me</b> or <b>Off</b>. Under <b>Features</b> you can also limit single parts, for example leave DNS on and switch VPN off. The stricter setting counts.</p>
 <p>With <b>Ask me</b> you see the service, the action and everything that is sent, in the chat and in the app. You can allow it once, or allow this action in this chat for 15 minutes. Deleting and access rights are always asked about one by one. No answer within five minutes means no.</p>
 <div class="card warn"><p><b>Allow means without a question.</b> A web page or mail that your agent reads can contain instructions meant to misuse it. If you allow sending or changing without a question, such a text could have its way. That is why only reading is allowed at first.</p></div>
+<h2>E-mail</h2>
+<p><b>E-mail (any provider)</b>: enter your address and password, and NOIR finds the servers. Gmail, iCloud, Yahoo and others want an <b>app password</b> instead of your normal one; the form says so and links to the page. For a provider that NOIR does not know, it asks the domain of your address which servers it uses, then tries the usual names. Your password is only sent after the servers were found, and only encrypted. <b>Gmail</b> is the sign-in with Google for mail alone. Microsoft accepts no passwords for mail programs any more: use one of the two connections below. Proton Mail needs Proton Bridge.</p>
 <h2>Google and Microsoft</h2>
-<p>These need an application that you register once; the form links to the page. When you sign in, choose <b>Everything</b> or <b>Only reading</b>. Connections from before this version are for reading only: sign in again to allow more. For Google the owner also has to set the public https address of NOIR, and the redirect address in the form has to be allowed in the Google console.</p>
+<p><b>Outlook.com and Microsoft 365 Personal</b> is for personal accounts, also Hotmail, Live and Family. <b>Microsoft 365 (work or school)</b> is for accounts of a company or school. You can connect several Gmail and several personal Microsoft accounts.</p>
+<p>These need an application that you register once; the form links to the page. After that every further connection of the same company only needs the button. When you sign in, choose <b>Everything</b> or <b>Only reading</b>. Connections from before this version are for reading only: sign in again to allow more. For Google the owner also has to set the public https address of NOIR, and the redirect address in the form has to be allowed in the Google console.</p>
 <h2>What to know</h2>
 <ul>
 <li>Your agent never sees a key. NOIR adds it when it sends the request and removes it from the answer if a service repeats it.</li>
 <li>Answers go to your model provider like the rest of the chat.</li>
 <li>Connections belong to one account. They are for the owner and admins, and nobody sees or approves those of somebody else.</li>
-<li>Your NOIR app can sync the keys (not those of Google and Microsoft). What your agent may do is set separately in the app and here.</li>
+<li>Your NOIR app can sync the keys (not the sign-ins with Google and Microsoft). What your agent may do is set separately in the app and here.</li>
 <li>Some services change their web API over time. If an action answers that something does not exist, your agent can look up the current address in the documentation of the service and call it with <code>request</code>; the same permissions apply.</li>
 <li><b>Credential shell</b> (owner/admin): <code>vault_list</code> lists entry names, types and sizes, never values; <code>ssh_run</code> runs a command with an SSH key from the vault; <code>run_with_secret</code> hands a value to one program. There is deliberately no tool that reads a secret out. Logins can also come from <a href="vaultwarden">Vaultwarden</a>.</li>
 </ul>

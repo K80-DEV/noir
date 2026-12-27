@@ -1,6 +1,7 @@
 {
 "id":"google",
 "title":"Google",
+"words":"gmail calendar drive docs sheets contacts",
 "cat":"Mail, calendar and office",
 "base":"https://www.googleapis.com",
 "hosts":{
@@ -16,6 +17,7 @@
 "user":"Client ID",
 "secret":"Client secret",
 "optional":[
+"user",
 "secret"
 ],
 "oauth":"google",

@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import unittest
+import urllib.parse
 import zoneinfo
 from pathlib import Path
 from unittest.mock import patch
@@ -216,6 +217,80 @@ class ConnectionsTest(unittest.TestCase):
         said = self.noir._cx_execute("opnsense", {"action": "opnsense_status"}, "owner")
         self.assertIn("another certificate", said)
         self.assertEqual(self.seen, [])
+
+    def test_signing_in_to_a_personal_microsoft_account(self):
+        asked = []
+        def post(url, form):
+            asked.append((url, dict(form)))
+            if url.endswith("devicecode"):
+                return {"device_code": "d", "user_code": "ABCD", "interval": 1, "verification_uri": "https://microsoft.com/link"}
+            if form["grant_type"] == "refresh_token":
+                return {"access_token": "access-1", "expires_in": 3600}
+            return {"refresh_token": "r-personal", "access_token": "x"}
+        noir = self.noir
+        with patch.object(noir, "_ms_post", post), patch.object(noir, "_cx_problem", lambda u, c: ("anna@outlook.com", None)), \
+             patch.object(noir.time, "sleep", lambda s: None):
+            self.assertFalse(self.request(API, cookie=self.owner)[1]["sign_in"]["microsoft"])
+            status, reply = self.ask(op="save", service="outlook")
+            self.assertEqual(status, 200, reply)
+            self.assertEqual([(c["id"], c["ready"]) for c in reply["connections"]], [("outlook", False)])
+            status, reply = self.ask(op="sign_in", id="outlook", scope="full")
+            self.assertEqual(status, 400)
+            self.assertIn("client", reply["error"])
+            self.assertEqual(asked, [])
+            self.assertEqual(self.ask(op="save", id="outlook", user="my-app")[0], 200)
+            self.assertEqual(self.ask(op="sign_in", id="outlook", scope="work")[0], 400)   # Teams is not for these accounts
+            self.assertEqual(self.ask(op="sign_in", id="outlook", scope="full")[0], 200)
+            for _ in range(200):
+                if (noir._cx_get("owner", "outlook") or {}).get("account"): break
+                threading.Event().wait(0.02)
+            c = noir._cx_get("owner", "outlook")
+            self.assertEqual((c["ready"], c["account"], c["scope"]), (True, "anna@outlook.com", "full"))
+            # The second account needs only the button: the registration is known by now.
+            shown = self.request(API, cookie=self.owner)[1]
+            self.assertEqual((shown["sign_in"]["microsoft"], shown["microsoft_flow"]["id"]), (True, "outlook"))
+            self.assertEqual(self.ask(op="save", service="outlook")[0], 200)
+            self.assertEqual(self.ask(op="sign_in", id="outlook_2", scope="read")[0], 200)
+            self.assertEqual(noir._cx_get("owner", "outlook_2")["user"], "my-app")
+            self.assertEqual(noir.ms_access_token("owner", "outlook"), "access-1")
+            self.assertTrue(all("/consumers/" in url for url, _form in asked), asked)
+            self.assertNotIn("Teams", json.dumps([f for _u, f in asked]))
+            # The work connection keeps the address for both kinds, and may exist once.
+            self.assertIn("/common/", noir._ms_urls("microsoft")[0])
+            self.assertEqual(self.ask(op="save", service="microsoft", user="w")[0], 200)
+            self.assertEqual(self.ask(op="save", service="microsoft", user="w")[0], 409)
+            self.assertEqual(self.ask(op="remove", id="outlook")[0], 200)
+            self.assertFalse(noir._vault_peek_exists("owner", "connect-outlook-refresh"))
+        self.assertNotIn("r-personal", json.dumps(self.request(API, cookie=self.owner)[1]))
+
+    def test_gmail_asks_for_mail_only_and_uses_the_known_registration(self):
+        noir, asked = self.noir, []
+        def post(form):
+            asked.append(dict(form))
+            return {"access_token": "a", "refresh_token": "r-gmail", "expires_in": 3600}
+        with patch.object(noir, "_google_redirect_uri", lambda: "https://noir.example.org/oauth/callback"), \
+             patch.object(noir, "_g_token_post", post), patch.object(noir, "_cx_problem", lambda u, c: ("anna@gmail.com", None)):
+            self.assertEqual(self.ask(op="save", service="google", user="g-app", secret="g-secret")[0], 200)
+            self.assertEqual(self.ask(op="save", service="gmail")[0], 200)
+            status, reply = self.ask(op="sign_in", id="gmail", scope="full")
+            self.assertEqual(status, 200, reply)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(reply["open"]).query)
+            self.assertEqual(query["client_id"], ["g-app"])
+            self.assertEqual({s.rpartition("/")[2] for s in query["scope"][0].split()}, {"gmail.modify", "gmail.settings.basic"})
+            back = "/oauth/callback?code=c&state=" + query["state"][0]
+            self.assertIn("another session", noir.google_oauth_callback("somebody", {"code": "c", "state": "x"}))
+            said = noir.google_oauth_callback("owner", {"code": "c", "state": query["state"][0]})
+            self.assertIn("Gmail connected", said, back)
+            self.assertEqual(asked[0]["client_secret"], "g-secret")
+            # It has its own copy, so it still works without the other connection.
+            self.assertEqual(self.ask(op="remove", id="google")[0], 200)
+            self.assertEqual(noir.google_access_token("owner", "gmail"), "a")
+            self.assertEqual((asked[-1]["client_secret"], asked[-1]["refresh_token"]), ("g-secret", "r-gmail"))
+            self.assertFalse(noir._cx_get("owner", "google"))
+            self.assertIn("drive", noir._google_scopes("google", "full"))
+        catalogue = self.request(API + "/catalogue", cookie=self.owner)[1]
+        self.assertNotIn("sign_in", catalogue)
+        self.assertTrue(noir._mobile_secrets_store("owner", "connect:gmail", '{"address":"","user":"x","secret":"y"}'))
 
     def test_only_the_owner_or_an_admin_and_only_their_own(self):
         self.serve()
@@ -436,6 +511,68 @@ class MailTest(unittest.TestCase):
             self.send(plain, seen)
         for one in (server, plain):
             self.assertEqual({line.split()[0].upper() for secure, line in one.lines if not secure} - {"EHLO", "STARTTLS"}, set())
+
+    def test_the_servers_for_an_address(self):
+        known = self.noir._cx()[0].index["mail"]
+        self.assertEqual(len({d for p in known for d in p["domains"]}), sum(len(p["domains"]) for p in known))
+        for p in known:
+            self.assertTrue(p.get("servers") or p["hint"], p["name"])
+            if p.get("servers"):
+                self.assertEqual(len(self.box.servers(self.box.address(p["servers"]))), 2)
+            if p.get("use"):
+                self.assertIn(p["use"], self.noir._cx()[0].services)
+        asked, opened = [], []
+        answers = {}
+        def request(method, url, **_):
+            asked.append(url)
+            if url not in answers: raise self.net.NetError("unreachable", "no")
+            return 200, [], answers[url].encode()
+        def opens(kind, host, port, trusted):
+            opened.append((host, port))
+            if (host, port) not in (("mail.example.org", 993), ("mail.example.org", 587)): raise self.net.NetError("unreachable", "no")
+        with patch.object(self.net, "request", request), patch.object(self.box, "_open", opens):
+            self.assertEqual(self.box.find("Anna@GMAIL.com", known), "imap.gmail.com:993, smtp.gmail.com:465")
+            for refused in ("a@hotmail.com", "a@proton.me", "a@tuta.com", "anna", "a@", "a@localhost", "a@x.org/..", "a@1.2.3.4", "a@b c.org"):
+                with self.assertRaises(self.box.MailError, msg=refused):
+                    self.box.find(refused, known)
+            self.assertEqual((asked, opened), ([], []))
+            self.assertEqual(self.box.find("anna@example.org", known), "mail.example.org:993, mail.example.org:587")
+            self.assertTrue(asked and not any("anna" in url for url in asked))
+            answers["https://autoconfig.example.org/mail/config-v1.1.xml"] = """<clientConfig><emailProvider id="x">
+                <incomingServer type="pop3"><hostname>pop.example.net</hostname><port>995</port><socketType>SSL</socketType></incomingServer>
+                <incomingServer type="imap"><hostname>in.example.net</hostname><port>143</port><socketType>STARTTLS</socketType></incomingServer>
+                <incomingServer type="imap"><hostname>in.example.net</hostname><port>993</port><socketType>SSL</socketType></incomingServer>
+                <incomingServer type="imap"><hostname>also.example.net</hostname><port>993</port><socketType>SSL</socketType></incomingServer>
+                <outgoingServer type="smtp"><hostname>plain.example.net</hostname><port>25</port><socketType>plain</socketType></outgoingServer>
+                <outgoingServer type="smtp"><hostname>out.example.net</hostname><port>587</port><socketType>STARTTLS</socketType></outgoingServer>
+                </emailProvider></clientConfig>"""
+            opened.clear()
+            self.assertEqual(self.box.find("anna@example.org", known), "in.example.net:993, out.example.net:587")
+            self.assertEqual(opened, [])
+        self.assertIsNone(self.box.published("<html>not that</html>"))
+
+    def test_a_short_name_is_only_tried_where_it_is_known(self):
+        self.assertEqual(self.box._names("imap.mail.me.com", "anna@icloud.com"), ["anna@icloud.com", "anna"])
+        self.assertEqual(self.box._names("imap.example.org", "anna@example.org"), ["anna@example.org"])
+
+    def test_a_saved_mail_connection_without_servers(self):
+        server = self.serve()
+        key = os.path.join(self.scratch.name, "vault.key")
+        if not os.path.exists(key):
+            Path(key).write_bytes(os.urandom(self.noir.VAULT_KEY_BYTES))
+        cookie = self.login("owner")
+        found = "127.0.0.1:1, 127.0.0.1:%d" % server.server_address[1]
+        body = {"op": "save", "service": "email", "address": "", "user": "anna@example.org", "secret": "top-secret", "force": True, "label": "Auto"}
+        with patch.object(self.noir, "_vault_key_candidates", lambda: [key]), patch.object(self.box, "find", lambda user, known: found):
+            status, reply = self.request(API, cookie=cookie, body=body)[:2]
+            self.assertEqual(status, 200, reply)
+            mine, = [c for c in reply["connections"] if c["label"] == "Auto"]
+            self.assertEqual((mine["address"], mine["ready"]), (found, True))
+            self.request(API, cookie=cookie, body={"op": "remove", "id": mine["id"]})
+        with patch.object(self.noir, "_vault_key_candidates", lambda: [key]):
+            status, reply = self.request(API, cookie=cookie, body={**body, "user": "anna@hotmail.com"})[:2]
+        self.assertEqual(status, 400)
+        self.assertIn("Personal", reply["error"])
 
     def test_a_saved_mail_connection(self):
         server = self.serve()

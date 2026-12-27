@@ -135,6 +135,32 @@ def _cx_vault_name(cid):
     return _CX_OLD[cid][0] if cid in _CX_OLD else "connect-" + cid.replace("_", "-")
 
 
+def _cx_signs_in(service):
+    """"google" or "microsoft" if the service wants a sign-in there instead of a key, else None."""
+    return _cx()[0].services.get(service, {}).get("oauth")
+
+
+def _cx_refresh_name(cid):
+    return _CX_REFRESH.get(cid) or _cx_vault_name(cid) + "-refresh"
+
+
+def _cx_client(username, cid, kind):
+    """The registration to sign in with, if this connection has none of its own: (client ID, secret or None).
+    First what the user entered for another connection of the same company, then the one that came with NOIR."""
+    for c in _cx_list(username):
+        if c["id"] != cid and c["user"] and _cx_signs_in(c["service"]) == kind:
+            return c["user"], _google_client_secret(username, c["id"]) if kind == "google" else None
+    # Google sends the browser back to the address of this server, so a registration for everybody cannot exist there.
+    return ("", None) if kind == "google" else (str(_cx()[0].index.get("sign_in", {}).get(kind, {}).get("id") or ""), None)
+
+
+def _cx_signed_in(username, cid, scope):
+    """After a sign-in: what was allowed, and whose account it is. The account is only for show."""
+    _cx_change(username, cid, scope=scope)
+    account, _problem = _cx_problem(username, cid)
+    _cx_change(username, cid, account=account or "")
+
+
 def _cx_list(username):
     """The connections of one account, without secrets."""
     catalogue, engine, _net = _cx()
@@ -153,7 +179,7 @@ def _cx_list(username):
         else:
             address, user = str(about.get("address") or ""), str(about.get("user") or "")
         secret = _cx_vault_name(cid) in sealed
-        ready = _CX_REFRESH[cid] in sealed if cid in _CX_REFRESH else all((
+        ready = _cx_refresh_name(cid) in sealed if what.get("oauth") else all((
             address or not what.get("address"), user or not what.get("user") or "user" in what.get("optional", ()),
             secret or not what.get("secret") or "secret" in what.get("optional", ())))
         if not (ready or secret or address or user or about):
@@ -320,8 +346,9 @@ def _cx_runner(username, c, secret, zone=None):
 
 def _cx_with_secret(username, c, work):
     """Runs work(secret). RuntimeError if the vault is locked or the sign-in ended."""
-    if c["service"] in _CX_REFRESH:
-        return work(google_access_token(username) if c["service"] == "google" else ms_access_token(username))
+    kind = _cx_signs_in(c["service"])
+    if kind:
+        return work((google_access_token if kind == "google" else ms_access_token)(username, c["id"]))
     if not c["has_secret"]:
         return work("")
     box = []
@@ -377,7 +404,9 @@ def _cx_fields(catalogue, net, service, address, user, secret):
     optional = what.get("optional", ())
     address, user = str(address or "").strip(), str(user or "").strip()
     secret = None if secret is None else str(secret).strip()
-    if what.get("address"):
+    if what.get("mail") and not str(address):
+        pass   # the servers are looked up when the user saves it
+    elif what.get("address"):
         try:
             address = _cx_mail().address(address) if what.get("mail") else net.address(address)
             if address.startswith("http:"):   # a name may lead anywhere
@@ -430,7 +459,7 @@ def _cx_api(h, part, body=None):
         h._json(503, {"error": "Connectors do not work: %s. Copy the whole folder connectors next to NOIR." % e})
         return
     if part == "catalogue" and body is None:
-        h._json(200, {k: v for k, v in catalogue.index.items() if k != "common"})
+        h._json(200, {k: v for k, v in catalogue.index.items() if k not in ("common", "sign_in")})
         return
     if part == "actions" and body is None:
         q = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
@@ -452,8 +481,12 @@ def _cx_api(h, part, body=None):
             h._json(*reply)
             return
     google = _google_redirect_uri()
+    def known(kind):   # whether a sign-in needs no client ID any more
+        try: return bool(_cx_client(name, "", kind)[0])
+        except RuntimeError: return False
     h._json(200, {"connections": _cx_list(name), "locked": not VAULT_CRYPTO_OK or _vault_master_key() is None,
-                  "google_redirect": google, "microsoft_flow": ms_flow_status(name)})
+                  "google_redirect": google, "microsoft_flow": ms_flow_status(name),
+                  "sign_in": {kind: known(kind) for kind in ("google", "microsoft")}})
 
 
 def _cx_change_api(name, body, catalogue, engine, net):
@@ -467,6 +500,11 @@ def _cx_change_api(name, body, catalogue, engine, net):
         except ValueError as e:
             return 400, {"error": str(e)}
         what = catalogue.services[service]
+        if what.get("mail") and not address:
+            try:
+                address = _cx_mail().find(user, catalogue.index["mail"])
+            except (_cx_mail().MailError, net.NetError) as e:
+                return 400, {"error": "%s." % str(e).rstrip(".")}
         if secret == "" and (c is None or "secret" not in what.get("optional", ())):
             secret = None
         if what.get("secret") and not secret and not (c and c["has_secret"]) and "secret" not in what.get("optional", ()):
@@ -477,7 +515,7 @@ def _cx_change_api(name, body, catalogue, engine, net):
             if c is None:
                 have = {x["id"] for x in _cx_list(name)}
                 cid = next((i for i in [service] + ["%s_%d" % (service, n) for n in range(2, 10)] if i not in have), "")
-                if not cid or cid != service and what.get("oauth") or len(have) >= _CX_MAX:
+                if not cid or cid != service and service in _CX_REFRESH or len(have) >= _CX_MAX:
                     return 409, {"error": "There cannot be another connection of this kind."}
             trusted = c["certificate"] if c and c["address"] == address else ""
             if what.get("mail") or address.startswith("https://"):
@@ -525,23 +563,35 @@ def _cx_change_api(name, body, catalogue, engine, net):
             return 502, {"error": problem}
         _cx_change(name, cid, account=account or "")
     elif op == "remove":
-        for entry in (_cx_vault_name(cid), _CX_REFRESH.get(cid)):
+        for entry in (_cx_vault_name(cid), _cx_refresh_name(cid) if _cx_signs_in(c["service"]) else ""):
             if entry:
                 _cst_unseal(name, entry)
-        _g_token_cache.pop(name, None) if cid == "google" else _ms_token_cache.pop(name, None) if cid == "microsoft" else None
+        _g_token_cache.pop((name, cid), None)
+        _ms_token_cache.pop((name, cid), None)
+        with _ms_flows_lock:   # a sign-in that is still waiting must not bring it back
+            if _ms_flows.get(name, {}).get("conn") == cid:
+                _ms_flows.pop(name)
         for key in _CX_OLD.get(cid, ("", "", ""))[1:]:
             if key:
                 set_setting(key, "", name)
         _cx_change(name, cid, gone=True)
         log_event(name, "connector.removed", service=c["service"])
-    elif op == "sign_in" and cid in _CX_REFRESH:
+    elif op == "sign_in" and _cx_signs_in(c["service"]):
         scope = str(body.get("scope") or "")
-        if scope not in ("read", "full", "work") or scope == "work" and cid != "microsoft":
+        if scope not in ("read", "full", "work") or scope == "work" and c["service"] != "microsoft":
             return 400, {"error": "unknown scope"}
-        if cid == "google":
-            url, problem = google_connect_url(name, scope)
+        kind = _cx_signs_in(c["service"])
+        if not c["user"]:   # kept with the connection, because its access belongs to this registration
+            try:
+                client, secret = _cx_client(name, cid, kind)
+                if client:
+                    _cx_store(name, cid, "", client, secret)
+            except RuntimeError as e:
+                return 409, {"error": str(e)}
+        if kind == "google":
+            url, problem = google_connect_url(name, scope, cid)
             return (400, {"error": problem.replace("Error: ", "", 1)}) if problem else (200, {"open": url})
-        shown, problem = ms_start_device_flow(name, scope)
+        shown, problem = ms_start_device_flow(name, scope, cid)
         if problem:
             return 400, {"error": problem.replace("Error: ", "", 1)}
     else:

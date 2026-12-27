@@ -111,7 +111,7 @@ GOOGLE_TIMEOUT = 25
 GOOGLE_STATE_TTL = 600
 _oauth_states = {}
 _oauth_states_lock = _g_thr.Lock()
-_g_token_cache = {}          # username -> (access_token, expires_at)
+_g_token_cache = {}          # (username, connection) -> (access_token, expires_at)
 def _g_b64url(raw):
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 def _vault_seal(username, name, vtype, value_text):
@@ -137,16 +137,16 @@ def _vault_seal(username, name, vtype, value_text):
 def _vault_peek_exists(username, name):
     with sqlite3.connect(DB_PATH) as db:
         return db.execute("SELECT 1 FROM vault WHERE username=? AND name=?", (username, name)).fetchone() is not None
-def _google_client_secret(username):
+def _google_client_secret(username, conn="google"):
     """Optional OAuth client secret from the vault. None = public client (PKCE
     alone). Decrypted in-process only; never returned to any caller's output."""
     with sqlite3.connect(DB_PATH) as db:
         row = db.execute("SELECT blob FROM vault WHERE username=? AND name=?",
-                         (username, GOOGLE_SECRET_NAME)).fetchone()
+                         (username, _cx_vault_name(conn))).fetchone()
     if not row:
         return None
     try:
-        return vault_decrypt(_vault_master_key(), username, GOOGLE_SECRET_NAME, row[0]).decode("utf-8")
+        return vault_decrypt(_vault_master_key(), username, _cx_vault_name(conn), row[0]).decode("utf-8")
     except Exception:
         raise RuntimeError("Google client-secret vault entry could not be decrypted (wrong key or tampered blob)")
 def _google_redirect_uri():
@@ -182,13 +182,18 @@ def _g_token_post(form):
         raise RuntimeError("Google token endpoint refused the request (HTTP %d)%s" % (code, detail))
     except Exception as e:
         raise RuntimeError("could not reach Google's token endpoint (%s)" % type(e).__name__)
-def google_connect_url(username, scope="read"):
+def _cx_client_id(username, conn):
+    c = _cx_get(username, conn)
+    return c["user"] if c else ""
+def _google_scopes(conn, scope):
+    """The connection "gmail" is for mail alone and asks for nothing else."""
+    scopes = (GOOGLE_SCOPES if scope == "read" else GOOGLE_SCOPES_FULL).split()
+    return " ".join(s for s in scopes if conn.split("_")[0] != "gmail" or "/gmail." in s)
+def google_connect_url(username, scope="read", conn="google"):
     """Build the consent URL for this user. Returns (url, error)."""
-    cid = (get_setting("google_client_id", "", username) or "").strip()
+    cid = _cx_client_id(username, conn)
     if not cid:
-        return None, ("Error: google_client_id is not set for this user - the OAuth app client id goes "
-                      "in Settings (or set_setting), and an optional client secret as vault entry "
-                      "%r. See the F12.2 setup guide." % GOOGLE_SECRET_NAME)
+        return None, "Error: the client ID is missing. NOIR has to be registered at Google once; the form says how."
     # AUDIT/B8: R11-C1 made _google_redirect_uri() return "" when the owner
     # has not configured an https base - but this caller never looked, so the
     # consent URL shipped redirect_uri= (empty) and Google answered with an
@@ -216,10 +221,10 @@ def google_connect_url(username, scope="read"):
         if len(_oauth_states) >= 256:
             for k, _v in sorted(_oauth_states.items(), key=lambda kv: kv[1]["ts"])[:64]:
                 _oauth_states.pop(k, None)
-        _oauth_states[state] = {"user": username, "verifier": verifier, "ts": now, "scope": scope}
+        _oauth_states[state] = {"user": username, "verifier": verifier, "ts": now, "scope": scope, "conn": conn}
     q = _nc_up.urlencode({
         "client_id": cid, "redirect_uri": _ruri, "response_type": "code",
-        "scope": GOOGLE_SCOPES if scope == "read" else GOOGLE_SCOPES_FULL, "access_type": "offline", "prompt": "consent",
+        "scope": _google_scopes(conn, scope), "access_type": "offline", "prompt": "consent",
         "state": state, "code_challenge": challenge, "code_challenge_method": "S256"})
     return GOOGLE_AUTH_URL + "?" + q, None
 def google_oauth_callback(username, params):
@@ -237,12 +242,13 @@ def google_oauth_callback(username, params):
             return "Error: OAuth state is unknown, expired, or belongs to another session - start the connection again."
         if not code:
             return "Error: Google returned no authorization code."
-        cid = (get_setting("google_client_id", "", username) or "").strip()
+        conn = ent["conn"]
+        cid = _cx_client_id(username, conn)
         if not cid:
             return "Error: google_client_id vanished mid-flow - nothing was stored."
         form = {"grant_type": "authorization_code", "code": code, "client_id": cid,
                 "redirect_uri": _google_redirect_uri(), "code_verifier": ent["verifier"]}
-        secret = _google_client_secret(username)
+        secret = _google_client_secret(username, conn)
         if secret:
             form["client_secret"] = secret
         tok = _g_token_post(form)
@@ -252,26 +258,27 @@ def google_oauth_callback(username, params):
                 "Error: Google issued no refresh token. This happens on re-consent to an app you "
                 "already granted - revoke NOIR at https://myaccount.google.com/permissions and "
                 "connect again. Nothing was stored.")
-        _vault_seal(username, GOOGLE_REFRESH_NAME, "api_key", rt)
-        _g_token_cache.pop(username, None)
-        _cx_change(username, "google", scope=ent["scope"])
-        return ("Google connected for %s%s. The token is sealed as vault entry %r and was shown to no one, "
-                "including this page. What your agent may do is under Settings, Connectors, Google."
-                % (username, ", for reading only" if ent["scope"] == "read" else "", GOOGLE_REFRESH_NAME))
+        refresh_name = _cx_refresh_name(conn)
+        _vault_seal(username, refresh_name, "api_key", rt)
+        _g_token_cache.pop((username, conn), None)
+        _cx_signed_in(username, conn, ent["scope"])
+        return ("%s connected for %s%s. The token is sealed as vault entry %r and was shown to no one, "
+                "including this page. What your agent may do is under Settings, Connectors."
+                % ("Gmail" if conn.startswith("gmail") else "Google", username, ", for reading only" if ent["scope"] == "read" else "", refresh_name))
     except RuntimeError as e:
         return "Error: %s" % e
-def google_access_token(username):
+def google_access_token(username, conn="google"):
     """Current access token for this user (in-memory cache, 60 s safety margin).
     Refreshes via vault_use(google-refresh); if Google rotates the refresh
     token, the new one is re-sealed immediately. Raises RuntimeError safe."""
     now = time.time()
-    ent = _g_token_cache.get(username)
+    ent = _g_token_cache.get((username, conn))
     if ent and ent[1] > now + 60:
         return ent[0]
-    cid = (get_setting("google_client_id", "", username) or "").strip()
+    cid = _cx_client_id(username, conn)
     if not cid:
         raise RuntimeError("google_client_id is not set - cannot refresh the Google token")
-    secret = _google_client_secret(username)
+    secret = _google_client_secret(username, conn)
     def refresh(rt):
         form = {"grant_type": "refresh_token", "refresh_token": rt, "client_id": cid}
         if secret:
@@ -279,16 +286,16 @@ def google_access_token(username):
         tok = _g_token_post(form)
         new_rt = tok.get("refresh_token")
         if new_rt and new_rt != rt:
-            _vault_seal(username, GOOGLE_REFRESH_NAME, "api_key", new_rt)
+            _vault_seal(username, _cx_refresh_name(conn), "api_key", new_rt)
         at = tok.get("access_token")
         if not at:
             raise RuntimeError("Google token response carried no access_token")
-        _g_token_cache[username] = (at, now + float(tok.get("expires_in") or 3600))
+        _g_token_cache[(username, conn)] = (at, now + float(tok.get("expires_in") or 3600))
         return at
     try:
-        return vault_use(username, GOOGLE_REFRESH_NAME, refresh)
+        return vault_use(username, _cx_refresh_name(conn), refresh)
     except RuntimeError as e:
-        _g_token_cache.pop(username, None)
+        _g_token_cache.pop((username, conn), None)
         raise RuntimeError(str(e))
 def google_connection_status(username):
     """Safe one-liner for the F13 help/connection surface: names only, no values."""
@@ -327,9 +334,12 @@ def _ms_scopes(scope):
     return {"full": MS_SCOPES_FULL, "work": MS_SCOPES_WORK}.get(scope, MS_SCOPES)
 _ms_flows = {}               # username -> flow dict (only the latest flow per user is live)
 _ms_flows_lock = _g_thr.Lock()
-_ms_token_cache = {}         # username -> (access_token, expires_at)
-def _ms_urls():
-    base = MS_AUTH_BASE + "/" + MS_TENANT + "/oauth2/v2.0/"
+_ms_token_cache = {}         # (username, connection) -> (access_token, expires_at)
+def _ms_urls(conn="microsoft"):
+    # An application that is registered for personal accounts only is refused at /common, and at
+    # /consumers nobody ends up in a work account by accident. The catalogue says which one counts.
+    what = _cx()[0].services.get(conn.split("_")[0], {})
+    base = MS_AUTH_BASE + "/" + what.get("tenant", MS_TENANT) + "/oauth2/v2.0/"
     return base + "devicecode", base + "token"
 def _ms_post(url, form):
     """POST an OAuth form; returns parsed JSON (even error JSON). Error paths
@@ -354,23 +364,24 @@ def _ms_post(url, form):
         raise RuntimeError("Microsoft token endpoint refused the request (HTTP %d)" % code)
     except Exception as e:
         raise RuntimeError("could not reach Microsoft's login endpoint (%s)" % type(e).__name__)
-def _ms_client_id(username):
-    cid = (get_setting("ms_client_id", "", username) or "").strip()
+def _ms_client_id(username, conn="microsoft"):
+    cid = _cx_client_id(username, conn)
     if not cid:
-        raise RuntimeError("ms_client_id is not set for this user - the Entra app registration's "
-                           "client id goes in Settings (see the F12.3 setup guide)")
+        raise RuntimeError("the application (client) ID is missing. NOIR has to be registered at Microsoft once; the form says how")
     return cid
-def ms_start_device_flow(username, scope="read"):
+def ms_start_device_flow(username, scope="read", conn="microsoft"):
     """Begin a device-code flow. Returns (safe_display_string, error).
     Spawns one bounded poller thread per flow; a newer start replaces the old."""
     try:
-        cid = _ms_client_id(username)
-        dev_url, tok_url = _ms_urls()
+        cid = _ms_client_id(username, conn)
+        dev_url, tok_url = _ms_urls(conn)
         resp = _ms_post(dev_url, {"client_id": cid, "scope": _ms_scopes(scope)})
     except RuntimeError as e:
         return None, "Error: %s" % e
     if "device_code" not in resp:
-        return None, "Error: Microsoft refused the device-code request (%s)" % str(resp.get("error") or "malformed response")[:60]
+        return None, ("Error: Microsoft refused to start the sign-in (%s). Check the client ID, and that the registration allows %s and public client flows"
+                      % (str(resp.get("error") or "malformed response")[:60],
+                         "personal Microsoft accounts" if conn.startswith("outlook") else "your kind of account"))
     now = time.time()
     entry = {
         "device_code": resp["device_code"],
@@ -379,6 +390,7 @@ def ms_start_device_flow(username, scope="read"):
         "tok_url": tok_url,
         "cid": cid,
         "scope": scope,
+        "conn": conn,
         "interval": max(3, int(resp.get("interval") or 5)),
         "deadline": now + min(int(resp.get("expires_in") or 900), 900),
         "status": "pending",
@@ -424,9 +436,9 @@ def _ms_poller(username, entry):
                 entry["status"] = "error"
                 entry["detail"] = "no refresh token in response (is offline_access in the app?)"
                 return
-            _vault_seal(username, MS_REFRESH_NAME, "api_key", rt)
-            _ms_token_cache.pop(username, None)
-            _cx_change(username, "microsoft", scope=entry["scope"])
+            _vault_seal(username, _cx_refresh_name(entry["conn"]), "api_key", rt)
+            _ms_token_cache.pop((username, entry["conn"]), None)
+            _cx_signed_in(username, entry["conn"], entry["scope"])
             entry["status"] = "connected"
             return
         entry["status"] = "expired"
@@ -438,35 +450,35 @@ def ms_flow_status(username):
         e = _ms_flows.get(username)
         if not e:
             return None
-        return {"status": e["status"], "detail": e["detail"],
+        return {"id": e["conn"], "status": e["status"], "detail": e["detail"],
                 "user_code": e.get("user_code", ""), "uri": e.get("uri", "")}
-def ms_access_token(username):
+def ms_access_token(username, conn="microsoft"):
     """Current Graph access token (in-memory cache, 60 s margin). Refreshes via
     vault_use(ms-refresh); rotated refresh tokens are re-sealed immediately."""
     now = time.time()
-    ent = _ms_token_cache.get(username)
+    ent = _ms_token_cache.get((username, conn))
     if ent and ent[1] > now + 60:
         return ent[0]
-    cid = _ms_client_id(username)
-    _, tok_url = _ms_urls()
+    cid = _ms_client_id(username, conn)
+    _, tok_url = _ms_urls(conn)
     def refresh(rt):
         resp = _ms_post(tok_url, {"grant_type": "refresh_token", "refresh_token": rt,
-                                  "client_id": cid, "scope": _ms_scopes(_cx_saved(username).get("microsoft", {}).get("scope"))})
+                                  "client_id": cid, "scope": _ms_scopes(_cx_saved(username).get(conn, {}).get("scope"))})
         if resp.get("error"):
             raise RuntimeError("Microsoft refused the stored refresh token (%s) - the user has to sign in again under Settings, Connectors"
                                % str(resp["error"])[:60])
         new_rt = resp.get("refresh_token")
         if new_rt and new_rt != rt:
-            _vault_seal(username, MS_REFRESH_NAME, "api_key", new_rt)
+            _vault_seal(username, _cx_refresh_name(conn), "api_key", new_rt)
         at = resp.get("access_token")
         if not at:
             raise RuntimeError("Microsoft token response carried no access_token")
-        _ms_token_cache[username] = (at, now + float(resp.get("expires_in") or 3600))
+        _ms_token_cache[(username, conn)] = (at, now + float(resp.get("expires_in") or 3600))
         return at
     try:
-        return vault_use(username, MS_REFRESH_NAME, refresh)
+        return vault_use(username, _cx_refresh_name(conn), refresh)
     except RuntimeError as e:
-        _ms_token_cache.pop(username, None)
+        _ms_token_cache.pop((username, conn), None)
         raise RuntimeError(str(e))
 def ms_connection_status(username):
     """Safe one-liner for the connection surface: names/booleans only."""
