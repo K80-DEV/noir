@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.6/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.7/",
   "files": [
     {
       "bytes": 3169637,
       "path": "cairn.py",
-      "sha256": "c896dce13ddbf8daf68be831065b258984bc012cb8360e5c8008fbccb2202e8a"
+      "sha256": "66beb658189174cf8a94bef575d09fe7477901863f68d3c8e4627bd1994a9152"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 47,
-  "notes": "NOIR 0.8.7.6 - Gmail, personal Microsoft accounts, and mail where you just log in: a personal Microsoft connection of its own (Outlook.com, Hotmail, Live, Microsoft 365 Personal and Family - mail, calendar, contacts, OneDrive, To Do and OneNote, without mixing in work or school); Google sign-in for mail alone; and e-mail for any provider where NOIR finds the servers from the address domain and says so while you type if an app password is needed. Up to nine Gmail and nine personal Microsoft accounts. Version 0.8.7.6, shared with the Android app. Nonce 47.",
-  "released_utc": "2026-12-27T23:20:00Z",
+  "nonce": 48,
+  "notes": "NOIR 0.8.7.7 - the same version number as the app: remote voices keep working while they play. Version 0.8.7.7, shared with the Android app. Nonce 48.",
+  "released_utc": "2026-12-27T23:50:00Z",
   "schema": 1,
-  "version": "0.8.7.6",
-  "sig": "Yuypv/COpKtVYxpbJ1zSqIIsAkZPoJz95qfBAB8jvyCnsvVAYp+mXFAlS1wk5ZsK8T3teUK/iajpRJQN1l9hAw=="
+  "version": "0.8.7.7",
+  "sig": "rfRdXLa6UdTTj5ho3iD7e1MLQZjXA1UhvA+UGjnnh0gU8zSAwWK/UNeCH605mhprSh5sYowySRPlPDBSehahAg=="
 }
