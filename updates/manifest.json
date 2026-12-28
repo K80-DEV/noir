@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.1.1/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2/",
   "files": [
     {
-      "bytes": 3243080,
+      "bytes": 3243078,
       "path": "cairn.py",
-      "sha256": "cab20e3662747c47829a09b88187604a125467af62f84e1a1d4ea40d395ab9c8"
+      "sha256": "16179da1463140279f97062fb925ded57b90015c5f246903c1630dfa65e20b0f"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 55,
-  "notes": "NOIR 0.9.1.1 - bubbles can appear (Android 13+ shortcut publishing fixed), the end-of-turn check card is named Checking for loose ends, and NOIR asks less often: only real work right after I will or Let me counts. No table changes. Update both sides, any order. Version 0.9.1.1, shared with the Android app. Nonce 55.",
-  "released_utc": "2026-12-28T20:00:07Z",
+  "nonce": 56,
+  "notes": "NOIR 0.9.2 - the assistant has ears and eyes: Settings > Phone Assistant > Listen for the name; answers aloud, write everything down, take a picture, record sound or video, Bluetooth start, fingerprint on a locked phone. Server side is the version number only; the feature is in the app. No table changes. Version 0.9.2, shared with the Android app. Nonce 56.",
+  "released_utc": "2026-12-28T23:58:36Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.1.1",
-  "sig": "An9m54skj+YxyJGsiVu00nURphtg3tb2xwgrttzuwW3eRPpS3yFx9p+LMZ/VoAyok1lBcnR3Vkg1bmJ3Xb4BCg=="
+  "version": "0.9.2",
+  "sig": "SC5hm4tFX1tR9woMpxyAhy/e2JVkM1Benkt+X5EqZi0WvF5auj8UxswTI9KKqVAbIHceG6OkkMe3RW1IvilWBw=="
 }
