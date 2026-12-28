@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.8/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.9/",
   "files": [
     {
+      "bytes": 3231784,
       "path": "cairn.py",
-      "sha256": "27c96fd9b10e81ed078c8ba5d14d352f48396fbc529a1904f2f9acaed3323d49",
-      "bytes": 3211620
+      "sha256": "7f47958da7dfc54107d2dc8c4cc5339e61c07a312fa59b818df060fa44e122aa"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 51,
-  "notes": "NOIR 0.8.8 - SECURITY release: service keys encrypted at rest with the vault key, fresh per-message keys between two servers, translate text and messages on web and app, Nextcloud backup sends a fresh encrypted backup, emotion brackets and trailing model markers hidden everywhere, fixed a malformed tool call that could lose model output. Update both sides. Version 0.8.8, shared with the Android app. Nonce 51.",
-  "released_utc": "2026-12-28T16:01:03Z",
+  "nonce": 52,
+  "notes": "NOIR 0.8.9 - what is running goes on after an update: running answers, tasks, loops and long tasks are recorded, NOIR restarts and continues there; tools that already ran do not run again; the chat page waits and goes on by itself; interrupted app answers continue below the written part, but only after updates, not crashes. No table changes. Update both sides, any order. Version 0.8.9, shared with the Android app. Nonce 52.",
+  "released_utc": "2026-12-28T17:34:38Z",
   "schema": 1,
-  "security": true,
-  "version": "0.8.8",
-  "sig": "h9djXONesalA3JDRIwSax7dqeTfECCWhkC3/DLSOzo0amQouF0rEJTDU7oxqAwe34EsmJ0oo541P+WI9RgSfBQ=="
+  "security": false,
+  "version": "0.8.9",
+  "sig": "ZMH+pGqyKLQtrb17gLflSrEKLKBpBS8Nphwj7Li2TtWg/Ts7xHtezntmULVrcPUs2L5gEclIywPRHUEVGY5nDw=="
 }
