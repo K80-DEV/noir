@@ -352,10 +352,10 @@ def _p1i_dispatch(rec, evt):
         elif event_type == "reasoning" and data.get("content"):
             rec["reasoning"].append(data["content"])
             _u42c = str(data["content"])
-            if rec["blocks"] and rec["blocks"][-1].get("k") == "r":
+            if rec["blocks"] and rec["blocks"][-1].get("k") == "r" and bool(rec["blocks"][-1].get("loose")) == bool(data.get("loose")):
                 rec["blocks"][-1]["x"] += _u42c
             else:
-                rec["blocks"].append({"k": "r", "x": _u42c})
+                rec["blocks"].append({"k": "r", "x": _u42c, **({"loose": True} if data.get("loose") else {})})
         elif event_type == "tool_args":
             # Progressive args open the card early; idx maps the eventual
             # tool_call onto THIS block position. Same idx+name merges.

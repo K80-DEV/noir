@@ -392,7 +392,7 @@ class _ChatRoutes:
                     if _u42b.get("k") == "t" and _u42b.get("x"):
                         emit("message", {"content": _u42b["x"]})
                     elif _u42b.get("k") == "r" and _u42b.get("x"):
-                        emit("reasoning", {"content": _u42b["x"]})
+                        emit("reasoning", {"content": _u42b["x"], **({"loose": True} if _u42b.get("loose") else {})})
                     elif _u42b.get("k") == "x" and 0 <= _u42b.get("i", -1) < len(snap["tools"]):
                         _u42t = snap["tools"][_u42b["i"]]
                         emit("tool_call", {"name": _u42t["name"], "arguments": _u42t["arguments"]})
@@ -1604,7 +1604,7 @@ def _chat_answer(live, send_event, model_cfg, allow_tools, eff_tools):
             # Persist chronological blocks. Storing text/think in
             # the blocks themselves (not offsets) dodges Python/JS
             # index-encoding drift on emoji. Only tool-bearing turns
-            # need it - a pure-text turn has exactly one layout.
+            # need it, and those with loose ends - a pure-text turn has exactly one layout.
             _u42_blocks = None
             try:
                 _u42_bl = []
@@ -1614,7 +1614,7 @@ def _chat_answer(live, send_event, model_cfg, allow_tools, eff_tools):
                             _u42_bl.append(dict(_u42_b))
                     elif _u42_b.get("k") == "x" and 0 <= _u42_b.get("i", -1) < len(tool_log):
                         _u42_bl.append({"k": "x", "i": _u42_b["i"]})
-                if any(_u42_b.get("k") == "x" for _u42_b in _u42_bl):
+                if any(_u42_b.get("k") == "x" or _u42_b.get("loose") for _u42_b in _u42_bl):
                     _u42_blocks = json.dumps(_u42_bl)
             except Exception:
                 _u42_blocks = None

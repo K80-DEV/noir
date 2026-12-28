@@ -25,17 +25,19 @@ def _p26_pinger(wfile, wlock, stop):
 KEEP_GOING_CUT = 12        # how often one turn goes on after the output limit
 KEEP_GOING_SAID = 1        # how often in a row the AI is reminded that it only announced something
 _DONE_WORD = "[done]"
+# What it is about to do has to be work, and the verb has to be right there. "I'll be right here", "Let's do it!" or "I'll keep a seat
+# warm for the build" ends an answer like any other sentence.
 _GOES_ON = re.compile(
-    r"^\W*(?:(?:ok(?:ay)?|now|next|first|then|alright|great|perfect|good|right|so|and|also|but)\b[\s,:;.!-]*)*"
-    r"(?:let me\b(?! know)|let['\u2019]s\b|i['\u2019]ll\b|i will\b|i['\u2019]m (?:now )?going to\b|i am (?:now )?going to\b|i(?:['\u2019]m| am) (?:now )?(?:checking|running|starting|looking|reading|creating|writing|updating|fixing)\b"
-    r"|time to\b|moving on\b|proceeding\b|continuing\b|(?:jetzt |nun |als n\u00e4chstes )?(?:ich werde|werde ich|lass mich|ich (?:pr\u00fcfe|schaue|starte|mache|lese|schreibe))\b"
+    r"^\W*(?:(?:ok(?:ay)?|now|next|first|then|alright|great|perfect|good|right|so|and|also|but)\b[\s,:;.!-]*)*(?:"
+    r"(?:let me|let['\u2019]s|i['\u2019]ll|i will|time to|(?:i['\u2019]m|i am) (?:now )?going to)(?:\s+(?:now|just|also|first|then|next|quickly|quick|actually|carefully|go (?:ahead and|and)|start by|try to|(?:take|have|do|run) an?(?:other)?|closer|second|full|fresh))*\s+"
+    r"(?:check|look(?! (?:forward|after))|inspect|examin|investigat|analy[sz]|review|verif|test|run\b|start|launch|search|find\b|fetch|download|upload|install|read\b|open|creat|write|updat|fix|edit|chang|add\b|remov|delet|move\b|cop(?:y|ie)|renam|build|compil|deploy|configur|set up|continu|proceed|pull|grab|query|list\b|scan|sort|convert|generat|calculat|send|save\b|call the|use the|go (?:through|over)|dig|gather|try|get (?:started|that|the|it|on it)|do (?:that|this|it) (?:now|next|first))"
+    r"|(?:i['\u2019]m|i am) (?:now )?(?:checking|running|starting|looking(?! (?:forward|after))|reading|creating|writing|updating|fixing)\b|moving on\b|proceeding\b|continuing\b)", re.I)
+_GOES_ON_OTHER = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|now|next|first|then|alright|great|perfect|good|right|so|and|also|but)\b[\s,:;.!-]*)*(?:(?:jetzt |nun |als n\u00e4chstes )?(?:ich werde|werde ich|lass mich|ich (?:pr\u00fcfe|schaue|starte|mache|lese|schreibe))\b"
     r"|(?:ahora )?(?:voy a|d\u00e9jame|vamos a)\b|(?:maintenant,? )?(?:je vais|laisse[zs]?-moi)\b|(?:agora )?(?:vou|deixe?-me|deixa eu)\b|(?:adesso |ora )?(?:vado a|lasciami|procedo)\b)", re.I)
-# What it is about to do has to be work. "I'll be right here" or "Let's do it!" ends an answer like any other sentence.
-_WORK = re.compile(
-    r"\b(?:check|look(?!\w* (?:forward|after))|inspect|examin|investigat|analy[sz]|review|verif|test|run\b|running|start|launch|search|find\b|fetch|download|upload|install"
-    r"|read\b|reading|open|creat|writ|updat|fix|edit|chang|add\b|adding|remov|delet|mov(?:e|ing)\b|cop(?:y|ie)|renam|build|compil|deploy|configur|set up|continu|proceed"
-    r"|pull|grab|query|list\b|scan|sort|convert|generat|calculat|send|sav(?:e|ing)\b|call(?:ing)? the|use the|go (?:through|ahead)|dig|gather|try"
-    r"|pr\u00fcf|schau|les[et]|lies|schreib|such|\u00f6ffn|\u00e4nder|erstell|behe|install|f\u00fchr|mache? (?:das|es|mich|weiter)|seh"
+# In these languages the verb can come at the end.
+_WORK_OTHER = re.compile(
+    r"\b(?:pr\u00fcf|schau|les[et]|lies|schreib|such|\u00f6ffn|\u00e4nder|erstell|behe|install|f\u00fchr|mache? (?:das|es|mich|weiter)|seh"
     r"|revis|busc|le(?:er|o)\b|escrib|abr|cre[ao]|corr|ejecut|empez|comprob|mir[ao]"
     r"|v\u00e9rif|regard|cherch|lire|\u00e9cri|ouvr|cr\u00e9|lanc|ex\u00e9cut|commenc"
     r"|verific|procur|l(?:er|endo)\b|escrev|execut|come\u00e7|controll|cerc|legg|scriv|apr[io]|esegu|inizi)", re.I)
@@ -53,7 +55,7 @@ def _only_announced(text):
     sentence = re.split(r"(?<=[.!?\u3002\uff01\uff1f])\s+", last)[-1].strip(" *_`")
     if _WAITS.search(sentence):
         return False
-    return sentence.endswith((":", "\uff1a")) or bool(_GOES_ON.match(sentence) and _WORK.search(sentence))
+    return sentence.endswith((":", "\uff1a")) or bool(_GOES_ON.match(sentence) or _GOES_ON_OTHER.match(sentence) and _WORK_OTHER.search(sentence))
 
 
 def _says_again(before, text):
@@ -518,10 +520,11 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
         cuts = reminders = 0
         hold = None           # what is written after a reminder, until it is clear that it says something new
 
+
         def let_out():
             nonlocal hold
             text, hold = hold, None
-            if text and not _says_again("".join(kept), text):
+            if not _says_again("".join(kept), text):
                 full_content.append("\n\n" + text.lstrip())
                 send_event("message", {"content": full_content[-1]})
         keep_going = get_setting("keep_going", "on", username) != "off"
@@ -708,7 +711,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                             raise RuntimeError("provider response exceeded the 10 MB reasoning byte budget")
                         _mark_first()
                         reasoning_acc.append(reasoning)
-                        send_event("reasoning", {"content": reasoning})
+                        # What it thinks about the reminder has a card of its own, "Loose ends".
+                        send_event("reasoning", {"content": reasoning, **({"loose": True} if hold is not None else {})})
 
                     # Content — stream it live
                     if delta.get("content"):

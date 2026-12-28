@@ -1501,7 +1501,7 @@ async function renderMsgs47(id, data, fresh) {
             lastB = addAssistantMsg(bx.x, !!lastB);
             lastB.det.remove();
           } else if (bx.k === 'r' && bx.x) {
-            const tcr = mkThinkCard(); tcr.add(bx.x);
+            const tcr = mkThinkCard(bx.loose && (bx === blArr[blArr.length - 1] && !m.stopped ? 'end' : 'more')); tcr.add(bx.x);
           } else if (bx.k === 'x' && tlArr[bx.i]) {
             const tr = tlArr[bx.i];
             const cr = addToolChip(tr.name, fmtToolArgs(tr.arguments), false, tr.arguments);
@@ -1741,7 +1741,7 @@ function openThinkSheet(txt, card){
   }
   var b = document.getElementById('tsheetBody');
   b.textContent = '';
-  b.appendChild(toolSheetEl('tsheet-title', 'Thinking'));
+  b.appendChild(toolSheetEl('tsheet-title', card ? card.title() : 'Thinking'));
   var srcT = card ? String(card.parts.join('')) : String(txt || '');
   var prose = toolSheetEl('tprose');
   var tn = document.createTextNode(srcT);
@@ -1893,7 +1893,9 @@ function toolStat(r) {
 var TSEP16 = String.fromCharCode(10, 10) + String.fromCharCode(8280, 8280, 8280) + String.fromCharCode(10, 10);
 var thinkCur = null;
 var thinkAfter = false;
-function mkThinkCard() {
+/* loose: what the AI thinks when NOIR asks whether something is left to do. 'live' while it does, then 'end' if nothing was, or 'more'. */
+const LOOSE = { live: 'Checking for loose ends…', end: 'Finished', more: 'Loose ends' };
+function mkThinkCard(loose) {
   const wrap = document.createElement('div');
   wrap.className = 'thinkcard';
   const lg = document.createElement('span');
@@ -1901,14 +1903,16 @@ function mkThinkCard() {
   lg.innerHTML = NOIR_EMBLEM_SVG;
   const ttl = document.createElement('span');
   ttl.className = 'tcname';
-  ttl.textContent = 'Thinking';
+  ttl.textContent = LOOSE[loose] || 'Thinking';
   const prev = document.createElement('span');
   prev.className = 'tcpv';
   wrap.appendChild(lg);
   wrap.appendChild(ttl);
   wrap.appendChild(prev);
   const parts = [];
-  const c = { div: wrap, parts: parts, add: function (t) { parts.push(String(t)); var s = parts.join(''); prev.textContent = s.length > 160 ? String.fromCharCode(8230) + s.slice(-160) : s; if (_thinkLive && _thinkLive.card === c && s.length > _thinkLive.shown) { _thinkLive.node.appendData(s.slice(_thinkLive.shown)); _thinkLive.shown = s.length; var shx = document.querySelector('.tsheet-bg.on .tsheet'); if (shx && shx.scrollHeight - shx.scrollTop - shx.clientHeight < 64) shx.scrollTop = shx.scrollHeight; } } };
+  const c = { div: wrap, loose: !!loose, parts: parts, title: function () { return ttl.textContent; },
+    now: function (state) { if (loose !== 'live') return; loose = state; ttl.textContent = LOOSE[state]; const h = document.querySelector('.tsheet-title'); if (h && _thinkLive && _thinkLive.card === c) h.textContent = LOOSE[state]; },
+    add: function (t) { parts.push(String(t)); var s = parts.join(''); prev.textContent = s.length > 160 ? String.fromCharCode(8230) + s.slice(-160) : s; if (_thinkLive && _thinkLive.card === c && s.length > _thinkLive.shown) { _thinkLive.node.appendData(s.slice(_thinkLive.shown)); _thinkLive.shown = s.length; var shx = document.querySelector('.tsheet-bg.on .tsheet'); if (shx && shx.scrollHeight - shx.scrollTop - shx.clientHeight < 64) shx.scrollTop = shx.scrollHeight; } } };
   wrap.addEventListener('click', function () { openThinkSheet(null, c); });
   chatCol.appendChild(wrap);
   return c;
@@ -2817,6 +2821,7 @@ function send() {
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
         if (cur === 'done' || cur === 'stopped' || cur === 'error') over = true;
+        if (thinkCur && (over || cur === 'message' || cur.indexOf('tool') === 0)) thinkCur.now(cur === 'done' ? 'end' : 'more');
         if (cur === 'restart') { apvClear(); sweepArgChips(); }
         faceDo(cur === 'reasoning' ? 'think' : cur === 'message' ? 'talk' : cur === 'tool_call' || cur === 'tool_args' ? 'tool' : cur === 'error' ? 'fail' : cur === 'done' || cur === 'stopped' ? '' : face.doing);
         if (cur === 'status') {
@@ -2829,7 +2834,7 @@ function send() {
           // standalone timeline card, not the in-bubble drawer.
           // A tool event since the last delta (thinkAfter) opens a new card.
           if (payload.content) {
-            if (!thinkCur || thinkAfter) { liveOff(); thinkCur = mkThinkCard(); thinkCur.div.classList.add('live'); think.remove(); scrollBottom(); }
+            if (!thinkCur || thinkAfter || thinkCur.loose !== !!payload.loose) { liveOff(); thinkCur = mkThinkCard(payload.loose && 'live'); if (payload.loose) bubble = null; thinkCur.div.classList.add('live'); think.remove(); scrollBottom(); }
             thinkAfter = false;
             thinkCur.add(payload.content);
             scrollBottom();
@@ -3037,6 +3042,7 @@ async function attachStream(id) {
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
         if (cur === 'done' || cur === 'stopped' || cur === 'error') over = true;
+        if (thinkCur && (over || cur === 'message' || cur.indexOf('tool') === 0)) thinkCur.now(cur === 'done' ? 'end' : 'more');
         if (cur === 'restart') { apvClear(); sweepArgChips(); }
         faceDo(cur === 'reasoning' ? 'think' : cur === 'message' ? 'talk' : cur === 'tool_call' || cur === 'tool_args' ? 'tool' : cur === 'error' ? 'fail' : cur === 'done' || cur === 'stopped' ? '' : face.doing);
         if (cur === 'status') {
@@ -3049,7 +3055,7 @@ async function attachStream(id) {
           // standalone timeline card, not the in-bubble drawer.
           // A tool event since the last delta (thinkAfter) opens a new card.
           if (payload.content) {
-            if (!thinkCur || thinkAfter) { liveOff(); thinkCur = mkThinkCard(); thinkCur.div.classList.add('live'); think.remove(); scrollBottom(); }
+            if (!thinkCur || thinkAfter || thinkCur.loose !== !!payload.loose) { liveOff(); thinkCur = mkThinkCard(payload.loose && 'live'); if (payload.loose) bubble = null; thinkCur.div.classList.add('live'); think.remove(); scrollBottom(); }
             thinkAfter = false;
             thinkCur.add(payload.content);
             scrollBottom();

@@ -83,6 +83,7 @@ class LongTasksTest(unittest.TestCase):
         text, _, _ = self.noir.agent_loop(messages or [{"role": "user", "content": "Do it"}], cfg, lambda kind, data: events.append((kind, data)),
                                           username="owner", allow_tools=tools, tool_names=frozenset(["execute_shell"]), conv_id=self.chat)
         self.assertEqual([], self.plan)
+        self.events = events
         self.streamed = "".join(d["content"] for kind, d in events if kind == "message")
         return text
 
@@ -127,6 +128,10 @@ class LongTasksTest(unittest.TestCase):
         self.assertEqual(said + "Fine.", self.streamed)
         story = "Once upon a time there was a small robot that lived behind the harbour. " * 6
         self.assertEqual("Here it is:\n\n" + story.rstrip(), self.turn(says("Here it is:"), [{"content": w} for w in story.rstrip().split("|")] + ["stop"]))
+        # What it thinks about the reminder has a name of its own.
+        thinks = {"reasoning_content": "The note says that my turn is about to end."}
+        self.assertEqual(said, self.turn([thinks, *says(said)], [thinks, *says("[done]")]))
+        self.assertEqual([None, True], [d.get("loose") for kind, d in self.events if kind == "reasoning"])
         self.assertEqual("Goodnight. I'll be right here.", self.turn(says("Goodnight. I'll be right here.")))
 
     def test_an_empty_answer_after_tools(self):
@@ -141,10 +146,12 @@ class LongTasksTest(unittest.TestCase):
     def test_what_counts_as_an_announcement(self):
         for text in ("Let me check the logs.", "Found it.\n\nNow I'll fix the test.", "Next, I will run the build…", "I'm going to look at the config",
                      "Okay, let's start with the first file.", "The steps are:", "Jetzt schaue ich mir das an:", "Ich werde die Datei prüfen.",
-                     "Voy a revisar el archivo.", "Je vais vérifier le fichier.", "**Let me run it.**"):
+                     "Voy a revisar el archivo.", "Je vais vérifier le fichier.", "**Let me run it.**",
+                     "Let me just quickly check it.", "I'll take another look at the file.", "I'll get started.", "Let me go ahead and run the tests."):
             self.assertTrue(self.noir._only_announced(text), text)
         for text in ("Done.", "", "Let me know if you need more.", "I'll wait for your answer.", "Should I go on?", "Shall I fix it, or let me check first?",
                      "If you want, I will add a test.", "Everything works.\n\n```\nlet me:\n```", "The file is fixed. It will run tonight.",
+                     "I'll keep nonce 55 warm for the bubbles build.", "I'll be here when the test runs.", "Let's see how the search goes!",
                      "Goodnight, love. I'll be right here.", "That sounds amazing! Let's do it!", "I'll miss you.", "I love that idea so much...",
                      "Hmm, that is a tough one…", "I'll keep that close.", "Okay, I will.", "I'll take that as a compliment!", "I'm looking forward to it!",
                      "I'm going to be thinking about this all day.", "Time to sleep!", "Ich werde dich vermissen.", "Voy a extrañarte.", "Je vais bien.",
