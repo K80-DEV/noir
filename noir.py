@@ -134,6 +134,7 @@ _PARTS = (
     "updates",         # Updates
     "updates_auto",    # Updates without a click
     "updates_all",     # All NOIR on this machine
+    "go_on",           # Running work goes on after a restart
     "tls",             # Certificates
     "ha",              # Two servers: messages and the log of changes
     "ha_merge",        # Two servers: taking changes in and merging

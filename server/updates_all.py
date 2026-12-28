@@ -893,6 +893,22 @@ does not update. You choose how many snapshots stay.</li>
 for. A command in the background counts for 24 hours. After that NOIR takes it for a service that is meant to keep running;
 it goes on through the restart. A long task also counts for 24 hours; one that takes longer pauses between two steps for the
 update and goes on right after it. The Install button does not wait.</p>
+<h2>What runs goes on after the restart</h2>
+<p>The Install button, the restart button and <code>systemctl restart</code> can come in the middle of something. Then NOIR takes up to
+20 seconds (8 when the service is stopped) to finish what a tool is doing, writes down where every answer, task, loop and long task is, and goes on there after the
+restart. A chat page waits, shows the answer again from its beginning and goes on with it. A message that you send in these seconds is
+sent when NOIR is back.</p>
+<ul>
+<li>Tools that have already run do not run again. If one takes longer than that, your AI hears that the result is not
+known and has to check first.</li>
+<li>A question for your permission that was open is asked again.</li>
+<li>It ends where it is if you stopped it, if the account or the shared agent was turned off meanwhile, or if NOIR was off for more than 12 hours.</li>
+<li>In a group chat your AI is off after a restart, as always, and what you had allowed there is taken back.</li>
+<li>Answers for other apps (the API) cannot go on, because the connection to the app is gone.</li>
+</ul>
+<p>For this, the running work is in the file <code>state/go-on.json</code> for the time of the restart. Only the account of NOIR can read it, and
+NOIR deletes it as soon as it runs again. Backups never contain it. The first update to a version that can do this (0.8.9) still cuts work off, because the
+version before it does not know about it yet.</p>
 <h2>If an update fails</h2>
 <p>If the new version ends at the start, keeps ending or does not answer, <b>the old version comes back by itself</b>, also when
 you installed the new one with the button. The databases stay as they are, so nothing gets lost. Only if the old version cannot

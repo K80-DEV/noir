@@ -270,12 +270,6 @@ class _ChatRoutes:
                 att_meta = json.dumps(atts) if atts else None
                 db.execute("INSERT INTO messages (id, conv_id, role, content, attachments, ts) VALUES (?,?,?,?,?,?)",
                            (str(uuid.uuid4()), conv_id, "user", content_stored, att_meta, now))
-                # Load history
-                db.row_factory = sqlite3.Row
-                history = db.execute(
-                    "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # + U37a2
-                    (conv_id,)
-                ).fetchall()
                 db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
                 db.commit()
 
@@ -317,159 +311,18 @@ class _ChatRoutes:
             if conv_id != cid_in:
                 send_event("conversation", {"conversation_id": conv_id})
 
-            # Build messages for API (real compaction at 80% of budget,
-            # verbatim Agora prompt; falls back to safe trim if the model call fails)
-            _f4_t0 = time.time()
-            _f4_failed = False
-            # The kill switch is registered BEFORE the context
-            # build. A compaction fold can run for minutes inside
-            # build_api_messages; /api/stop found no event during it and
-            # answered {"stopped": false} - the press was simply lost. Now it
-            # latches, and agent_loop honors it at its first check.
+            # The kill switch is registered BEFORE the context build: a compaction can run for minutes
+            # inside it, and Stop has to work then, too. agent_loop honors it at its first check.
             cancel = Event()
             _CANCEL_EVENTS[conv_id] = cancel
             rec["cancel"] = cancel
+            live = _go_new("chat", conv_id, uname, cancel, off_think=qs_off_think, names=sorted(eff_tools), guest=_g03)
+            live["rec"] = rec
             try:
-                messages = build_api_messages(conv_id, history, model_cfg,
-                                              status=lambda m: send_event("status", {"phase": m}),
-                                              username=uname, tool_names=eff_tools,
-                                              tools_allowed=allow_tools, gid=_g03)
-            except Exception as e:
-                _CANCEL_EVENTS.pop(conv_id, None)
-                log.exception("Chat context build failed")
-                log_event(uname, "chat.build.error", error_class=type(e).__name__)
-                send_event("error", {"message": ("Something went wrong preparing this reply - try again."
-                                                  if _is_share_principal(uname) else f"Context build failed: {e}")})
-                _close_stream_rec(conv_id)
-                return
-
-            # Run agent loop
-            turn_files = []  # Files the agent delivers into chat this turn
-            try:
-                # Thinking OFF = no reasoning reaches the stream,
-                # the recorder, or the DB for THIS turn. The model may
-                # still think internally (providers decide); we just
-                # never show or keep it. Tool offers already narrowed via
-                # eff_tools above.
-                _qs_send = send_event
-                if qs_off_think:
-                    def _qs_send(event_type, data, _se=send_event):
-                        if event_type == "reasoning":
-                            return
-                        return _se(event_type, data)
-                usage, _asked = {}, len(messages)
-                assistant_text, assistant_reasoning, tool_log = agent_loop(messages, model_cfg, _qs_send, cancel,
-                                                                           username=uname, allow_tools=allow_tools,
-                                                                           tool_names=eff_tools,
-                                                                           conv_id=conv_id, files_sink=turn_files, usage=usage)
-            except Exception as e:
-                log.exception("Chat agent loop failed")
-                _f4_failed = True
-                log_event(uname, "chat.turn.error", error_class=type(e).__name__,
-                          duration_ms=int((time.time() - _f4_t0) * 1000))
-                send_event("error", {"message": ("Something went wrong with this reply - try again."
-                                                  if _is_share_principal(uname) else str(e) if isinstance(e, SpendingLimit) else f"Chat failed: {e}{_model_error_reason(e, model_cfg)}")})
-                assistant_text, assistant_reasoning, tool_log = "", "", []
-                turn_files = []
+                _chat_answer(live, send_event, model_cfg, allow_tools, eff_tools)
             finally:
                 _CANCEL_EVENTS.pop(conv_id, None)
-
-            # P3.6e: the cancel event doubles as the "this answer was cut off" flag
-            stopped_flag = 1 if (cancel is not None and cancel.is_set()) else 0
-            # Store assistant reply (skip empty so history stays clean)
-            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
-                if assistant_text:
-                    _answer = str(uuid.uuid4())
-                    # Persist chronological blocks. Storing text/think in
-                    # the blocks themselves (not offsets) dodges Python/JS
-                    # index-encoding drift on emoji. Only tool-bearing turns
-                    # need it - a pure-text turn has exactly one layout.
-                    _u42_blocks = None
-                    try:
-                        _u42_bl = []
-                        for _u42_b in (rec.get("blocks") or []):
-                            if _u42_b.get("k") in ("t", "r"):
-                                if _u42_b.get("x"):
-                                    _u42_bl.append(dict(_u42_b))
-                            elif _u42_b.get("k") == "x" and 0 <= _u42_b.get("i", -1) < len(tool_log):
-                                _u42_bl.append({"k": "x", "i": _u42_b["i"]})
-                        if any(_u42_b.get("k") == "x" for _u42_b in _u42_bl):
-                            _u42_blocks = json.dumps(_u42_bl)
-                    except Exception:
-                        _u42_blocks = None
-                    db.execute(
-                        "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, blocks, stopped, ts, attachments, usage) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                        (_answer, conv_id, "assistant", assistant_text,
-                         (None if qs_off_think else (assistant_reasoning or None)),
-                         json.dumps(tool_log) if tool_log else None,
-                         _u42_blocks,
-                         stopped_flag,
-                         time.time(),
-                         json.dumps(turn_files) if turn_files else None,
-                         json.dumps(usage) if usage else None))
-                    if tool_log:
-                        _steps_save(db, _answer, conv_id, uname, model_cfg, messages[_asked:])
-                db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
-                db.commit()
-
-            _lg_early(conv_id, uname)
-            est = messages_token_count(messages)
-            # First-exchange auto-title. The snippet title the conversation
-            # was BORN with is the floor and the fallback; one capped completion
-            # on the user's own model (model_cfg, resolved at the top of this
-            # handler) may upgrade it. Runs in a thread with a short join so a
-            # slow provider never stalls the done event; a late finisher still
-            # lands in the DB (next list load shows it). Never fatal.
-            _f16_new = ""
-            if (assistant_text and not stopped_flag and model_cfg
-                    and get_setting("title_gen", "on", uname) != "off"):
-                try:
-                    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as _f16_db:
-                        _f16_n = _f16_db.execute(
-                            "SELECT COUNT(*) FROM messages WHERE conv_id=? AND role='assistant'",
-                            (conv_id,)).fetchone()[0]
-                        _f16_utext = ""
-                        if _f16_n == 1:
-                            _f16_row = _f16_db.execute(
-                                "SELECT content FROM messages WHERE conv_id=? AND role='user'"
-                                " ORDER BY ts, rowid LIMIT 1", (conv_id,)).fetchone()  # U37a2
-                            _f16_utext = (_f16_row[0] or "") if _f16_row else ""
-                    if _f16_n == 1 and _f16_utext:
-                        _f16_box = {}
-                        _f16_thread = _f16_Thread(
-                            target=_f16_gen,
-                            args=(model_cfg, conv_id, _f16_utext, assistant_text, _f16_box),
-                            daemon=True)
-                        _f16_thread.start()
-                        _f16_thread.join(F16_JOIN)
-                        _f16_new = _f16_box.get("title", "")
-                except Exception as _f16_e:
-                    log.info("skipped for conv %s: %s", conv_id, type(_f16_e).__name__)
-            # F4 turn events: done / stopped / empty-completion (14:51 ghost now
-            # a published WARNING). Metadata only: durations, counts, sizes.
-            _f4_ms = int((time.time() - _f4_t0) * 1000)
-            if stopped_flag:
-                log_event(uname, "chat.turn.stopped", duration_ms=_f4_ms,
-                          chars_out=len(assistant_text))
-            elif assistant_text:
-                log_event(uname, "chat.turn.done", duration_ms=_f4_ms,
-                          tool_calls=len(tool_log), est_tokens=est,
-                          chars_out=len(assistant_text))
-            elif not _f4_failed:
-                log_event(uname, "chat.turn.empty", duration_ms=_f4_ms)
-            _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname, model_cfg)}
-            if turn_files:
-                _done["attachments"] = turn_files
-            if assistant_text and usage:
-                _done["usage"] = usage
-            if model_cfg.get("username") == uname:
-                _said = _spend_state(uname)
-                if _said and _said[0]:
-                    _done["spending"] = {"level": _said[0], "text": _said[1]}
-            if _f16_new:
-                _done["title"] = _f16_new
-            _ha_confirm()
-            send_event("done", _done)
+                _go_gone(live)
             _close_stream_rec(conv_id)
         finally:
             _p26_stop.set()  # Silence the heartbeat on EVERY exit
@@ -508,8 +361,8 @@ class _ChatRoutes:
         # never both, never neither. No seq bookkeeping is needed anymore.
         with _SSE_LOCK:
             rec = _STREAMS.get(conv_id)
-            if rec is None:
-                self._json(200, {"active": False})
+            if rec is None or rec.get("stored"):      # stored: it is in the chat already and would be there twice
+                self._json(200, {"active": False, **({"stored": True} if rec else {})})
                 return
             if len(rec["listeners"]) >= 4:
                 # refusal BEFORE any SSE byte
@@ -1683,3 +1536,161 @@ class _ChatRoutes:
                 self._json(502, {"error": {"message": f"Upstream request failed: {e}", "type": "upstream_error"}})
                 return
             self._json(200, result)
+
+
+def _chat_answer(live, send_event, model_cfg, allow_tools, eff_tools):
+    """Answers the last message of a chat and stores the answer. live is the record of the turn; one from before a
+    restart has its messages already."""
+    conv_id, uname, off_think = live["conv"], live["user"], live["facts"]["off_think"]
+    # Build messages for API (real compaction at 80% of budget,
+    # verbatim Agora prompt; falls back to safe trim if the model call fails)
+    _f4_t0 = time.time()
+    _f4_failed = False
+    messages = live["messages"]
+    if messages is None:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
+            db.row_factory = sqlite3.Row
+            history = db.execute(
+                "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # + U37a2
+                (conv_id,)
+            ).fetchall()
+        try:
+            messages = build_api_messages(conv_id, history, model_cfg,
+                                          status=lambda m: send_event("status", {"phase": m}),
+                                          username=uname, tool_names=eff_tools,
+                                          tools_allowed=allow_tools, gid=live["facts"]["guest"])
+        except Exception as e:
+            log.exception("Chat context build failed")
+            log_event(uname, "chat.build.error", error_class=type(e).__name__)
+            send_event("error", {"message": ("Something went wrong preparing this reply - try again."
+                                              if _is_share_principal(uname) else f"Context build failed: {e}")})
+            return
+        live["asked"] = len(messages)
+
+    # Run agent loop
+    turn_files, usage = live["files"], live["usage"]  # Files the agent delivers into chat this turn
+    try:
+        # Thinking OFF = no reasoning reaches the stream,
+        # the recorder, or the DB for THIS turn. The model may
+        # still think internally (providers decide); we just
+        # never show or keep it. Tool offers already narrowed via
+        # eff_tools above.
+        _qs_send = send_event
+        if off_think:
+            def _qs_send(event_type, data, _se=send_event):
+                if event_type == "reasoning":
+                    return
+                return _se(event_type, data)
+        assistant_text, assistant_reasoning, tool_log = agent_loop(messages, model_cfg, _qs_send, live=live,
+                                                                   username=uname, allow_tools=allow_tools,
+                                                                   tool_names=eff_tools,
+                                                                   conv_id=conv_id, files_sink=turn_files, usage=usage)
+    except Exception as e:
+        log.exception("Chat agent loop failed")
+        _f4_failed = True
+        log_event(uname, "chat.turn.error", error_class=type(e).__name__,
+                  duration_ms=int((time.time() - _f4_t0) * 1000))
+        send_event("error", {"message": ("Something went wrong with this reply - try again."
+                                          if _is_share_principal(uname) else str(e) if isinstance(e, SpendingLimit) else f"Chat failed: {e}{_model_error_reason(e, model_cfg)}")})
+        assistant_text, assistant_reasoning, tool_log = "", "", []
+        turn_files = []
+
+    # P3.6e: the cancel event doubles as the "this answer was cut off" flag
+    stopped_flag = 1 if live["cancel"].is_set() and not live["down"] else 0
+    # Store assistant reply (skip empty so history stays clean)
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
+        if assistant_text:
+            _answer = str(uuid.uuid4())
+            # Persist chronological blocks. Storing text/think in
+            # the blocks themselves (not offsets) dodges Python/JS
+            # index-encoding drift on emoji. Only tool-bearing turns
+            # need it - a pure-text turn has exactly one layout.
+            _u42_blocks = None
+            try:
+                _u42_bl = []
+                for _u42_b in (live["rec"].get("blocks") or []):
+                    if _u42_b.get("k") in ("t", "r"):
+                        if _u42_b.get("x"):
+                            _u42_bl.append(dict(_u42_b))
+                    elif _u42_b.get("k") == "x" and 0 <= _u42_b.get("i", -1) < len(tool_log):
+                        _u42_bl.append({"k": "x", "i": _u42_b["i"]})
+                if any(_u42_b.get("k") == "x" for _u42_b in _u42_bl):
+                    _u42_blocks = json.dumps(_u42_bl)
+            except Exception:
+                _u42_blocks = None
+            db.execute(
+                "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, blocks, stopped, ts, attachments, usage) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (_answer, conv_id, "assistant", assistant_text,
+                 (None if off_think else (assistant_reasoning or None)),
+                 json.dumps(tool_log) if tool_log else None,
+                 _u42_blocks,
+                 stopped_flag,
+                 time.time(),
+                 json.dumps(turn_files) if turn_files else None,
+                 json.dumps(usage) if usage else None))
+            if tool_log:
+                _steps_save(db, _answer, conv_id, uname, model_cfg, messages[live["asked"]:])
+        db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), conv_id))
+        db.commit()
+
+    if assistant_text:
+        live["rec"]["stored"] = True
+    _go_gone(live)       # stored, so nothing is left to go on with
+    _lg_early(conv_id, uname)
+    est = messages_token_count(messages)
+    # First-exchange auto-title. The snippet title the conversation
+    # was BORN with is the floor and the fallback; one capped completion
+    # on the user's own model (model_cfg, resolved at the top of this
+    # handler) may upgrade it. Runs in a thread with a short join so a
+    # slow provider never stalls the done event; a late finisher still
+    # lands in the DB (next list load shows it). Never fatal.
+    _f16_new = ""
+    if (assistant_text and not stopped_flag and model_cfg
+            and get_setting("title_gen", "on", uname) != "off"):
+        try:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as _f16_db:
+                _f16_n = _f16_db.execute(
+                    "SELECT COUNT(*) FROM messages WHERE conv_id=? AND role='assistant'",
+                    (conv_id,)).fetchone()[0]
+                _f16_utext = ""
+                if _f16_n == 1:
+                    _f16_row = _f16_db.execute(
+                        "SELECT content FROM messages WHERE conv_id=? AND role='user'"
+                        " ORDER BY ts, rowid LIMIT 1", (conv_id,)).fetchone()  # U37a2
+                    _f16_utext = (_f16_row[0] or "") if _f16_row else ""
+            if _f16_n == 1 and _f16_utext:
+                _f16_box = {}
+                _f16_thread = _f16_Thread(
+                    target=_f16_gen,
+                    args=(model_cfg, conv_id, _f16_utext, assistant_text, _f16_box),
+                    daemon=True)
+                _f16_thread.start()
+                _f16_thread.join(F16_JOIN)
+                _f16_new = _f16_box.get("title", "")
+        except Exception as _f16_e:
+            log.info("skipped for conv %s: %s", conv_id, type(_f16_e).__name__)
+    # F4 turn events: done / stopped / empty-completion (14:51 ghost now
+    # a published WARNING). Metadata only: durations, counts, sizes.
+    _f4_ms = int((time.time() - _f4_t0) * 1000)
+    if stopped_flag:
+        log_event(uname, "chat.turn.stopped", duration_ms=_f4_ms,
+                  chars_out=len(assistant_text))
+    elif assistant_text:
+        log_event(uname, "chat.turn.done", duration_ms=_f4_ms,
+                  tool_calls=len(tool_log), est_tokens=est,
+                  chars_out=len(assistant_text))
+    elif not _f4_failed:
+        log_event(uname, "chat.turn.empty", duration_ms=_f4_ms)
+    _done = {"conversation_id": conv_id, "est_tokens": est, "context_budget": ctx_budget(uname, model_cfg)}
+    if turn_files:
+        _done["attachments"] = turn_files
+    if assistant_text and usage:
+        _done["usage"] = usage
+    if model_cfg.get("username") == uname:
+        _said = _spend_state(uname)
+        if _said and _said[0]:
+            _done["spending"] = {"level": _said[0], "text": _said[1]}
+    if _f16_new:
+        _done["title"] = _f16_new
+    _ha_confirm()
+    send_event("done", _done)

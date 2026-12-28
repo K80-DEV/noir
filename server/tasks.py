@@ -244,11 +244,11 @@ def _close_open_calls(messages):
             if call["id"] not in answered:
                 messages.append({"role": "tool", "tool_call_id": call["id"],
                                  "content": "Interrupted before a result came back. Check first whether it already happened."})
-def _task_agent(t, messages, models, errs, between=lambda: None, **turn):
+def _task_agent(t, messages, models, errs, between=lambda: None, live=None, **turn):
     """agent_loop with backups. When a model cannot be reached, refuses, stops halfway or says nothing, the next one goes
     on with the same messages, so tools that have already run do not run again.
     Returns (text, tool_log, label of the model that answered, [what went wrong before])."""
-    tool_log, failed, first = [], [], next((cfg for _, cfg, _ in models if cfg), None)
+    tool_log, failed, first = [] if live is None else live["tools"], [], next((cfg for _, cfg, _ in models if cfg), None)
     asked = get_setting("task_cloud_backups", "", t["owner"]) == "1"
     for i, (label, cfg, why) in enumerate(models):
         if cfg is None:
@@ -259,8 +259,10 @@ def _task_agent(t, messages, models, errs, between=lambda: None, **turn):
             continue
         between()
         _close_open_calls(messages)
+        if live is not None and i:
+            live["kept"], live["reasoning"] = [], []     # each model writes its own answer
         try:
-            text, _, _ = agent_loop(messages, cfg, username=t["owner"], tool_log=tool_log, own_params=i == 0, **turn)
+            text, _, _ = agent_loop(messages, cfg, live=live, username=t["owner"], tool_log=tool_log, own_params=i == 0, **turn)
         except Exception as e:
             if getattr(e, "from_tool", False):
                 raise
@@ -411,7 +413,7 @@ def _task_next_run(t):
     return None
 
 
-def _f18_task_turn(t, between=None):
+def _f18_task_turn(t, between=None, live=None):
     """One fire of one task, as a real agent turn in the task's own
     conversation. Returns (ok, result_str, conv_id). NEVER raises — every
     failure lands in result_str so the scheduler loop survives."""
@@ -419,6 +421,8 @@ def _f18_task_turn(t, between=None):
     conv_id = t.get("conv_id") or ""
     name = t["name"]
     now = time.time()
+    live = live or _go_new("task", conv_id, owner, Event(), own=True)
+    again = live["facts"].get("put")        # it began before a restart: its request is in the chat already
     try:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT id FROM conversations WHERE id=? AND user_id=?",
@@ -429,8 +433,9 @@ def _f18_task_turn(t, between=None):
                            (conv_id, "Task: " + name[:40], now, now, owner))
             label = "[Scheduled \u00b7 %s \u00b7 %s]\n\n%s" % (
                 name, _f18_local(_f18_dt.now(), owner).strftime("%Y-%m-%d %H:%M"), t["prompt"] + _ha_task_note(t))
-            db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
-                       (str(uuid.uuid4()), conv_id, "user", label, now))
+            if not again:
+                db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
+                           (str(uuid.uuid4()), conv_id, "user", label, now))
             db.row_factory = sqlite3.Row
             history = db.execute(
                 "SELECT id, role, content, attachments, stopped FROM messages "
@@ -438,6 +443,7 @@ def _f18_task_turn(t, between=None):
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
+        live["conv"], live["facts"]["put"], t["conv_id"] = conv_id, True, conv_id
         models = _task_models(t)
         cfg = next((c for _, c, _ in models if c), None)
         if cfg is None:
@@ -454,16 +460,17 @@ def _f18_task_turn(t, between=None):
         _tallow = (bool(_tu) and _tu["status"] == "active"
                    and allow_tools_for(dict(_tu)))
         tools = effective_tool_names(owner) if _tallow else frozenset()
-        msgs = build_api_messages(conv_id, history, cfg, username=owner,
-                                  tool_names=tools, tools_allowed=_tallow)
+        msgs = live["messages"]
+        if msgs is None:
+            msgs = build_api_messages(conv_id, history, cfg, username=owner, tool_names=tools, tools_allowed=_tallow)
         errs = []
 
         def _sink(ev_type, data):
             if ev_type == "error":
                 errs.append(str(data)[:200])
-        files, usage = [], {}
+        files, usage = live["files"], live["usage"]
         text, tool_log, used, failed = _task_agent(
-            t, msgs, models, errs, between or (lambda: None), send_event=_sink, allow_tools=_tallow, tool_names=tools,
+            t, msgs, models, errs, between or (lambda: None), live, send_event=_sink, allow_tools=_tallow, tool_names=tools,
             conv_id=conv_id, files_sink=files, usage=usage)
         t["last_model"], t["tools"] = used, len(tool_log)
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
@@ -486,12 +493,15 @@ def _f18_task_turn(t, between=None):
     except Exception as e:
         log.exception("task fire failed")
         return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180], conv_id
+    finally:
+        if live["facts"].get("own"):
+            _go_gone(live)
 
 
 def _task_due(t, m_epoch):
     """The minute that names this run. A one-time task that starts late keeps the minute it was planned for."""
     return t["run_at"] // 60 * 60.0 if t.get("run_at") else m_epoch
-def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
+def _f18_run_task(t, stamp, m_epoch=None, lease_token=None, live=None):
     """Fire + record (runs in the worker pool, NOT in the tick
     connection). The tick already latched + leased this fire (claim before
     effect), so a crash after the model call cannot refire the same due
@@ -514,7 +524,8 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
                 with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                     db.execute("UPDATE tasks SET lease_until=? WHERE id=? AND lease_token=?",
                                (time.time() + F18_LEASE_SECS, t["id"], lease_token))
-        ok, result, conv_id = _f18_task_turn(t, _longer)
+        live = live or _go_new("task", conv_id, t["owner"], Event(), task=t, stamp=stamp, due=m_epoch, token=lease_token)
+        ok, result, conv_id = _f18_task_turn(t, _longer, live)
     try:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("UPDATE tasks SET last_model=?, enabled=CASE WHEN run_at IS NULL OR run_at IS NOT ? THEN enabled ELSE 0 END"
@@ -531,6 +542,8 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
             db.commit()
     except Exception:
         log.exception("failed to record task outcome")
+    if live is not None:
+        _go_gone(live)
     try:
         log_event(t["owner"], "task.fire", task_id=t["id"], name=t["name"],
                   ok=1 if ok else 0, duration_ms=int((time.time() - t0) * 1000))
@@ -539,10 +552,10 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
     return {"id": t["id"], "ok": ok, "result": result, "conv_id": conv_id, "stamp": stamp}
 
 
-def _f18_worker(t, stamp, m_epoch, lease_token):
+def _f18_worker(t, stamp, m_epoch, lease_token, live=None):
     """Pool entry point. Owns the in-flight slot for the whole run."""
     try:
-        _f18_run_task(t, stamp, m_epoch, lease_token)
+        _f18_run_task(t, stamp, m_epoch, lease_token, live)
     except Exception:
         log.exception("worker failed for task %r", t.get("id"))
     finally:

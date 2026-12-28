@@ -1793,7 +1793,7 @@ class _PostRoutes:
                 except Exception:
                     pass
                 try:
-                    os.execv(sys.executable, [sys.executable, os.path.abspath(__file__)] + list(sys.argv[1:]))
+                    _go_exec(os.path.abspath(__file__))
                 except Exception:
                     pass  # client already has its 200; the worst case is "restart manually"
                 return

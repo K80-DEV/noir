@@ -220,9 +220,9 @@ def _long_after(L, ok, res):
         _loop_wake.set()
 
 
-def _long_run(L):
+def _long_run(L, live=None):
     try:
-        ok, res = _u44_cycle(L)
+        ok, res = _u44_cycle(L, live)
     except Exception:
         log.exception("long task: a step failed")
         ok, res = False, "worker crashed"
@@ -283,7 +283,7 @@ def _u44_record(loop_id, lease_token, ok, res, when=None):
     except Exception:
         log.exception("cycle record failed (loop %s; lease expiry self-heals)", loop_id)
 
-def _u44_cycle(L):
+def _u44_cycle(L, live=None):
     """One loop cycle = a real agent turn IN THE LOOP'S CONVERSATION. Returns
     (ok, result_str). NEVER raises. Unlike _f18_task_turn the conversation
     MUST exist (a loop is bound to a chat, it never silently spawns one) and
@@ -294,6 +294,7 @@ def _u44_cycle(L):
     # run time IS the cycle number being posted (never N+1).
     cyc = max(1, int(L["cycles_done"] or 1)); mx = L["max_cycles"]
     now = time.time()
+    live = live or _go_new("loop", conv_id, owner, _long_cancel.get(L["id"]) or Event(), loop=dict(L))
     try:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT id FROM conversations WHERE id=? AND user_id=?",
@@ -304,8 +305,9 @@ def _u44_cycle(L):
                 label = "[Long task \u00b7 step %d]\n\n%s" % (cyc, L["goal"] if cyc == 1 else "Go on.")
             else:
                 label = "[Loop \u00b7 cycle %d/%d]\n\n%s" % (cyc, mx, (L["prompt"] or "Continue."))
-            db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
-                       (str(uuid.uuid4()), conv_id, "user", label, now))
+            if not live["facts"].get("put"):       # else it began before a restart
+                db.execute("INSERT INTO messages (id, conv_id, role, content, ts) VALUES (?,?,?,?,?)",
+                           (str(uuid.uuid4()), conv_id, "user", label, now))
             db.row_factory = sqlite3.Row
             history = db.execute(
                 "SELECT id, role, content, attachments, stopped FROM messages "
@@ -314,6 +316,7 @@ def _u44_cycle(L):
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
+        live["facts"]["put"] = True
         cfg, err = model_config(owner, override=_f21_conv_override(conv_id))
         if cfg is None:
             return False, "model unavailable: " + (err or "?")
@@ -323,9 +326,11 @@ def _u44_cycle(L):
         _tu = registry_get_user(owner)
         _allow = (bool(_tu) and _tu["status"] == "active" and allow_tools_for(dict(_tu)))
         tools = effective_tool_names(owner) if _allow else frozenset()
-        msgs = build_api_messages(conv_id, history, cfg, username=owner,
-                                  tool_names=tools, tools_allowed=_allow)
-        if L.get("goal"):
+        msgs, begins = live["messages"], live["messages"] is None
+        if begins:
+            msgs = build_api_messages(conv_id, history, cfg, username=owner, tool_names=tools, tools_allowed=_allow)
+            live["asked"] = len(msgs)
+        if begins and L.get("goal"):
             for m in reversed(msgs):
                 if m.get("role") == "user":
                     if isinstance(m.get("content"), list):
@@ -340,12 +345,11 @@ def _u44_cycle(L):
         # Recorder: hand-built rec (never registered in _STREAMS — v1
         # loops do not live-stream, the pill polls) so the cycle persists
         # real chronology. Dispatch still takes _SSE_LOCK = correct.
-        rec = {"content": [], "reasoning": [], "tools": [], "listeners": [],
-               "owner": owner, "full": False, "blocks": [], "bmap": {}}
-        files, usage, asked, answer = [], {}, len(msgs), str(uuid.uuid4())
+        rec = live["rec"] = live["rec"] or {"content": [], "reasoning": [], "tools": [], "listeners": [],
+                                            "owner": owner, "full": False, "blocks": [], "bmap": {}}
+        files, usage, asked, answer = live["files"], live["usage"], live["asked"], str(uuid.uuid4())
         text, reasoning, tool_log = agent_loop(
-            msgs, cfg, lambda et, da: (_sink(et, da), _p1i_dispatch(rec, (et, da))), _long_cancel.get(L["id"]),
-            username=owner, allow_tools=_allow, tool_names=tools,
+            msgs, cfg, lambda et, da: (_sink(et, da), _p1i_dispatch(rec, (et, da))), live=live, username=owner, allow_tools=_allow, tool_names=tools,
             conv_id=conv_id, files_sink=files, usage=usage)
         blocks_json = None
         try:
@@ -387,6 +391,21 @@ def _u44_cycle(L):
     except Exception as e:
         log.exception("loop cycle failed")
         return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180]
+    finally:
+        _go_gone(live)
+
+def _u44_run(L, live=None):
+    """One cycle of a loop, with its place in the list of running ones."""
+    try:
+        ok, res = _u44_cycle(L, live)
+    except Exception:
+        log.exception("cycle worker failed")
+        ok, res = False, "worker crashed"
+    finally:
+        with _u44_inflight_lock:
+            _u44_inflight.discard(L["id"])
+    _u44_record(L["id"], L["lease_token"], ok, res)
+
 
 def _u44_tick(now=None):
     """Fire due loop cycles (claim before effect). Returns fired descriptors
@@ -463,18 +482,8 @@ def _u44_tick(now=None):
             if L["id"] in _u44_inflight:
                 continue
             _u44_inflight.add(L["id"])
-        def _run(_L=L):
-            try:
-                ok, res = _u44_cycle(_L)
-            except Exception:
-                log.exception("cycle worker failed")
-                ok, res = False, "worker crashed"
-            finally:
-                with _u44_inflight_lock:
-                    _u44_inflight.discard(_L["id"])
-            _u44_record(_L["id"], _L["lease_token"], ok, res)
         try:
-            _u44_pool.submit(_run)
+            _u44_pool.submit(_u44_run, L)
             fired.append({"id": L["id"], "cycles_done": L["cycles_done"], "pending": True})
         except Exception:
             with _u44_inflight_lock:

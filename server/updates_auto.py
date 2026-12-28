@@ -179,7 +179,7 @@ def _f20_post_gate(original):
         try:
             if _f20_hold.is_set():
                 self.close_connection = True
-                self._json(503, {"error": "NOIR is installing an update. Please try again in a moment."})
+                self._json(503, {"error": "NOIR is restarting. Please try again in a moment.", "restarting": True})
             else:
                 original(self)
         finally:
@@ -302,7 +302,7 @@ def _f20_go_back(trial, reason, databases=True):
             _F20_PENDING.unlink(missing_ok=True)
             _f20_auto_note(problem="Version %s did not work here (%s). NOIR went back to %s." % (trial["to"], reason, trial["from"]))
             log.error("update to %s taken back: %s", trial["to"], reason)
-        _f20_os.execv(sys.executable, [sys.executable, _F20_SRC] + list(sys.argv[1:]))
+        _go_exec(_F20_SRC)
     except Exception:
         log.exception("going back to the old version failed")
 

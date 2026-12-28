@@ -1578,7 +1578,7 @@ async function renderMsgs47(id, data, fresh) {
     }
   }
   mountOlder47();
-  if (fresh) { scrollBottom(true); attachStream(id); }
+  if (fresh) { scrollBottom(true); attaching = attachStream(id); }
 }
 
 async function switchConv(id) {
@@ -2750,9 +2750,11 @@ function send() {
     return bubble;
   };
   const chips = [];
+  let over = false, back = false;   // over: the answer has come to its end
   argChips = {};
 
   (async () => {
+    let taken = false;           // NOIR has the message and works on it
     try {
       // Upload pending attachments first (ids go with the chat message)
       const attIds = [];
@@ -2769,6 +2771,7 @@ function send() {
         p.id = uj.id;
         attIds.push(uj.id);
       }
+      const attached = pendingAtts.map((p) => ({ id: p.id, file: p.file, src: p.src }));
       clearPending();
       msgInput.value = '';
       autosize();
@@ -2789,11 +2792,18 @@ function send() {
         return;
       }
       if (resp.status === 503) {
-        let em = 'The model key is not configured yet.';
-        try { em = (await resp.json()).error || em; } catch (e2) {}
+        let em = 'The model key is not configured yet.', wait = false;
+        try { const said = await resp.json(); em = said.error || em; wait = said.restarting; } catch (e2) {}
+        if (wait) {          // the message was not taken, so it is sent again afterwards
+          udiv.remove();
+          queuedMsgs.unshift({ text: text, atts: attached });
+          renderQueue();
+          throw new Error('RESTART');
+        }
         throw new Error('NOKEY: ' + em);
       }
       if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+      taken = true;
       const reader = resp.body.getReader();
       const dec = new TextDecoder();
       let buf = '';
@@ -2805,6 +2815,8 @@ function send() {
         let payload;
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
+        if (cur === 'done' || cur === 'stopped' || cur === 'error') over = true;
+        if (cur === 'restart') { apvClear(); sweepArgChips(); }
         faceDo(cur === 'reasoning' ? 'think' : cur === 'message' ? 'talk' : cur === 'tool_call' || cur === 'tool_args' ? 'tool' : cur === 'error' ? 'fail' : cur === 'done' || cur === 'stopped' ? '' : face.doing);
         if (cur === 'status') {
           if (payload.approval) apvCard(payload.approval);
@@ -2897,8 +2909,11 @@ function send() {
         }
       }
       dispatch();
+      back = !over;
     } catch (e) {
-      if (String(e.message).indexOf('Upload failed') === 0) {
+      if (e.message === 'RESTART' || taken && e.name !== 'AbortError') {
+        back = true;
+      } else if (String(e.message).indexOf('Upload failed') === 0) {
         udiv.remove();
         flashNote(String(e.message));
       } else if (e.name === 'AbortError') {
@@ -2932,6 +2947,7 @@ function send() {
       if (bb.thoughts.textContent === '') bb.det.remove();
     });
     abortCtrl = null;
+    if (back && await comeBack(currentConv)) return;
     streaming = false;
     refreshSendFace();
     flushQueue();
@@ -2940,9 +2956,38 @@ function send() {
   })();
 }
 
+/* The stream ended before the answer did: NOIR was restarted, for example by an update, or the connection broke. The answer goes on there, so
+   the page waits for NOIR and shows it again. True if it did. */
+async function comeBack(id) {
+  const think = addThinking();
+  clearInterval(think._tick);
+  think.querySelector('.tlabel').textContent = 'NOIR is restarting. This goes on in a moment.';
+  scrollBottom();
+  for (let i = 0; i < 120 && currentConv === id; i++) {
+    await new Promise((go) => setTimeout(go, 1000));
+    try {
+      const r = await fetch('api/me', { cache: 'no-store' });
+      if (r.ok && (await r.json()).authenticated) {
+        think.remove();
+        streaming = false;
+        refreshSendFace();
+        await loadMessages(id);
+        await attaching;
+        flushQueue();
+        loadConversations();
+        return true;
+      }
+    } catch (e) {}
+  }
+  think.remove();
+  if (currentConv === id) addAssistantMsg('').body.textContent = '[NOIR does not answer. Reload the page to see how far it got.]';
+  return false;
+}
+
 /* ── P3.6d: re-attach to an in-flight generation (reload = no-op) ──
    Self-contained SSE consumer on purpose: the proven send path is not
    touched. Shared-extraction refactor is P5 tech debt. */
+let attaching = null, reread = 0;
 async function attachStream(id) {
   if (streaming || !id || id !== currentConv) return;
   let resp;
@@ -2952,7 +2997,12 @@ async function attachStream(id) {
   if (!resp.ok) return;
   const ct = resp.headers.get('content-type') || '';
   if (ct.indexOf('application/json') >= 0) {
-    try { if (!(await resp.json()).active) return; } catch (e) { return; }
+    try {
+      const said = await resp.json();
+      // The answer was stored a moment ago, perhaps after the messages here were loaded.
+      if (said.stored && Date.now() - reread > 5000) { reread = Date.now(); await loadMessages(id); }
+      if (!said.active) return;
+    } catch (e) { return; }
   }
   if (!resp.body) return;
   streaming = true;
@@ -2972,6 +3022,7 @@ async function attachStream(id) {
     return bubble;
   };
   const chips = [];
+  let over = false, back = false;   // over: the answer has come to its end
   argChips = {};
   try {
     const reader = resp.body.getReader();
@@ -2984,6 +3035,8 @@ async function attachStream(id) {
         let payload;
         try { payload = JSON.parse(dataLines.join(NL)); } catch (e) { dataLines = []; return; }
         dataLines = [];
+        if (cur === 'done' || cur === 'stopped' || cur === 'error') over = true;
+        if (cur === 'restart') { apvClear(); sweepArgChips(); }
         faceDo(cur === 'reasoning' ? 'think' : cur === 'message' ? 'talk' : cur === 'tool_call' || cur === 'tool_args' ? 'tool' : cur === 'error' ? 'fail' : cur === 'done' || cur === 'stopped' ? '' : face.doing);
         if (cur === 'status') {
           if (payload.approval) apvCard(payload.approval);
@@ -3067,12 +3120,9 @@ async function attachStream(id) {
         }
       }
       dispatch();
+      back = !over;
   } catch (e) {
-    think.remove();
-    const b = addAssistantMsg('');
-    b.body.textContent = '[Live view lost — refreshing...]';
-    scrollBottom();
-    setTimeout(() => { if (currentConv) loadMessages(currentConv); }, 800);
+    back = true;
   }
   think.remove();  // Same zombie-chip guard on the reattach path
   liveOff();
@@ -3081,6 +3131,7 @@ async function attachStream(id) {
       if (!bb.body.textContent && !bb.thoughts.textContent) { bb.div.remove(); return; }
       if (bb.thoughts.textContent === '') bb.det.remove();
   });
+  if (back && await comeBack(id)) return;
   streaming = false;
   refreshSendFace();
   flushQueue();

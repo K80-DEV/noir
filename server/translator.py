@@ -564,6 +564,7 @@ def main():
     _mt_start()
     _vw_clean()
     _keys_start()
+    _go_start()    # What a restart cut off goes on, before the scheduler begins something new
     _f18_start()  # Scheduler (daemon thread, never kills boot)
     _f20_init()     # Updater dirs (0700)
     _f20_boot_reconcile()  # Finish/discard an interrupted swap BEFORE any welcome stamp
@@ -619,6 +620,8 @@ def main():
     except KeyboardInterrupt:
         log.info("Shutting down")
         log_event(DAEMON_OWNER, "daemon.shutdown", pid=os.getpid())
+        with contextlib.suppress(Exception):
+            _go_save(_GO_WAIT_END, end=True)      # after "systemctl restart" it goes on
         server.shutdown()
         try:
             server.server_close()   # Release the listening socket

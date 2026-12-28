@@ -1258,6 +1258,14 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
         $('updState').textContent=s;
       }).catch(function(){});
     }
+    function again(n){       // the connection ends with the restart; then NOIR answers again
+      setTimeout(function(){
+        fetch('api/update/status',{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.json();}).then(function(d){
+          if(d.error)throw d.error;
+          say(d.problem?'':'NOIR runs again, version '+d.current+'.');load();
+        }).catch(function(){if(n<90)again(n+1);else say('NOIR does not answer yet. The console shows what happens.');});
+      },2000);
+    }
     function fit(){
       $('updAutoWrap').style.display=$('updEnabled').checked?'':'none';
       $('updWaitRow').style.display=$('updAuto').checked?'':'none';
@@ -1302,9 +1310,9 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
     $('updDiscard').onclick=function(){post('api/update/discard',{},function(st,j){say(st===200?'staging discarded':('discard failed: '+(j.error||st)));load();});};
     $('updInst').onclick=function(){
       if(!confirm('Install the update now? NOIR restarts.'))return;
-      say('installing - watch the console (this tab may blip during restart)...');
+      say('Installing. NOIR restarts; answers and tasks that are running go on afterwards.');
       window.open('/update/console','_blank');
-      post('api/update/install',{confirm:true},function(st,j){say(j&&j.both?'Both servers are updated one after the other. See High availability.':'install response: '+((j&&j.error)||st));});
+      post('api/update/install',{confirm:true},function(st,j){if(!st){again(0);return;}say(j&&j.both?'Both servers are updated one after the other. See High availability.':'install response: '+((j&&j.error)||st));});
     };
   })();
   </script>

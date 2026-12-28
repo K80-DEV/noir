@@ -796,8 +796,11 @@ def _f20_restart(stamp):
                     f.write(line + "\n")
         except Exception:
             pass
+    going = _go_save()
+    if going:
+        _f20_clog("%d running answer(s), task(s) or loop(s) go on after the restart" % going)
     _f20_clog("restart: re-exec (os.execv, same PID, systemd keeps the unit)")
     _f20_clog("if the new build does not answer, the old one comes back by itself")
     _f20_wipe_staging()
     _f20_verifier(stamp)
-    _f20_os.execv(sys.executable, [sys.executable, _F20_SRC] + list(sys.argv[1:]))
+    _go_exec(_F20_SRC)

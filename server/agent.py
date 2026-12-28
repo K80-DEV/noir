@@ -400,7 +400,7 @@ def _steps_load(conv_id, ids, cfg, username, room):
     return out
 
 
-def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None, tool_log=None, own_params=True, usage=None, gate=None, warm=False):
+def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, username=None, allow_tools=True, tool_names=frozenset(), conv_id=None, files_sink=None, tool_log=None, own_params=True, usage=None, gate=None, warm=False, live=None):
     """
     Run the agent loop: send to model, execute tools, loop until final text.
     send_event(type, data) is called for each SSE event to send to the client.
@@ -412,6 +412,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
     A caller that wants to go on with another model after a failure passes its own tool_log: with it and messages it has
     everything that is already done. own_params=False leaves out the extra parameters written for the usual model.
     gate replaces the usual questions before a tool runs (group chats have their own).
+    live is the record of this turn, kept up to date here, with which it can go on after a restart (see go_on.py).
     """
     # model_cfg["model"] is the single source of truth (it carries the
     # per-chat override). Before it always equalled the settings row, so
@@ -452,7 +453,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             log.warning("model_params setting is not valid JSON - ignoring: %s", e)
 
     started = time.time()
-    approval_turn = {}
+    live = live if live is not None else {"turn": {}, "kept": [], "reasoning": []}
+    approval_turn = live["turn"]
     first_token = {"done": False}
     _loop_done = {"v": False}   # Set ONLY by the finally below
     _agent_tid = _p1b_threading.get_ident()   # Whose provider socket Stop may shut
@@ -492,13 +494,13 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 first_token["done"] = True
 
         final_text = ""
-        kept = []             # what was written before the turn went on by itself
+        kept = live["kept"]   # what was written before the turn went on by itself
         cuts = reminders = 0
         hold = None           # start of an answer that may be only _DONE_WORD
         keep_going = get_setting("keep_going", "on", username) != "off"
-        reasoning_acc = []
+        reasoning_acc = live["reasoning"]
         backups = tool_log is not None
-        tool_log = tool_log if backups else []
+        tool_log = tool_log if backups else live.setdefault("tools", [])
         # thinking-timeline parity. _rsep marks a
         # reasoning-session boundary in the stored column (appended after each
         # tool round); tseq numbers tool_log entries with the session that
@@ -627,7 +629,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 return "", "", []
 
             # Parse streaming response — forward tokens as they arrive
-            full_content = []
+            full_content = live["now"] = []
             thought_from = len(reasoning_acc)
             tool_calls_acc = {}  # index → {id, name, arguments}
             _p1g_argb = {}  # Per-tool-call argument bytes
@@ -757,6 +759,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     }
                     for tc in ordered
                 ]})
+                live["now"] = []
                 # The model planned its next steps in this thinking. Without it, it has to start over after every result, and a
                 # server that keeps what it has read finds something else than what it wrote. Other services may refuse the field.
                 thought = "".join(reasoning_acc[thought_from:])
@@ -839,6 +842,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                             if cancel is not None and cancel.is_set():
                                 send_event("stopped", {})
                                 return "".join(full_content), "".join(reasoning_acc), tool_log
+                        live["running"] = tc["id"]
                         result = early.pop(nth).result() if nth in early else execute_tool(
                             tc["name"], _r10_args, username, conv_id=conv_id, files_sink=files_sink)
                     except Exception as _f4e:
@@ -890,6 +894,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     reasoning_acc.append(_rsep)
                 tseq += 1
                 kept, reminders = [], 0
+                live["kept"] = kept
                 continue  # Next iteration: send tool results back to model
 
             # No tool calls. Either this is the answer, or the AI was cut off or stopped halfway.
@@ -912,6 +917,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 continue
             final_text = "".join(kept) + part
             messages.append({"role": "assistant", "content": final_text})
+            live["done"] = True
             first_token["done"] = True
             hb.join(timeout=0)
             return final_text, "".join(reasoning_acc), tool_log
