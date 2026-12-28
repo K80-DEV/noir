@@ -96,6 +96,8 @@ def build_model_request(cfg, payload):
     filtered at save time and, defensively, again here).
     Raises SpendingLimit when the paying account has reached its limit."""
     _spend_gate(cfg, payload.get("model"))
+    payload = dict(payload)
+    side = payload.pop("side_job", False)
     if cfg["native"]:
         data = json.dumps(_anthropic_body(payload)).encode()
         return urllib.request.Request(cfg["base"] + "/messages", data=data, headers=model_headers(cfg))
@@ -103,6 +105,8 @@ def build_model_request(cfg, payload):
     for k, v in (payload.get("extra_params") or {}).items():
         if k not in RESERVED_MODEL_KEYS:
             body[k] = v
+    for k, v in _sv_extra(cfg, side).items():       # what the user wrote counts more
+        body[k] = {**v, **body[k]} if isinstance(v, dict) and isinstance(body.get(k), dict) else body.get(k, v)
     data = json.dumps(body).encode()
     return urllib.request.Request(cfg["base"] + "/chat/completions", data=data, headers=model_headers(cfg))
 

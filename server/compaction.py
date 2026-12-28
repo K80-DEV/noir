@@ -528,7 +528,7 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
             # retries before the old trim fallback; hard errors raise straight through.
             for _t54 in range(3):
                 try:
-                    req = build_model_request(model_cfg, payload)
+                    req = build_model_request(model_cfg, dict(payload, side_job=True))
                     with _provider_urlopen(model_cfg, req, timeout=300) as resp:  # P1-C/F2
                         result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "provider"))  # P1-H/W
                     _usage_note(model_cfg, payload["model"], result.get("usage"))

@@ -67,6 +67,7 @@ def _f16_title(cfg, user_text, asst_text):
                              + "\nASSISTANT: " + str(asst_text or "")[:500])},
             ],
         }
+        payload["side_job"] = True
         if not cfg.get("native"):
             payload["reasoning_effort"] = "none"
         req = build_model_request(cfg, payload)

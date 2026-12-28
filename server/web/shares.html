@@ -38,7 +38,7 @@ __HELP_CSS__<style>__PAGE_CSS__
 <div id="mfiles"></div><pre id="mpane" class="mono" style="display:none;max-height:340px;overflow:auto"></pre></div>
 </main><footer class="ver">__NOIR_VER__</footer></div>
 <script>
-var esc=function(s){return String(s==null?"":s).replace(/&/g,String.fromCharCode(38)+"amp;").replace(/</g,String.fromCharCode(60)+"lt;").replace(/>/g,String.fromCharCode(62)+"gt;").replace(/"/g,String.fromCharCode(38)+"quot;")};
+var esc=function(s){return String(s==null?"":s).replace(/&/g,String.fromCharCode(38)+"amp;").replace(/</g,String.fromCharCode(38)+"lt;").replace(/>/g,String.fromCharCode(38)+"gt;").replace(/"/g,String.fromCharCode(38)+"quot;")};
 var rows=document.getElementById("rows"), curGrants=null;
 function fmt(ts){if(!ts)return "never";var d=new Date(ts*1000);return d.toLocaleDateString()+" "+d.toLocaleTimeString()}
 function ago(ts){var s=Math.max(0,Math.floor(Date.now()/1000-ts));if(s<60)return s+"s ago";if(s<3600)return Math.floor(s/60)+"m ago";return Math.floor(s/3600)+"h ago"}

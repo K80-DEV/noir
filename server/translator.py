@@ -320,7 +320,7 @@ def _tl_once(username, options, messages, most=1500):
         payload["reasoning_effort"] = "none"
     for again in (True, False):
         try:
-            with _provider_urlopen(cfg, build_model_request(cfg, payload), timeout=60) as resp:
+            with _provider_urlopen(cfg, build_model_request(cfg, dict(payload, side_job=True)), timeout=60) as resp:
                 answer = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "translator"))
             break
         except urllib.error.HTTPError as problem:

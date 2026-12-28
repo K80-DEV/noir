@@ -26,7 +26,7 @@ truth; indexes are views; refusals are rows; gaps stay visible.
 
 ## HTTP
 - `GET /api/ledger-status` — same status, staged disclosure (anonymous =
-  counts only; signed-in = full shape). Wordless by design: counts +
+  only that it works; signed-in = full shape). Wordless by design: counts +
   methodology, never conversation content.
 
 ## Iron rules (from SPEC.md)

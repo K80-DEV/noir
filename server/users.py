@@ -5,6 +5,7 @@ REGISTRY_PATH = Path(os.environ.get("NOIR_REGISTRY", _default_registry_path()))
 PBKDF2_ITERS = 600000
 SESSION_MAX_AGE = 31536000  # P1-B: absolute session life 365d (idle kill below)
 SESSION_IDLE_MAX = 45 * 86400  # P1-B (K80 ruling 2026-09-22): 45 days idle = dead
+STRANGER_BODY_CAP = 64 * 1024   # what somebody who has not signed in may send
 BODY_CAP = 24 * 1024 * 1024  # P1-B: default _read_body cap (upload/import pass own)
 def _tok_hash(tok):
     # P1-B (audit): sessions store sha256(token) only. A stolen users.db is
@@ -32,13 +33,16 @@ def _rate_allow(bucket, capacity, refill_per_min, peek=False):
                 _RATE_BUCKETS.pop(_k, None)
         if len(_RATE_BUCKETS) > 4096:
             # P1-C/F5: attacker-chosen keys can keep every bucket fresh, so
-            # stale-eviction never fires and the dict grows forever. Evict the
-            # 1024 least-recently-seen so the memory ceiling is real.
-            for _k, _v in sorted(_RATE_BUCKETS.items(), key=lambda kv: kv[1][1])[:1024]:
+            # stale-eviction never fires and the dict grows forever. The fullest
+            # go: they limit nobody. A used-up one stays, otherwise a flood of
+            # new names would give more guesses at the password of one account.
+            def _left(v):
+                return min(v[2], v[0] + (now - v[1]) / 60.0 * v[3]) / v[2]
+            for _k, _v in sorted(_RATE_BUCKETS.items(), key=lambda kv: -_left(kv[1]))[:1024]:
                 _RATE_BUCKETS.pop(_k, None)
         b = _RATE_BUCKETS.get(bucket)
         if b is None:
-            _RATE_BUCKETS[bucket] = [capacity - 1.0, now]
+            _RATE_BUCKETS[bucket] = [capacity - 1.0, now, capacity, refill_per_min]
             return True
         b[0] = min(capacity, b[0] + (now - b[1]) / 60.0 * refill_per_min)
         b[1] = now
@@ -47,6 +51,11 @@ def _rate_allow(bucket, capacity, refill_per_min, peek=False):
             return True
         return False
 def _client_ip(handler):
+    """Who is asking, for the limits. An IPv6 user has a whole /64 of addresses, which count as one."""
+    return _ip_key(_client_address(handler))
+
+
+def _client_address(handler):
     # P1-C/F5 (round-2 audit): X-Forwarded-For is honest ONLY when the peer is
     # our own proxy. Behind Caddy the peer is loopback and Caddy appends the
     # real client, so the last hop is the observed one. From any other peer the

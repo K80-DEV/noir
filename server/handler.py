@@ -1,5 +1,27 @@
 # The web server. A part of NOIR: noir.py says how the parts belong together.
 
+_PAGE_SCRIPTS = collections.OrderedDict()      # page -> its part of the policy
+_PAGE_SCRIPTS_LOCK = Lock()
+
+
+def _page_scripts(page):
+    """The scripts and buttons that a page was built with, as hashes for the Content-Security-Policy."""
+    key = hashlib.sha256(page.encode()).digest()
+    with _PAGE_SCRIPTS_LOCK:
+        if key in _PAGE_SCRIPTS:
+            _PAGE_SCRIPTS.move_to_end(key)
+            return _PAGE_SCRIPTS[key]
+    scripts = re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", page, re.S | re.I)
+    buttons = [html_mod.unescape(x[1]) for x in re.findall(r"""[\s"']on[a-z]{3,20}=(["'])(.*?)\1""", page)]
+    found = sorted({"'sha256-%s'" % base64.b64encode(hashlib.sha256(x.encode()).digest()).decode() for x in scripts + buttons})
+    out = "".join(" " + x for x in (["'unsafe-hashes'"] if buttons else []) + found)
+    with _PAGE_SCRIPTS_LOCK:
+        _PAGE_SCRIPTS[key] = out
+        while len(_PAGE_SCRIPTS) > 64:
+            _PAGE_SCRIPTS.popitem(last=False)
+    return out
+
+
 class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
     _ui_base = "/"  # T-A6: per-request UI base; _clean_route() owns it
     timeout = HEADER_TIMEOUT_S  # R9/B9/V12: header deadline. The P1-B/H16
@@ -112,6 +134,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                    .replace("'/update/welcome'", "'" + b + "update/welcome'")
                    .replace('href="/help', 'href="' + b + 'help'))
         body = content.encode()
+        self._scripts = _page_scripts(content)
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -142,23 +165,12 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         # T-B12: frame-deny + CSP + Referrer-Policy on EVERY response. The
         # Settings page is one-click approve / break / install-update - it
-        # must never render inside someone else's frame. The CSP lists only
-        # what this build can keep honestly: no default-src yet, because the
-        # UI still ships inline <script> blocks (script-src would fall back
-        # to default-src and break them) - tighten to nonces later.
-        self.send_header("X-Frame-Options", "DENY")
-        # AUDIT/F9: the policy now has a default-src. The T-B12 note above was
-        # right that a bare default-src would break the inline <script> blocks
-        # - so script-src/style-src say 'unsafe-inline' explicitly (nonces are
-        # still the next step) and everything ELSE is fenced to this origin:
-        # an injected script can no longer pull code from another host,
-        # beacon data out with fetch/XHR/WebSocket, or post a form off-site.
-        # Verified against every page the daemon serves: the UI loads nothing
-        # cross-origin (no fonts, no CDN, markdown never renders remote
-        # images); data:/blob: cover attachment previews, video-frame
-        # extraction and downloads.
+        # must never render inside someone else's frame.         self.send_header("X-Frame-Options", "DENY")
+        # Everything is fenced to this origin, and a page runs only the scripts that it was built with (see
+        # _page_scripts): text of a guest, a model or a website that ends up in a page as HTML does nothing.
+        # Styles stay free, because the pages set them inline everywhere.
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                         "default-src 'self'; script-src 'self'" + getattr(self, "_scripts", "") + "; "
                          "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
                          "media-src 'self' data: blob:; connect-src 'self'; form-action 'self'; "
                          "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")

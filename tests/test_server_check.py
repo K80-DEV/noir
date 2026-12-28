@@ -99,6 +99,62 @@ class ServerCheck(unittest.TestCase):
         self.noir._sv_save(ME, home["base"], check={"keeps": False, "keeps_with_thinking": True})
         self.assertIn('"reasoning_content": "a greeting"', sent())
 
+    def test_the_engine_is_recognised(self):
+        for engine in ("strata", "llama", None):
+            self.assertEqual(engine, self.check("split", engine=engine)["engine"])
+        with Pretend("whole", reads=6000, engine="strata") as server:
+            self.assertTrue(self.noir._sv_check(cfg(server.url))["keeps_with_thinking"])
+            told = [m.get("chat_template_kwargs") for m in server.asked if any("reasoning_content" in x for x in m["messages"])]
+            self.assertTrue(told and all(t["preserve_thinking"] for t in told), "a template may drop it otherwise")
+
+    def test_the_chosen_engine(self):
+        home, away = cfg("http://127.0.0.1:8080/v1"), cfg("https://models.example.com/v1")
+
+        def sent(cfg, **payload):
+            request = self.noir.build_model_request(cfg, dict({"model": "m", "messages": []}, **payload))
+            return {k: v for k, v in json.loads(request.data).items() if k not in ("model", "messages")}
+
+        def choose(cfg, engine, **more):
+            self.noir.model_config = lambda username=None, *a, **k: (cfg, None)
+            self.assertIsNone(self.noir._sv_change(ME, dict(engine=engine, **more)))
+            return self.noir._sv_plan(cfg, ME)
+        self.assertEqual({}, sent(home, side_job=True), "nobody knows yet what runs there")
+        for where in (home, away):
+            plan = choose(where, "strata")
+            self.assertTrue(plan["on"] and plan["ahead"] and plan["side"])
+            self.assertEqual({}, sent(where))
+            self.assertEqual({"strata_checkpoint": False}, sent(where, side_job=True))
+            plan = choose(where, "llama")
+            self.assertTrue(plan["on"] and plan["ahead"] and not plan["side"])
+            self.assertEqual({"cache_prompt": True}, sent(where, side_job=True))
+            for engine in ("api", "off"):
+                plan = choose(where, engine)
+                self.assertFalse(plan["on"] or plan["ahead"] or plan["thinking"] or plan["side"], "the address does not matter")
+                self.assertEqual({}, sent(where, side_job=True))
+        plan = choose(home, "auto")
+        self.assertTrue(plan["on"])
+        self.assertFalse(choose(away, "auto")["on"])
+        plan = choose(away, "own", picks=["ahead", "side"])
+        self.assertEqual((False, True, False, True), (plan["on"], plan["ahead"], plan["thinking"], plan["side"]))
+        choose(home, "strata")
+        choose(home, "own")
+        self.assertEqual(["steady", "ahead", "side"], self.noir._sv_view(ME)["picks"], "it starts with what was on")
+        self.assertFalse(any(choose(home, "own", picks=[])[k] for k in ("on", "ahead", "thinking", "side")))
+        for wrong in ({"engine": "x"}, {"picks": []}, {"engine": "own", "picks": ["x"]}, {"engine": "own", "picks": "ahead"}, {"engine": ["auto"]}):
+            self.assertIn("offered", self.noir._sv_change(ME, wrong))
+        # The thinking that goes back has to survive the chat template, and the user's own parameters count more.
+        self.noir._sv_save(ME, home["base"], engine="strata", check={"keeps": False, "keeps_with_thinking": True})
+        self.assertEqual({"chat_template_kwargs": {"preserve_thinking": True, "preserve_reasoning": True}}, sent(home))
+        got = sent(home, side_job=True, extra_params={"strata_checkpoint": True, "chat_template_kwargs": {"preserve_thinking": False, "x": 1}})
+        self.assertEqual({"strata_checkpoint": True, "chat_template_kwargs": {"preserve_thinking": False, "preserve_reasoning": True, "x": 1}}, got)
+        self.noir._sv_save(ME, home["base"], engine="strata", check={"keeps": False, "keeps_with_thinking": False})
+        self.assertFalse(self.noir._sv_plan(home, ME)["ahead"], "the test knows better")
+        self.assertEqual("strata", self.noir._sv_plan(home, "somebody")["engine"], "family uses the key and the choice of the payer")
+
+    def test_what_was_chosen_before_stays(self):
+        self.noir._sv_save(ME, "http://192.168.1.10:8080/v1", auto=False)
+        self.assertEqual("off", self.noir._sv_plan(cfg("http://192.168.1.10:8080/v1"), ME)["engine"])
+
     def test_page(self):
         cookie = self.login("owner")
         status, view = self.request("/api/server-check", cookie=cookie)[:2]

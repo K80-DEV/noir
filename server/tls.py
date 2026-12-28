@@ -190,7 +190,17 @@ proxy_buffering off;
 client_max_body_size 64m;</pre>
 <p>To sync the app through a proxy on the same machine, turn it on under Settings, Connections, NOIR app. The owner can do it for everybody under Settings, System, Connection &amp; TLS.</p>
 <h2>3. A port that is open to the internet (better not)</h2>
-<p>Then everybody can try to get in, all day, and every mistake in NOIR, the proxy or your settings can be used from anywhere. If you do it anyway: only 443, only to the proxy, a real certificate, a <a href="help/signin">second step</a> for every account, and security updates on.</p>
+<p>Then everybody can try to get in, all day, and every mistake in NOIR, the proxy or your settings can be used from anywhere.</p>
+<p>If you do it anyway, all of this:</p>
+<ol>
+<li>Only port 443, only to the proxy, with a real certificate. Never forward 8470, or the port that <a href="help/ha">two servers</a> use between them.</li>
+<li>The proxy on the same machine as NOIR. Only then does NOIR know who is asking, and slows down one attacker instead of everybody.</li>
+<li>A passkey or a <a href="help/signin">second step</a> for every account, before you open the port.</li>
+<li>Settings, People, Invites: <b>Who may ask for an account</b> on <b>Only with an invite code</b> or <b>Nobody</b>.</li>
+<li><a href="help/updates">Security updates</a> on, <a href="help/backup">backups</a> with a copy somewhere else.</li>
+<li>Shell commands ask first. A web page or a mail that your agent reads can try to give it orders.</li>
+</ol>
+<p>Strangers then see the page for signing in, this help and whether NOIR runs, and nothing else.</p>
 <p>A <a href="help/groups">group chat</a> with people outside of your network is different: it has its own port that answers only to invites, and only while a group is open. <a href="help/firewall">How to forward it</a></p>
 """
 def _r4_openssl(args, timeout=60):

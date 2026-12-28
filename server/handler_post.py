@@ -373,6 +373,12 @@ class _PostRoutes:
                 muts.append(("imagegen_cf_account", _f17v, u["username"]))
             if str(body.get("media_key") or ""):
                 muts.append(("model_key_media", str(body["media_key"]), u["username"]))
+            if "signups" in body:
+                if u["username"] != DAEMON_OWNER:
+                    self._json(403, {"error": "signups is an owner setting - owner only"}); return
+                if body["signups"] not in SIGNUPS:
+                    self._json(400, {"error": "signups must be open, invite or closed"}); return
+                muts.append(("signups", body["signups"], u["username"]))
             if "v1_token" in body:
                 # P1-A/H1: write-only token that locks the /v1 door. Owner
                 # only; "" clears it (endpoint falls back to session-only).
@@ -1304,7 +1310,7 @@ class _PostRoutes:
             if not _rate_allow("login|" + _client_ip(self), 20, 12):
                 self._json(429, {"error": "too many login attempts - slow down"})
                 return
-            body = self._json_object_body()
+            body = self._json_object_body(STRANGER_BODY_CAP)
             if body is None:
                 return
             # P1-I/B11 + T-V23: the helper keeps the auth door honest -
@@ -1404,8 +1410,11 @@ class _PostRoutes:
                 # welded the wizard shut and the box was unclaimable via UI.
                 self._json(409, {"error": "this instance has no owner yet - finish /setup first"})
                 return
+            if _signups() == "closed":
+                self._json(403, {"error": "this server takes no new accounts"})
+                return
             try:
-                body = self._read_body()
+                body = self._read_body(STRANGER_BODY_CAP)
                 if body is None:
                     return
                 try:
@@ -1473,6 +1482,14 @@ class _PostRoutes:
                     # response shape is not an invite-enumeration oracle.
                     self._json(400, {"error": "invite code not recognized"})
                     return
+            elif _signups() == "invite":      # before the names are compared: strangers do not learn which exist
+                self._json(403, {"error": "this server takes new accounts only with an invite code"})
+                return
+            with _reg_db() as db:
+                waiting = db.execute("SELECT count(*) FROM users WHERE status='pending'").fetchone()[0]
+            if invite_row is None and waiting >= SIGNUPS_WAITING_MAX:
+                self._json(429, {"error": "too many people are waiting for approval - try again later"})
+                return
             with _reg_db() as db:
                 taken = db.execute("SELECT 1 FROM users WHERE username=? OR slug=?", (username, slug)).fetchone()
             if taken:

@@ -307,12 +307,22 @@ def _si_app_wish(h, body):
     return True
 
 
+# Who may ask for an account. The owner approves each one in any case.
+SIGNUPS = ("open", "invite", "closed")
+SIGNUPS_WAITING_MAX = 50
+
+
+def _signups():
+    chosen = get_setting("signups", "", DAEMON_OWNER)
+    return chosen if chosen in SIGNUPS else "open"
+
+
 def _si_login_post(h, action):
     """/api/login/...: everything after or instead of the password."""
     if not _rate_allow("login|" + _client_ip(h), 20, 12):
         h._json(429, {"error": "too many login attempts - slow down"})
         return
-    body = h._json_object_body()
+    body = h._json_object_body(STRANGER_BODY_CAP)
     if body is None or not _si_app_wish(h, body):
         return
     if action == "passkey-start":

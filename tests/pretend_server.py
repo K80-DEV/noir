@@ -29,10 +29,10 @@ class Slot:
 class Pretend(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, kind, port=0, reads=20000, writes=400, tells=True):
+    def __init__(self, kind, port=0, reads=20000, writes=400, tells=True, engine=None):
         super().__init__(("127.0.0.1", port), Handler)
         self.kind, self.reads, self.writes, self.tells = kind, reads, writes, tells
-        self.wrong = False
+        self.wrong, self.engine = False, engine
         self.slots = [Slot() for _ in range(2 if kind in ("slots", "best") else 1)]
         self.turn, self.lock, self.asked = 0, threading.Lock(), []
 
@@ -90,6 +90,9 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/props" and self.server.engine:
+            told = {"default_generation_settings": {"n_ctx": 1}, "build_info": {"strata": "Strata 0.2", "llama": "b1-abc"}[self.server.engine]}
+            return self.say(json.dumps(told).encode(), "application/json")
         self.say(json.dumps({"object": "list", "data": [{"id": "pretend"}]}).encode(), "application/json")
 
     def say(self, data, kind):

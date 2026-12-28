@@ -293,7 +293,16 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="row" id="modelCustomRow" style="display:none"><label>Base URL</label><input id="model_custom" value="" placeholder="http://127.0.0.1:11434/v1" autocomplete="off"></div>
   <div class="hint" id="ollamaHint" style="display:none"><b>Ollama / LM Studio / llama.cpp — local models, no API key.</b> The Base URL above already points at Ollama on this machine; for a model server on another box use its LAN address, e.g. <i>http://192.0.2.10:11434/v1</i> (the /v1 is not optional), and make it listen on the LAN first — Ollama needs <i>OLLAMA_HOST=0.0.0.0</i>. Prove the wire before saving: from this box run <i>curl http://that-ip:11434/v1/models</i>; JSON back = wired. The API key box can stay empty (or type <i>none</i>; local servers ignore it either way). Then press <b>Load models</b> and pick from what you pulled. This door is owner-only by design — local URLs are refused for other accounts.</div>
   <div id="serverBox" style="display:none;margin:4px 0 14px">
-    <label class="c"><input type="checkbox" id="serverAuto" onchange="serverSend({auto: this.checked})"><span>Optimise for this server<br><span class="hint">Only for a server of your own, not for paid services. NOIR reads ahead or not, sends earlier thinking back or not, as the test shows it to be faster. On by itself for addresses at home or in a VPN.</span></span></label>
+    <div class="row"><label for="serverEngine">Optimise for</label><select id="serverEngine" onchange="serverSend({engine: this.value})">
+      <option value="auto">Automatic</option><option value="strata">Strata</option><option value="llama">llama.cpp</option>
+      <option value="api">API (paid service)</option><option value="own">Custom</option><option value="off">Off</option></select></div>
+    <div class="hint" id="serverHint"></div>
+    <div id="serverPicks" style="display:none">
+      <label class="c"><input type="checkbox" data-pick="steady" onchange="serverPick()"><span>Send earlier tool steps along<br><span class="hint">The chat then begins the same way every time, and the server finds what it has read.</span></span></label>
+      <label class="c"><input type="checkbox" data-pick="thinking" onchange="serverPick()"><span>Send earlier thinking back<br><span class="hint">For engines that cannot go back within what they have read. Uses more of the context.</span></span></label>
+      <label class="c"><input type="checkbox" data-pick="ahead" onchange="serverPick()"><span>Read ahead while I type<br><span class="hint">Costs money at a paid service.</span></span></label>
+      <label class="c"><input type="checkbox" data-pick="side" onchange="serverPick()"><span>Side jobs are not remembered (Strata)<br><span class="hint">Titles, summaries and translations do not push the chat out of the memory of the server.</span></span></label>
+    </div>
     <div class="row"><button class="btn alt" id="serverTest" onclick="serverSend({test: true})">Test my server</button> <a href="help/own-server" class="hint">What it does</a></div>
     <div class="status" id="serverStatus"></div>
     <ul class="hint" id="serverFound" style="margin:6px 0 0;padding-left:18px"></ul>
@@ -1007,6 +1016,10 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   </div>
   <div class="card" id="f27Card" style="display:none" data-sec="owner">
   <h2>Invites</h2>
+  <div class="row"><label for="signups">Who may ask for an account</label><select id="signups">
+    <option value="open">Anyone who can open this page</option><option value="invite">Only with an invite code</option><option value="closed">Nobody</option></select>
+    <span class="status" id="signupsStatus"></span></div>
+  <p class="hint">If your server can be reached from the internet, choose <b>Only with an invite code</b> or <b>Nobody</b>.</p>
   <p class="hint">Send someone a code to sign up with. You still approve the account. A family member chats with your API key;
   a resident brings their own. Each code works once, and you can take it back.</p>
   <div class="fields">
@@ -2366,7 +2379,7 @@ async function loadTlsCard() {
     if (!r.ok) { if (r.status === 401 || r.status === 403) { const c = document.getElementById('tlsCard'); if (c) c.style.display = 'none'; } else { el.textContent = 'TLS status unavailable (HTTP ' + r.status + ').'; } return; }
     s = await r.json();
   } catch (e) { el.textContent = 'TLS status unavailable.'; return; }
-  const esc = (x) => String(x == null ? '' : x).replace(/&/g, String.fromCharCode(38) + 'amp;').replace(/</g, String.fromCharCode(60) + 'lt;').replace(/>/g, String.fromCharCode(62) + 'gt;').replace(/"/g, String.fromCharCode(38) + 'quot;');
+  const esc = (x) => String(x == null ? '' : x).replace(/&/g, String.fromCharCode(38) + 'amp;').replace(/</g, String.fromCharCode(38) + 'lt;').replace(/>/g, String.fromCharCode(38) + 'gt;').replace(/"/g, String.fromCharCode(38) + 'quot;');
   const modes = [['proxy', 'Proxy - TLS handled by Caddy/nginx (default)'], ['local', 'Local CA - daemon serves HTTPS itself'], ['external', 'Existing certificate - paths you provide']];
   el.innerHTML =
     '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
@@ -3255,6 +3268,16 @@ async function loadApprovals() {
   } catch (e) {}
 }
 
+async function showSignups() {
+  const pick = document.getElementById('signups');
+  try { pick.value = (await (await fetch('api/settings')).json()).signups || 'open'; } catch (e) { return; }
+  pick.onchange = async () => {
+    try {
+      const r = await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ signups: pick.value }) }), d = await r.json();
+      setStatus('signupsStatus', r.ok ? 'ok' : 'warn', r.ok ? 'Saved' : d.error || 'That did not work.');
+    } catch (e) { setStatus('signupsStatus', 'warn', 'The connection to NOIR failed.'); }
+  };
+}
 async function loadInvites() {
   try {
     const r = await fetch('api/invites');
@@ -3264,6 +3287,7 @@ async function loadInvites() {
     card.style.display = '';
     if (!r.ok) return;
     const list = await r.json();
+    showSignups();
     const st = document.getElementById('f27Status');
     const box = document.getElementById('f27List');
     box.textContent = '';
@@ -3770,6 +3794,16 @@ async function serverShow(wanted) {
   if (wanted === false) { box.style.display = 'none'; return; }
   try { serverDraw(await (await fetch('api/server-check')).json()); } catch (e) {}
 }
+const SERVER_HINTS = {
+  auto: 'NOIR decides by the address and by the test.',
+  strata: 'Reads ahead, and keeps side jobs out of the memory of Strata.',
+  llama: 'Reads ahead, and keeps the beginning of the chat the same. Also for LM Studio and others built on llama.cpp.',
+  api: 'Nothing that costs extra: no reading ahead, no earlier steps.',
+  own: 'You choose:', off: 'NOIR does nothing special for this server.' };
+function serverPick() {
+  const picks = [...document.querySelectorAll('#serverPicks input')].filter(x => x.checked).map(x => x.dataset.pick);
+  serverSend({ engine: 'own', picks });
+}
 async function serverSend(what) {
   try {
     const r = await fetch('api/server-check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(what) }), d = await r.json();
@@ -3779,7 +3813,11 @@ async function serverSend(what) {
 function serverDraw(d) {
   const el = id => document.getElementById(id);
   el('serverBox').style.display = d.own || ['custom', 'ollama'].includes(document.getElementById('model_provider').value) ? '' : 'none';
-  el('serverAuto').checked = !!d.on; el('serverAuto').disabled = el('serverTest').disabled = !d.own || !!d.step;
+  const engine = d.engine || 'auto'; el('serverEngine').value = engine;
+  el('serverHint').textContent = SERVER_HINTS[engine] + (engine === 'auto' && d.own ? (d.on ? ' Now: your own server.' : ' Now: a paid service.') : '');
+  el('serverPicks').style.display = engine === 'own' ? '' : 'none';
+  el('serverPicks').querySelectorAll('input').forEach(x => { x.checked = (d.picks || []).includes(x.dataset.pick); x.disabled = !!d.step; });
+  el('serverEngine').disabled = el('serverTest').disabled = !d.own || !!d.step;
   setStatus('serverStatus', d.error ? 'warn' : 'ok', d.step || d.error || (d.own ? '' : 'Save this provider first.'));
   const list = el('serverFound'); list.textContent = '';
   for (const text of d.found || []) { const li = document.createElement('li'); li.textContent = text; list.appendChild(li); }

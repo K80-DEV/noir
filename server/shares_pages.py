@@ -78,7 +78,7 @@ def _share_chat_page(sh):
             "const log=document.getElementById('log'),tin=document.getElementById('in'),"
             "sb=document.getElementById('send'),st=document.getElementById('stat');"
             "function div(c,t){const d=document.createElement('div');d.className=c;d.textContent=t;log.appendChild(d);return d}"
-            "function esc(s){return String(s).replace(/&/g,String.fromCharCode(38)+'amp;').replace(/</g,String.fromCharCode(60)+'lt;').replace(/>/g,String.fromCharCode(62)+'gt;')}"
+            "function esc(s){return String(s).replace(/&/g,String.fromCharCode(38)+'amp;').replace(/</g,String.fromCharCode(38)+'lt;').replace(/>/g,String.fromCharCode(38)+'gt;')}"
             "async function load(){if(!conv||fresh)return;try{const r=await fetch('/api/conversations/'+conv+'/messages',{credentials:'same-origin'});"
             "if(!r.ok)return;const ms=await r.json();for(const m of ms){if(m.role==='user')div('me',m.content);"
             "else if(m.content)div('ag',m.content)}}catch(e){}}"
@@ -105,7 +105,7 @@ def _share_chat_page(sh):
             "{method:'POST',credentials:'same-origin'});location.href='/share/'+SID});load();</script>")
     return _share_shell("Shared chat", body.replace("__SID__", sh["id"]))
 WEB_UI_SHARES = _web("shares.html")
-def web_ui_auth(mode):
+def web_ui_auth(mode, signup=True):
     if mode == "signup":
         return (WEB_UI_AUTH_TMPL.replace("__TITLE__", "Create your agent")
             .replace("__SHOW__", "").replace("__AUTOPW__", "new-password")
@@ -115,5 +115,5 @@ def web_ui_auth(mode):
     return (WEB_UI_AUTH_TMPL.replace("__TITLE__", "Sign in")
         .replace("__SHOW__", "display:none").replace("__AUTOPW__", "current-password")
         .replace("__BTN__", "Sign in")
-        .replace("__ALT__", '<a href="signup">Request NOIR access</a>')
+        .replace("__ALT__", '<a href="signup">Request NOIR access</a>' if signup else "")
         .replace("__MODE__", "login"))

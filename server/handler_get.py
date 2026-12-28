@@ -118,8 +118,11 @@ class _GetRoutes:
                 self.send_header("Location", self._ui_base)  # T-A6: own door IS the base
                 self.end_headers()
                 return
-            self._html(200, web_ui_auth("login"))
+            self._html(200, web_ui_auth("login", _signups() != "closed"))
         elif path == "/signup":
+            if _signups() == "closed":
+                self._redirect_login()
+                return
             self._html(200, web_ui_auth("signup"))
         elif path.startswith("/oauth/callback"):
             # One front-desk callback for all users; state routes to who started it.
@@ -143,8 +146,8 @@ class _GetRoutes:
             _logs_route_download(self)
         elif path.split("?")[0] == "/api/ledger-status":
             # T8 honest status surface (2026-12-22): staged disclosure like
-            # /health — anonymous gets wordless counts only (no actor names
-            # or paths); signed-in users get the full shape. Wordless by
+            # /health — anonymous only learns that it works (counts and times would
+            # tell when somebody is at home); signed-in users get the full shape. Wordless by
             # design: counts + methodology, never conversation content.
             try:
                 import sys as _s
@@ -152,7 +155,8 @@ class _GetRoutes:
                 if _ld not in _s.path:
                     _s.path.insert(0, _ld)
                 import ledger as _lg
-                self._json(200, _lg.full_status(full=bool(self._auth_user())))
+                _full = bool(self._auth_user())
+                self._json(200, _lg.full_status(full=True) if _full else {"ledger": {"ok": True}})
             except Exception as _e:
                 self._json(200, {"error": "ledger status unavailable: %r" % (_e,)})
         elif path == "/api/shares":  # C02: my shares, self-only
@@ -551,6 +555,7 @@ class _GetRoutes:
                 "model": get_setting("model", DEFAULT_MODEL, u["username"]),
                 "model_provider": spm,
                 "model_key_set": bool(get_setting("model_key_" + spm, None, u["username"]) or ""),
+                "signups": _signups() if u["username"] == DAEMON_OWNER else None,
                 "v1_token_set": bool(_v1tok or ""),  # P1-A/H1 presence (owner's lock)
                 # presence + strength ONLY, never the value: pre-0.6w tokens were
                 # stored with no length floor, so say whether to rotate one

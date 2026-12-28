@@ -1143,7 +1143,7 @@ def _share_login(h):
     if not _rate_allow("sharelogin|" + _client_ip(h), 8, 4):
         h._json(429, {"error": "too many attempts - slow down"})
         return
-    body = h._read_body()
+    body = h._read_body(STRANGER_BODY_CAP)
     if body is None:
         return
     try:

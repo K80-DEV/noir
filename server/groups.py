@@ -231,14 +231,14 @@ class _GrHandler(_gr_server.BaseHTTPRequestHandler):
         answer = None
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            if 0 < size <= 200000 and _rate_allow("group|" + self.client_address[0], 120, 240):
+            if 0 < size <= 200000 and _rate_allow("group|" + _ip_key(self.client_address[0]), 120, 240):
                 _deadline_arm(self.connection, 15)      # a body that drips in does not hold a place
                 try:
                     body = self.rfile.read(size)
                 finally:
                     _deadline_disarm(self.connection)
                 if self.path == "/h":
-                    answer = _gr_welcome(body, self.client_address[0]) if _rate_allow("group-hello|" + self.client_address[0], 20, 20) else None
+                    answer = _gr_welcome(body, self.client_address[0]) if _rate_allow("group-hello|" + _ip_key(self.client_address[0]), 20, 20) else None
                 elif self.path == "/m":
                     answer = _gr_receive(body)
         except Exception as err:       # whatever a stranger sends

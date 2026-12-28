@@ -37,20 +37,80 @@ def _sv_save(username, address, **new):
         set_setting("server_tuning", json.dumps(dict(list(state.items())[-20:])), username)
 
 
+# What the user can choose for a server. "own" = the user picks from _SV_PICKS.
+_SV_ENGINES = ("auto", "strata", "llama", "api", "own", "off")
+_SV_PICKS = ("steady", "thinking", "ahead", "side")
+
+
+def _sv_engine(mine):
+    """The choice. Up to 0.8.7.7 there was only a switch."""
+    if mine.get("engine") in _SV_ENGINES:
+        return mine["engine"]
+    return "off" if mine.get("auto") is False else "auto"
+
+
 def _sv_plan(cfg, username):
-    """on = NOIR adapts to this server. ahead = it reads while the user types. thinking = earlier thinking goes back."""
-    out = {"on": False, "check": None, "ahead": False, "thinking": False}
+    """on = NOIR adapts to this server. ahead = it reads while the user types. thinking = earlier thinking goes back.
+    side = titles and the like leave what it remembers alone. runs = the engine, if it is known: strata or llama."""
+    out = {"on": False, "check": None, "ahead": False, "thinking": False, "side": False, "engine": "auto", "runs": None}
     if not cfg or cfg.get("provider") not in ("ollama", "custom") or not username:
         return out
-    mine = _sv_state(username).get(cfg.get("base")) or {}
-    check, chosen = mine.get("check"), get_setting("warm_up", "", username) == "on"
-    out.update(on=mine["auto"] if isinstance(mine.get("auto"), bool) else _sv_home(cfg.get("base") or ""), check=check)
+    # Whoever chats with the key of somebody else gets what that one chose.
+    mine = _sv_state(username).get(cfg.get("base")) or _sv_state(cfg.get("username") or username).get(cfg.get("base")) or {}
+    check, chosen, engine = mine.get("check"), get_setting("warm_up", "", username) == "on", _sv_engine(mine)
+    runs = engine if engine in ("strata", "llama") else (check or {}).get("engine")
+    out.update(engine=engine, runs=runs, check=check)
+    if engine in ("off", "api"):
+        return out
+    if engine == "own":
+        picks = mine.get("picks") or []
+        out.update(on="steady" in picks, ahead="ahead" in picks, thinking="thinking" in picks, side="side" in picks)
+        return out
+    out["on"] = engine != "auto" or mine.get("auto") is True or _sv_home(cfg.get("base") or "")
+    out["side"] = out["on"] and runs == "strata"
+    chosen = chosen or engine != "auto"          # both of them remember a chat, unless a test says otherwise
     if out["on"] and check:
         out["thinking"] = not check["keeps"] and check["keeps_with_thinking"]
         out["ahead"] = check["keeps"] or out["thinking"]
     else:
         out["ahead"] = out["on"] and chosen
     return out
+
+
+def _sv_extra(cfg, side=False):
+    """What goes along with a request, because the engine understands it. side = nothing will continue this request."""
+    plan = _sv_plan(cfg, cfg.get("username"))
+    out = {}
+    if side and plan["side"] and plan["runs"] != "llama":
+        out["strata_checkpoint"] = False         # the chat stays in the memory of the server
+    if plan["thinking"] and plan["runs"]:
+        out["chat_template_kwargs"] = dict(_SV_KEEP)
+    if plan["on"] and plan["runs"] == "llama":
+        out["cache_prompt"] = True
+    return out
+
+
+# Some chat templates drop the thinking of earlier answers, unless they are told to keep it. The names differ.
+_SV_KEEP = {"preserve_thinking": True, "preserve_reasoning": True}
+
+
+def _sv_who(cfg):
+    """Which engine answers there: strata, llama or None."""
+    root = re.sub(r"/v1/?$", "", cfg["base"])
+    for path in ("/props", "/v1/models"):
+        try:
+            with _provider_urlopen(cfg, urllib.request.Request(root + path, headers=model_headers(cfg)), timeout=10) as resp:
+                told = json.loads(resp.read(1000000))
+        except (OSError, ValueError, http.client.HTTPException):
+            continue
+        if not isinstance(told, dict):
+            continue
+        models = [m for m in told.get("data") or [] if isinstance(m, dict)]
+        if str(told.get("build_info") or "").startswith("Strata") or any(m.get("owned_by") == "strata" for m in models):
+            return "strata"
+        if any(m.get("owned_by") == "llamacpp" for m in models) or path == "/props" and told.get("build_info") and "default_generation_settings" in told:
+            return "llama"
+    return None
 
 
 def _sv_thoughts(conv_id, cfg, username):
@@ -63,11 +123,13 @@ def _sv_thoughts(conv_id, cfg, username):
                                " AND length(trim(coalesce(reasoning,''))) > 0", (conv_id,)).fetchall())
 
 
-def _sv_ask(cfg, messages, tokens, tools=True, on_first=None):
+def _sv_ask(cfg, messages, tokens, tools=True, on_first=None, keep=False):
     """One request. Returns the time to the first word, what was written, and the figures of the server."""
     payload = {"model": cfg["model"], "messages": [{"role": "system", "content": "You are a helpful assistant."}] + messages, "stream": True, "max_tokens": tokens}
     if tools:
         payload.update(tools=_SV_TOOLS, tool_choice="auto")
+    if keep:
+        payload["chat_template_kwargs"] = dict(_SV_KEEP)
     start, first, last, count, use, text, thought = time.monotonic(), None, 0, 0, None, [], []
     with _open_model(cfg, payload, timeout=600) as resp:
         for chunk in _iter_oai_chunks(resp, lambda: next(resp, None)):
@@ -98,7 +160,7 @@ def _sv_quick(later, first):
 
 def _sv_check(cfg, step=lambda text: None):
     """Sends invented text only. The same steps as in the Android app."""
-    pick = random.Random()
+    pick, engine = random.Random(), _sv_who(cfg)
 
     def user(text):
         return {"role": "user", "content": text}
@@ -108,14 +170,15 @@ def _sv_check(cfg, step=lambda text: None):
         book = "".join("%d. The %s %s costs %d coins and stands in room %d.\n" % (
             pick.randrange(10000), pick.choice(_SV_COLOURS), pick.choice(_SV_THINGS), pick.randrange(900), pick.randrange(99)) for _ in range(lines))
         start = [user(book + "\nIn one sentence: what is this list about?")]
-        first = _sv_ask(cfg, start, 120, tools)
+        keep = bool(thinking and engine)
+        first = _sv_ask(cfg, start, 120, tools, keep=keep)
         answer = {"role": "assistant", "content": first["text"].strip() or "It is a list of things and their prices."}
         if thinking and first["thought"]:
             answer["reasoning_content"] = first["thought"]
         request = start + [answer, user("Thank you. Which thing comes first?")]
         step("Asking a second question…")
-        later = _sv_ask(cfg, request, 8, tools)
-        return {"first": first, "later": later, "request": request, "keeps": _sv_quick(later, first), "size": len(book) // 4}
+        later = _sv_ask(cfg, request, 8, tools, keep=keep)
+        return {"first": first, "later": later, "request": request, "keep": keep, "keeps": _sv_quick(later, first), "size": len(book) // 4}
 
     step("Waking the model…")
     _sv_ask(cfg, [user("Say hello.")], 8)       # a server may have to load the model first
@@ -137,7 +200,7 @@ def _sv_check(cfg, step=lambda text: None):
     if good:
         step("Asking something else in between…")
         _sv_ask(cfg, [user("Name one colour. %d" % pick.randrange(100000))], 8, tools=False)
-        after = _sv_quick(_sv_ask(cfg, good["request"], 8), good["first"])
+        after = _sv_quick(_sv_ask(cfg, good["request"], 8, keep=good["keep"]), good["first"])
     step("Asking two things at once…")
     begun, long = threading.Event(), {}
 
@@ -156,7 +219,7 @@ def _sv_check(cfg, step=lambda text: None):
     if "end" not in long:
         raise long.get("error") or RuntimeError("no answer")
     first = normal["first"]
-    return {"at": int(time.time()), "model": cfg["model"], "tokens": first["in"] or normal["size"], "first": round(first["wait"], 3),
+    return {"at": int(time.time()), "model": cfg["model"], "engine": engine, "tokens": first["in"] or normal["size"], "first": round(first["wait"], 3),
             "next": round(normal["later"]["wait"], 3), "keeps": normal["keeps"], "keeps_with_thinking": bool(thinking and thinking["keeps"]),
             "keeps_without_tools": bool(bare and bare["keeps"]), "keeps_sometimes": sometimes, "keeps_after_other": after,
             "together": short["at"] < long["end"], "writes": round((first["out"] - 1) / first["writes"], 1) if first["writes"] > 0 and first["out"] >= 8 else None}
@@ -171,6 +234,8 @@ def _sv_found(plan):
     def number(value):
         return "%.1f" % value if value < 10 else "%d" % value
     out = ["Tested with %s: it reads about %d and writes about %s tokens per second." % (c["model"], c["tokens"] / max(c["first"], 0.001), number(c["writes"]) if c["writes"] else "?")]
+    if c.get("engine"):
+        out.append("It is %s." % {"strata": "Strata", "llama": "llama.cpp"}[c["engine"]])
     if c["keeps"]:
         out.append("It remembers the chat: %s s for the first answer, %s s for the next one." % (number(c["first"]), number(c["next"])))
     elif c["keeps_with_thinking"]:
@@ -185,8 +250,8 @@ def _sv_found(plan):
     if (c["keeps"] or c["keeps_with_thinking"]) and not c["keeps_after_other"]:
         out.append("It forgets the chat when something else is asked in between. More slots, a larger cache or another server for small jobs help.")
     out.append("It answers several requests at the same time." if c["together"] else "It answers one request after the other.")
-    if not plan["on"]:
-        out.append("Is this your own server? Then switch on the optimisation above.")
+    if not plan["on"] and plan.get("engine", "auto") == "auto":
+        out.append("Is this your own server? Then choose its engine above.")
     return out
 
 
@@ -194,7 +259,9 @@ def _sv_view(username):
     cfg, _ = model_config(username)
     own, plan = bool(cfg and cfg["provider"] in ("ollama", "custom")), _sv_plan(cfg, username)
     run = _SV_RUN.get(username) or {}
-    return {"own": own, "on": plan["on"], "found": _sv_found(plan), "step": run.get("step"), "error": run.get("error")}
+    mine = _sv_state(username).get(cfg["base"]) or {} if own else {}
+    now = [name for name, on in (("steady", plan["on"]), ("thinking", plan["thinking"]), ("ahead", plan["ahead"]), ("side", plan["side"])) if on]
+    return {"own": own, "on": plan["on"], "engine": plan["engine"], "picks": mine.get("picks") or [], "now": now, "found": _sv_found(plan), "step": run.get("step"), "error": run.get("error")}
 
 
 def _sv_change(username, body):
@@ -204,8 +271,17 @@ def _sv_change(username, body):
         return "Guests cannot do this."
     if cfg is None or cfg["provider"] not in ("ollama", "custom"):
         return why or "This is only for a server of your own. Save it as Ollama or Custom first."
-    if isinstance(body.get("auto"), bool):
-        _sv_save(username, cfg["base"], auto=body["auto"])
+    plan = _sv_plan(cfg, username)
+    if "engine" in body or "picks" in body:
+        engine, picks = body.get("engine"), body.get("picks")
+        if engine not in _SV_ENGINES or picks is not None and (not isinstance(picks, list) or any(x not in _SV_PICKS for x in picks)):
+            return "Choose one of the offered optimisations."
+        new = {} if picks is None else {"picks": [x for x in _SV_PICKS if x in picks]}
+        if engine == "auto":
+            new["auto"] = None          # the address decides again
+        elif engine == "own" and picks is None and not (_sv_state(username).get(cfg["base"]) or {}).get("picks"):
+            new["picks"] = [x for x, on in (("steady", plan["on"]), ("thinking", plan["thinking"]), ("ahead", plan["ahead"]), ("side", plan["side"])) if on]
+        _sv_save(username, cfg["base"], engine=engine, **new)
     if body.get("test") is not True:
         return None
     with _SV_LOCK:
@@ -233,13 +309,22 @@ HELP_BODIES["own-server"] = """
 <p>Before a model answers, its server has to read the whole chat. Good servers remember what they have read, so with every new message they read only what was added. When that does not work, long chats become slow.</p>
 <h2>The test</h2>
 <p>Choose your server under <b>Settings &rarr; AI model</b>, save it, and click <b>Test my server</b>. NOIR sends an invented list several times and measures the time to the first word. Nothing from your chats is used. It takes about ten times as long as your server needs to read a few pages. Best while nobody else is using it.</p>
+<h2>Which engine</h2>
+<ul>
+<li><b>Automatic:</b> addresses at home or in a VPN count as your own server, everything else as a paid service. The test also finds out whether it is Strata or llama.cpp.</li>
+<li><b>Strata:</b> NOIR reads ahead while you type. Titles, summaries and translations tell Strata not to remember them (<code>strata_checkpoint</code>), so your chat stays in its memory. When thinking goes back, Strata is told to keep it.</li>
+<li><b>llama.cpp:</b> the same, but it has no such switch for side jobs. Give it a second slot or a larger <code>--cache-ram</code> if titles push the chat out. Also right for servers built on it, such as LM Studio.</li>
+<li><b>API:</b> for paid services, also behind a proxy at home such as LiteLLM. NOIR never reads ahead and sends no earlier steps, because every word costs money.</li>
+<li><b>Custom:</b> you choose each optimisation yourself.</li>
+<li><b>Off:</b> none of them.</li>
+</ul>
 <h2>What NOIR then does by itself</h2>
 <ul>
 <li><b>It remembers the chat:</b> NOIR lets it read ahead while you type.</li>
 <li><b>Only with its earlier thinking:</b> some engines cannot go back within what they have read. NOIR then sends the thinking of earlier answers along, so that nothing has changed.</li>
 <li><b>It does not remember it:</b> NOIR does not read ahead, because the server would do everything twice.</li>
 </ul>
-<p>This happens only while <b>Optimise for this server</b> is on. For addresses at home or in a VPN that is the case from the start. If your own server has a public address, switch it on yourself. Test again after you have changed the engine or the model.</p>
+<p>If your own server has a public address, choose its engine yourself. Test again after you have changed the engine or the model.</p>
 <h2>What you can do</h2>
 <ul>
 <li><b>Two graphics cards:</b> let both work on one model with a single slot. With one slot per card, a chat can land on the card that does not know it, and everything is read again. Two slots are good if several people write at the same time and the server sends each chat to the slot that knows it.</li>

@@ -230,6 +230,21 @@ noir.example.org {
     }
 }
 ```
+After the first boot, take the two `/setup` lines out again. If nobody is to ask for an account, take out
+`/signup*` and `/api/signup*` as well.
+
+### If it can be reached from the internet
+
+A VPN is the better way: nobody else can then even see the server. If you open it anyway:
+
+1. Forward only 443 to Caddy. Never 8470, and never the port between two servers (section 7b).
+2. Keep Caddy on the same machine. NOIR believes `X-Forwarded-For` only from there. With a proxy elsewhere, all
+   visitors look like one to the limits for passwords, and an attacker can slow everybody down.
+3. Give every account a passkey or a second step (section 8b) first.
+4. Settings, People, Invites: "Who may ask for an account" on "Only with an invite code" or "Nobody".
+5. Add HSTS to the site, once the certificate works: `header Strict-Transport-Security "max-age=31536000"`.
+6. Leave security updates on.
+
 This shape is proven on Caddy 2.11.4 (upstream package) **and** on the ancient
 2.6.2 that ships in the Debian apt repo — both work.
 
