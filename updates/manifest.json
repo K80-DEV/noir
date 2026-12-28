@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.1/",
   "files": [
     {
-      "bytes": 3239251,
+      "bytes": 3241122,
       "path": "cairn.py",
-      "sha256": "9eea10b9614b2e8780e147315140d15f588ec5cf431c2190e6aa1cde2536ca72"
+      "sha256": "50ba55f6a40a954ed9ddb4eaf42eb3dbe33d4912f3c90b9098f3cd1a38e457ba"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 53,
-  "notes": "NOIR 0.9 - faster exports (multi-core packing, media packed once, overwrite fault fixed), providers can be turned off with their keys kept, server backup models for summaries with an ask before sending chats to a different machine. No table changes. Update both sides, any order. Version 0.9, shared with the Android app. Nonce 53.",
-  "released_utc": "2026-12-28T18:44:06Z",
+  "nonce": 54,
+  "notes": "NOIR 0.9.1 - CRITICAL: answers no longer come two or three times. The go-on reminder rule was far too broad since 0.8.7.6; now the AI is reminded once, only for real work or a colon ending. Supersedes 0.9 (faster exports, provider off-switch, backup models for summaries). No table changes. Update both sides, any order. Version 0.9.1, shared with the Android app. Nonce 54.",
+  "released_utc": "2026-12-28T18:53:22Z",
   "schema": 1,
   "security": false,
-  "version": "0.9",
-  "sig": "EZuiyl8nO1XpTMrliri3GmPqehmd4oJLJraKV/yi/lro2z4cgwjTubLrXH4Jc/kjrcbiC8pFcSAJb6n3g7gLDw=="
+  "version": "0.9.1",
+  "sig": "CFibodzPpwmNWOIaOhNE5rhupc1qBzL+jGMy/cfR4Ck+Ap7nwO+0NP0zaX4qH0SbNESPLdMfjIMxaJnbeB0oBQ=="
 }
