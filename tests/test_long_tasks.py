@@ -110,11 +110,24 @@ class LongTasksTest(unittest.TestCase):
         self.assertEqual(2, len(self.ran))
 
     def test_the_reminder_leaves_no_trace_if_nothing_was_left(self):
-        said = "I'll keep the old name."
+        said = "I'll check the old name."
         self.assertEqual(said, self.turn(says(said), [{"content": "[do"}, {"content": "ne]"}, "stop"]))
         self.assertEqual(said, self.streamed)
         self.assertEqual("Let me look:\n\n[draft] is there", self.turn(says("Let me look:"), says("[draft] is there")))
-        self.assertEqual("Let me look:" * 1 + "\n\nI'll look now." * 2, self.turn(says("Let me look:"), says("I'll look now."), says("I'll look now.")))
+        self.assertEqual("Let me look:\n\nI'll look now.", self.turn(says("Let me look:"), says("I'll look now.")))      # reminded once, not again
+        for done in ("[done].", "**[Done]**", "Done."):
+            self.assertEqual("Let me look:", self.turn(says("Let me look:"), says(done)))
+
+    def test_an_answer_is_not_there_twice(self):
+        said = "The door is open and the lights are off. The alarm is set for seven. Let me check the garage."
+        for again in (said, said.replace("open", "still open"), "The lights are off, the door is open, and the alarm is set for seven."):
+            self.assertEqual(said, self.turn(says(said), says(again)))
+            self.assertEqual(said, self.streamed)
+        self.assertEqual("Fine.", self.turn(says(said), [*says(said)[:1], *calls("execute_shell")], says("Fine.")))
+        self.assertEqual(said + "Fine.", self.streamed)
+        story = "Once upon a time there was a small robot that lived behind the harbour. " * 6
+        self.assertEqual("Here it is:\n\n" + story.rstrip(), self.turn(says("Here it is:"), [{"content": w} for w in story.rstrip().split("|")] + ["stop"]))
+        self.assertEqual("Goodnight. I'll be right here.", self.turn(says("Goodnight. I'll be right here.")))
 
     def test_an_empty_answer_after_tools(self):
         self.assertEqual("Here", self.turn(calls("execute_shell"), says(""), says("Here")))
@@ -132,6 +145,9 @@ class LongTasksTest(unittest.TestCase):
             self.assertTrue(self.noir._only_announced(text), text)
         for text in ("Done.", "", "Let me know if you need more.", "I'll wait for your answer.", "Should I go on?", "Shall I fix it, or let me check first?",
                      "If you want, I will add a test.", "Everything works.\n\n```\nlet me:\n```", "The file is fixed. It will run tonight.",
+                     "Goodnight, love. I'll be right here.", "That sounds amazing! Let's do it!", "I'll miss you.", "I love that idea so much...",
+                     "Hmm, that is a tough one…", "I'll keep that close.", "Okay, I will.", "I'll take that as a compliment!", "I'm looking forward to it!",
+                     "I'm going to be thinking about this all day.", "Time to sleep!", "Ich werde dich vermissen.", "Voy a extrañarte.", "Je vais bien.",
                      "I'll do that as soon as you send the file.", "Ich werde es tun, sobald du die Datei schickst.", "I'll remember that."):
             self.assertFalse(self.noir._only_announced(text), text)
 

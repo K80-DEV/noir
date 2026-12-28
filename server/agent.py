@@ -23,13 +23,22 @@ def _p26_pinger(wfile, wlock, stop):
             return  # connection gone; the owning handler will notice too
 
 KEEP_GOING_CUT = 12        # how often one turn goes on after the output limit
-KEEP_GOING_SAID = 2        # how often in a row the AI is reminded that it only announced something
+KEEP_GOING_SAID = 1        # how often in a row the AI is reminded that it only announced something
 _DONE_WORD = "[done]"
 _GOES_ON = re.compile(
     r"^\W*(?:(?:ok(?:ay)?|now|next|first|then|alright|great|perfect|good|right|so|and|also|but)\b[\s,:;.!-]*)*"
     r"(?:let me\b(?! know)|let['\u2019]s\b|i['\u2019]ll\b|i will\b|i['\u2019]m (?:now )?going to\b|i am (?:now )?going to\b|i(?:['\u2019]m| am) (?:now )?(?:checking|running|starting|looking|reading|creating|writing|updating|fixing)\b"
     r"|time to\b|moving on\b|proceeding\b|continuing\b|(?:jetzt |nun |als n\u00e4chstes )?(?:ich werde|werde ich|lass mich|ich (?:pr\u00fcfe|schaue|starte|mache|lese|schreibe))\b"
     r"|(?:ahora )?(?:voy a|d\u00e9jame|vamos a)\b|(?:maintenant,? )?(?:je vais|laisse[zs]?-moi)\b|(?:agora )?(?:vou|deixe?-me|deixa eu)\b|(?:adesso |ora )?(?:vado a|lasciami|procedo)\b)", re.I)
+# What it is about to do has to be work. "I'll be right here" or "Let's do it!" ends an answer like any other sentence.
+_WORK = re.compile(
+    r"\b(?:check|look(?!\w* (?:forward|after))|inspect|examin|investigat|analy[sz]|review|verif|test|run\b|running|start|launch|search|find\b|fetch|download|upload|install"
+    r"|read\b|reading|open|creat|writ|updat|fix|edit|chang|add\b|adding|remov|delet|mov(?:e|ing)\b|cop(?:y|ie)|renam|build|compil|deploy|configur|set up|continu|proceed"
+    r"|pull|grab|query|list\b|scan|sort|convert|generat|calculat|send|sav(?:e|ing)\b|call(?:ing)? the|use the|go (?:through|ahead)|dig|gather|try"
+    r"|pr\u00fcf|schau|les[et]|lies|schreib|such|\u00f6ffn|\u00e4nder|erstell|behe|install|f\u00fchr|mache? (?:das|es|mich|weiter)|seh"
+    r"|revis|busc|le(?:er|o)\b|escrib|abr|cre[ao]|corr|ejecut|empez|comprob|mir[ao]"
+    r"|v\u00e9rif|regard|cherch|lire|\u00e9cri|ouvr|cr\u00e9|lanc|ex\u00e9cut|commenc"
+    r"|verific|procur|l(?:er|endo)\b|escrev|execut|come\u00e7|controll|cerc|legg|scriv|apr[io]|esegu|inizi)", re.I)
 _WAITS = re.compile(
     r"\?|\b(?:if you|when you|once you|whenever|as soon as you|after you|unless|let me know|tell me|your (?:reply|answer|go|ok|approval|call)|wait(?:ing)? (?:for|until)|be here|remember|"
     r"keep (?:that|this|it) in mind|wenn du|sobald du|falls|sag (?:mir )?bescheid|si (?:quieres|me|tu|vous)|cuando|quand|quando|se (?:quiser|vuoi))\b", re.I)
@@ -44,7 +53,18 @@ def _only_announced(text):
     sentence = re.split(r"(?<=[.!?\u3002\uff01\uff1f])\s+", last)[-1].strip(" *_`")
     if _WAITS.search(sentence):
         return False
-    return sentence.endswith((":", "\uff1a", "\u2026", "...")) or bool(_GOES_ON.match(sentence))
+    return sentence.endswith((":", "\uff1a")) or bool(_GOES_ON.match(sentence) and _WORK.search(sentence))
+
+
+def _says_again(before, text):
+    """True if text brings nothing new after what was written before: only _DONE_WORD, or mostly the same once more."""
+    if text.strip(" \t\r\n*_`.!").lower() in ("", _DONE_WORD, "done"):
+        return True
+    old, new = (re.sub(r"\W+", "", t.lower()) for t in (before, text))
+    if len(new) < 5:
+        return new in old
+    pieces = {new[i:i + 5] for i in range(len(new) - 4)}
+    return 2 * sum(p in old for p in pieces) >= len(pieces)
 
 
 def _keep_going_note(why, cut_tool=False):
@@ -496,7 +516,14 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
         final_text = ""
         kept = live["kept"]   # what was written before the turn went on by itself
         cuts = reminders = 0
-        hold = None           # start of an answer that may be only _DONE_WORD
+        hold = None           # what is written after a reminder, until it is clear that it says something new
+
+        def let_out():
+            nonlocal hold
+            text, hold = hold, None
+            if text and not _says_again("".join(kept), text):
+                full_content.append("\n\n" + text.lstrip())
+                send_event("message", {"content": full_content[-1]})
         keep_going = get_setting("keep_going", "on", username) != "off"
         reasoning_acc = live["reasoning"]
         backups = tool_log is not None
@@ -692,11 +719,9 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                         piece = delta["content"]
                         if hold is not None:
                             hold += piece
-                            if _DONE_WORD.startswith(hold.strip().lower()):
-                                piece = ""
-                            else:
-                                piece, hold = "\n\n" + hold.lstrip(), None
-                        if piece:
+                            if len(hold) > 240 and not _says_again("".join(kept), hold):
+                                let_out()
+                        else:
                             full_content.append(piece)
                             send_event("message", {"content": piece})
 
@@ -704,6 +729,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                     # is sent to the client until the turn actually ends on them)
                     if delta.get("tool_calls"):
                         _mark_first()
+                        if hold is not None:
+                            let_out()
                         for tc in delta["tool_calls"]:
                             idx = tc.get("index", 0)
                             if idx not in tool_calls_acc:
@@ -742,7 +769,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             if backups and not ended and not finish_reason:
                 raise ConnectionError("the answer broke off")
 
-            hold = None
+            if hold is not None:
+                let_out()
             # Check if model wants to call tools
             # Some providers end a tool turn with "stop"/None; only a
             # truncated or filtered turn is NOT a tool turn.
