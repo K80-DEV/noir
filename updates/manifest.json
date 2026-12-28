@@ -1,17 +1,17 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.7/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.8/",
   "files": [
     {
-      "bytes": 3169637,
+      "bytes": 3181762,
       "path": "cairn.py",
-      "sha256": "66beb658189174cf8a94bef575d09fe7477901863f68d3c8e4627bd1994a9152"
+      "sha256": "9f840a146f36d9b8932ae961dc5d58856ec436144769af710cd59c1ef49638e7"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 48,
-  "notes": "NOIR 0.8.7.7 - the same version number as the app: remote voices keep working while they play. Version 0.8.7.7, shared with the Android app. Nonce 48.",
-  "released_utc": "2026-12-27T23:50:00Z",
+  "nonce": 49,
+  "notes": "NOIR 0.8.7.8 - SECURITY release: a guest of a shared chat could run a script in the owner's browser; fixed, and every page now carries a Content-Security-Policy. Strangers cannot fill the memory before signing in, cannot ask for accounts without end, and learn less from the ledger. And a choice of the model's engine for side jobs: Strata, llama.cpp, API, Custom or Off. Version 0.8.7.8, shared with the Android app. Nonce 49.",
+  "released_utc": "2026-12-28T00:35:00Z",
   "schema": 1,
-  "version": "0.8.7.7",
-  "sig": "rfRdXLa6UdTTj5ho3iD7e1MLQZjXA1UhvA+UGjnnh0gU8zSAwWK/UNeCH605mhprSh5sYowySRPlPDBSehahAg=="
+  "version": "0.8.7.8",
+  "sig": "3TCSfR2RX17bMS3ou1vX4NKd0mg01l3lE8HVwh+lo4Ew0LjKqcSdbebAWIC1RfECxZMzWHYYYhvjrAb3W4bqCw=="
 }
