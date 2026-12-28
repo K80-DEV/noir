@@ -1,0 +1,18 @@
+{
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.7.9/",
+  "files": [
+    {
+      "bytes": 3181505,
+      "path": "cairn.py",
+      "sha256": "0156ddc8981bbc556bea70f1913809472bae02927584f3d991dbb31d27977463"
+    }
+  ],
+  "min_allowed_version": "0.6",
+  "nonce": 50,
+  "notes": "NOIR 0.8.7.9 - SECURITY release, the full audit: the second half of 0.8.7.6 that never arrived (Control D, mood tags that stay hidden, full two-way sync), passwords you can change yourself and owners can reset for people they manage, router factory addresses restored, a database that no longer locks readers, two-server pairing that is all or nothing, plain words across setup and help, and NOIR described as its own project. Update both sides. Version 0.8.7.9, shared with the Android app. Nonce 50.",
+  "released_utc": "2026-12-28T04:52:00Z",
+  "schema": 1,
+  "security": true,
+  "version": "0.8.7.9",
+  "sig": "II7ZFf8ZAWYEXP4YbjdbQIG80lp2cueMlX+X5cbQl+EgZT8fEOE86fgwPlbuylgZ/o9PgmUkvd3wrhewQs2CCA=="
+}
