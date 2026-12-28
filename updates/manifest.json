@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.8.9/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9/",
   "files": [
     {
-      "bytes": 3231784,
+      "bytes": 3239251,
       "path": "cairn.py",
-      "sha256": "7f47958da7dfc54107d2dc8c4cc5339e61c07a312fa59b818df060fa44e122aa"
+      "sha256": "9eea10b9614b2e8780e147315140d15f588ec5cf431c2190e6aa1cde2536ca72"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 52,
-  "notes": "NOIR 0.8.9 - what is running goes on after an update: running answers, tasks, loops and long tasks are recorded, NOIR restarts and continues there; tools that already ran do not run again; the chat page waits and goes on by itself; interrupted app answers continue below the written part, but only after updates, not crashes. No table changes. Update both sides, any order. Version 0.8.9, shared with the Android app. Nonce 52.",
-  "released_utc": "2026-12-28T17:34:38Z",
+  "nonce": 53,
+  "notes": "NOIR 0.9 - faster exports (multi-core packing, media packed once, overwrite fault fixed), providers can be turned off with their keys kept, server backup models for summaries with an ask before sending chats to a different machine. No table changes. Update both sides, any order. Version 0.9, shared with the Android app. Nonce 53.",
+  "released_utc": "2026-12-28T18:44:06Z",
   "schema": 1,
   "security": false,
-  "version": "0.8.9",
-  "sig": "ZMH+pGqyKLQtrb17gLflSrEKLKBpBS8Nphwj7Li2TtWg/Ts7xHtezntmULVrcPUs2L5gEclIywPRHUEVGY5nDw=="
+  "version": "0.9",
+  "sig": "EZuiyl8nO1XpTMrliri3GmPqehmd4oJLJraKV/yi/lro2z4cgwjTubLrXH4Jc/kjrcbiC8pFcSAJb6n3g7gLDw=="
 }
