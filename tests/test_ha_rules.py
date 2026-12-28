@@ -48,6 +48,60 @@ class RulesTest(unittest.TestCase):
                        (tid, tid, json.dumps(ha) if ha else None))
         return {"id": tid, "owner": "owner", "ha": json.dumps(ha) if ha else None}
 
+    def test_a_stolen_key_does_not_open_old_messages(self):
+        noir, ha = self.noir, self.noir._ha
+        ha.cfg["key"] = noir.base64.b64encode(os.urandom(32)).decode()
+        listener = noir._HaServer(("127.0.0.1", 0), noir._HaHandler)
+        noir._ha_th.Thread(target=listener.serve_forever, daemon=True).start()
+        self.addCleanup(listener.server_close)
+        self.addCleanup(listener.shutdown)
+        ha.cfg["peer"]["links"] = ["127.0.0.1:%d" % listener.server_address[1]]
+        ha.hello, ha.peer_dh, ha.dh, wire, run = True, b"", [], [], []
+        receive = noir._ha_receive
+
+        def tap(sealed):
+            answer = receive(sealed)
+            wire.append((sealed, answer))
+            return answer
+        with patch.object(noir, "_ha_receive", tap), patch.dict(noir._HA_OPS, probe=lambda word: (run.append(word) or "ok " + word, b"data of " + word.encode())):
+            say = lambda word: noir._ha_call("probe", word=word, payload=b"more " + word.encode())
+            self.assertEqual(("ok one", b"data of one"), say("one"))
+            self.assertEqual(2, len(wire))
+            key = noir._ha_key()
+            self.assertNotIn(b"one", noir._ha_open(key, b"q", wire[0][0]), "the first question has no content")
+            question, answer = wire[1]
+            self.assertTrue(question.startswith(noir._HA_NEW) and answer[:1] == b"D")
+            for way, text in ((b"q", question), (b"q", question[72:-32]), (b"a" + question[:40], answer[1:]), (b"a" + question[:16], answer)):
+                with self.assertRaises(noir._HaError):
+                    noir._ha_open(key, way, text)
+            self.assertIsNone(receive(question), "each message only once")
+            self.assertIsNone(receive(question[:-1] + bytes([question[-1] ^ 1])))
+            self.assertIsNone(receive(question[:40] + os.urandom(32) + question[72:]), "a stranger learns nothing")
+            # The private number goes after a while, and with it the recorded message.
+            with patch.object(noir, "_HA_DH_TIME", -1):
+                old = ha.dh[0][0]
+                self.assertEqual("ok two", say("two")[0])
+                self.assertNotIn(old, [one[0] for one in ha.dh])
+            self.assertEqual(b"", noir._ha_new_open(key, question)[0])
+            # The other server goes back to a version without all this, and is updated again.
+            def older(sealed):
+                if sealed.startswith(noir._HA_NEW):
+                    return None
+                answer = receive(sealed)
+                way = b"a" + sealed[:16]
+                head, data = noir._ha_unpack(noir._ha_open(key, way, answer))
+                head.pop("dh", None)
+                return noir._ha_seal(key, way, noir._ha_pack(head, data))
+            with patch.object(noir, "_ha_receive", older):
+                self.assertEqual(["ok three", "ok four"], [say(w)[0] for w in ("three", "four")])
+                self.assertEqual(b"", ha.peer_dh)
+            self.assertEqual("ok five", say("five")[0])
+            self.assertEqual(32, len(ha.peer_dh))
+            del wire[:]
+            self.assertEqual("ok six", say("six")[0])
+            self.assertTrue(wire[0][0].startswith(noir._HA_NEW))
+        self.assertEqual(["one", "two", "three", "four", "five", "six"], run, "nothing runs twice")
+
     def test_a_server_that_took_over_waits_with_its_tasks(self):
         noir, cfg = self.noir, self.noir._ha.cfg
         plain, urgent = self.task("plain"), self.task("urgent", now=True)

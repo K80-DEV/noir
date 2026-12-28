@@ -158,7 +158,7 @@ HELP_BODIES = {
 <p>Settings, Backup &amp; data, Restore. <b>Only check this file</b> tries the password and the content without changing anything. Restoring replaces everything on this server and restarts it. If something goes wrong, the data from before comes back.</p>
 <p>If NOIR does not start at all, stop it and run <code>python3 noir.py --import-backup FILE</code> in its folder.</p>
 <h2>Export and import</h2>
-<p>An <b>export</b> is only your own account: chats, attachments, memories, instructions and settings, as a <code>.cairn</code> file. It is <b>not encrypted</b> and holds no API keys. <b>Import</b> reads exports of NOIR, Agora, ChatGPT, Claude, Kai and Kate (Alexandria).</p>
+<p>An <b>export</b> is only your own account: chats, attachments, memories, instructions and settings, as a <code>.noir</code> file. It is <b>not encrypted</b> and holds no API keys. <b>Import</b> reads exports of NOIR, Agora, ChatGPT, Claude, Kai and Kate (Alexandria).</p>
 """,
 "home-assistant": HELP_HOME_ASSISTANT,
 "vault": """
@@ -175,7 +175,7 @@ HELP_BODIES = {
 <tr><td>on another machine or a USB stick, loaded at the start</td><td>gets nothing</td><td>can use the passwords while the key is loaded</td></tr>
 <tr><td>beside the data</td><td>gets nothing, unless they copy the key file as well</td><td>can use the passwords</td></tr></table>
 <p>Choose the place under <a href="help/lockbox">The vault key</a>. If the key is missing, only the functions that need it stop.</p>
-<p><b>Not in the vault:</b> the API keys of your model providers. They are in NOIR's database, which other users of this machine cannot read, and never leave it with an export. If somebody could get at the disk itself, encrypt the disk.</p>
+<p><b>Keys of AI and search services</b> can be encrypted with the same key. If the key is beside the data, NOIR does it by itself. If the key is somewhere else, you decide under <a href="help/lockbox">The vault key</a>: once they are encrypted, no model answers while the key is missing. They never leave NOIR with an export. A backup with a password contains them.</p>
 <p>Lost the key? Then the saved passwords cannot be opened any more. Everything else keeps working, and you save them again.</p>
 """,
 "connectors": """

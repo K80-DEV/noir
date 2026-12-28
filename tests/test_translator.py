@@ -62,6 +62,22 @@ class TranslatorTest(unittest.TestCase):
             self.assertEqual(self.post("text", {"text": "x", "a": "en", "b": "es"})[0], 400)
         self.assertEqual(self.request("/api/translator/text", body={"text": "x"})[0], 401)
 
+    def test_typed_text(self):
+        asked = []
+
+        def once(username, options, messages, most=1500):
+            asked.append(messages)
+            return "<text>\nHallo\n</text></s>"
+        text = ("A sentence. " * 100 + "\n\n") * 6 + "x" * 4000
+        self.assertEqual("".join(self.noir._tl_pieces(text)), text)
+        self.assertTrue(all(len(p) <= 3000 for p in self.noir._tl_pieces(text)))
+        with patch.object(self.noir, "_tl_once", once):
+            self.assertEqual(self.post("write", {"text": " Hello **you** ", "to": "de"}), (200, {"text": "Hallo", "to": "de"}))
+            self.assertIn("Deutsch (de)", asked[0][0]["content"])
+            self.assertIn("Hello **you**", asked[0][1]["content"])
+            for wrong in ({"text": "x"}, {"text": " ", "to": "de"}, {"text": "x", "to": "klingon"}, {"text": "x" * 60_001, "to": "de"}):
+                self.assertEqual(self.post("write", wrong)[0], 400, str(wrong)[:60])
+
     def test_options(self):
         status, view = self.post("options", {"voice": "featherless", "provider": "openai", "brain": "small", "odd": 1})
         self.assertEqual((status, view["options"]["voice"], view["options"]["brain"]), (200, "featherless", "small"))

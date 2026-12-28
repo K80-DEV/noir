@@ -188,7 +188,7 @@ CONTEXT_BUDGET = 262144  # 256K
 # build name HELD for the whole Basalt run (the owner - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
 # FLINT is reserved for 1.0 itself.
-VERSION = "0.8.7.9"  # from here on the server and the Android app share their version numbers
+VERSION = "0.8.8"  # from here on the server and the Android app share their version numbers
 BUILD_SERIES = "BASALT"    # 0.X series
 BUILD_NAME = "GHOSTLIGHT"  # By design: HELD for the whole Basalt run through 1.0;
 # Build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep

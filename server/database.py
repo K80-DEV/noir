@@ -9,13 +9,17 @@ def get_setting(key, default=None, username=None):
     try:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT value FROM settings WHERE username=? AND key=?", (username, key)).fetchone()
-            return row[0] if row else default
     except Exception:
         return default
+    if row and str(row[0]).startswith("CV1.") and _keys_secret(key):
+        text = _keys_unseal(username, key, row[0])
+        return default if text is None else text
+    return row[0] if row else default
 
 def set_setting(key, value, username):
+    value = _keys_store(username, key, value)
     with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
-        db.execute("INSERT OR REPLACE INTO settings (username, key, value) VALUES (?,?,?)", (username, key, str(value)))
+        db.execute("INSERT OR REPLACE INTO settings (username, key, value) VALUES (?,?,?)", (username, key, value))
         db.commit()
 
 # ─── SQLite ──────────────────────────────────────────────────────────────────

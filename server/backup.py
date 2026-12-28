@@ -71,10 +71,8 @@ def _f22_vault_reseal():
     with _f22_sql.connect(str(DB_PATH), timeout=DB_WAIT) as db:
         db.row_factory = _f22_sql.Row
         rows = db.execute("SELECT username,name,vtype,blob FROM vault").fetchall()
-    if not rows:
-        return (b"[]", 0, 0)
     entries = []
-    skipped = 0
+    skipped = _keys_unreadable()
     for r in rows:
         ok = False
         if master is not None:
@@ -260,6 +258,8 @@ def f22_export(out, password, include_uploads=True):
             with contextlib.closing(sqlite3.connect(path, timeout=60)) as live, \
                     contextlib.closing(sqlite3.connect(copy)) as target:
                 live.backup(target)
+            if part == "part/state.db":
+                _keys_open_copy(copy)
             databases.append((part, str(copy), copy.stat().st_size))
         vault, sealed, unreadable = _f22_vault_reseal()
         files, skipped = f22_files(include_uploads)

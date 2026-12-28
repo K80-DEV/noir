@@ -135,7 +135,7 @@ class MobileSyncTest(unittest.TestCase):
         self.assertEqual((result["messages"], result["attachments"], result["branches_messages_omitted"]), (4, 2, 1))
         tmp, _, filename = self.noir._build_cairn_export("alice")
         self.addCleanup(Path(tmp).unlink, missing_ok=True)
-        self.assertTrue(filename.endswith(".cairn"))
+        self.assertTrue(filename.endswith(".noir"))
         with zipfile.ZipFile(tmp) as exported:
             self.assertEqual(json.loads(exported.read("manifest.json"))["agora_export_version"], 4)
             graph = json.loads(exported.read("conversations.json"))

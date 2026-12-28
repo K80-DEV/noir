@@ -3,6 +3,7 @@ import json
 import time
 import unittest
 import uuid
+from pathlib import Path
 from unittest.mock import patch
 
 import test_mobile_sync
@@ -208,6 +209,9 @@ class NotebookTest(unittest.TestCase):
         for text in ("[ happy](https://x.y)", "a[0] [x] - [ ] calm", "```\n[ happy]\n``` and `[ sad]`", "[Curious George]", "", None):
             self.assertEqual(noir.face_marks(text, True), text)
         self.assertEqual(noir.face_marks("**[mood: Happy \U0001F60A]** Yes", False), "Yes")
+        # The app and the page have the same examples.
+        for text, wanted in json.loads((Path(__file__).parent / "face_marks.json").read_text("utf-8")):
+            self.assertEqual(noir.face_marks(text, True).strip(), wanted, text)
         # The AI sees its earlier marks as they should be, or not at all without a face.
         with noir.sqlite3.connect(noir.DB_PATH) as db:
             db.execute("UPDATE messages SET content='[ confident] Done.' WHERE conv_id=? AND role='assistant'", (conv,))
@@ -216,6 +220,20 @@ class NotebookTest(unittest.TestCase):
         for on, seen in (("", "Done."), ("on", "[face: confident] Done.")):
             noir.set_setting("web_face", on, "owner")
             self.assertEqual(noir.build_api_messages(conv, self.rows(conv), cfg, username="owner")[-1]["content"], seen)
+
+    def test_the_sign_for_the_end_is_not_shown(self):
+        def come(text, size, last=()):
+            chunks = [{"choices": [{"delta": {"content": text[i:i + size]}}]} for i in range(0, len(text), size)]
+            return "".join(c["choices"][0]["delta"].get("content") or "" for c in self.noir._end_signs_out(chunks + list(last)) if c.get("choices"))
+        stop = [{"choices": [{"delta": {}, "finish_reason": "stop"}]}, {"usage": {}}]
+        for text, wanted in (("Go hit that update button. :)</s>", "Go hit that update button. :)"), ("Hi <|im_end|>\n", "Hi"), ("Hi</s></s>", "Hi"), ("<s>old</s>", "<s>old</s>"),
+                             ("a < b", "a < b"), ("if a <", "if a <"), ("x </s", "x </s"), ("The </s> tag", "The </s> tag"), ("a\n\n<b>x</b>\n", "a\n\n<b>x</b>\n"),
+                             ("<s>a</s> b</s>", "<s>a</s> b")):
+            for size in range(1, len(text) + 1):
+                self.assertEqual(come(text, size).rstrip(" "), wanted, (text, size))
+                self.assertEqual(come(text, size, stop).rstrip(" "), wanted, (text, size))
+        call = {"choices": [{"delta": {"tool_calls": [{}]}}]}
+        self.assertEqual([bool(c["choices"][0]["delta"].get("tool_calls")) for c in self.noir._end_signs_out([{"choices": [{"delta": {"content": "x <"}}]}, call])], [False, False, True])
 
 
 if __name__ == "__main__":

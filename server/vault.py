@@ -83,7 +83,7 @@ def _vault_kcv_write(k):
 def _vault_sealed_count():
     try:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
-            return int(db.execute("SELECT COUNT(*) FROM vault").fetchone()[0])
+            return int(db.execute("SELECT COUNT(*) FROM vault").fetchone()[0]) + len(_keys_rows(db, True))
     except Exception:
         return 0
 def _vault_key_mismatch(k):
@@ -103,6 +103,7 @@ def _vault_key_mismatch(k):
     try:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = db.execute("SELECT username, name, blob FROM vault LIMIT 3").fetchall()
+            rows += [(user, "setting:" + key, value) for user, key, value in _keys_rows(db, True)[:3]]
     except Exception:
         rows = []
     for r in rows:
@@ -291,6 +292,7 @@ def _lockbox_gen_box(h, u):
         h._json(err[0], {"error": err[1]})
         return
     log_event(u["username"], "vault.key_created", scope="box")
+    _keys_wake.set()
     h._json(200, {"ok": True, "ready": True, "scope": "box", "path": p})
 def _lockbox_gen_usb(h, u):
     if _lockbox_env_blocked(h):

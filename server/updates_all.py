@@ -767,6 +767,7 @@ LOG_CATALOG["auth.second"] = ("basic", "warning", "The second step for signing i
 LOG_CATALOG["auth.passkey"] = ("basic", "warning", "A passkey was added or removed", "action")
 LOG_CATALOG["auth.confirm.failure"] = ("basic", "warning", "A change of the sign-in settings was tried with a wrong password or code", "")
 LOG_CATALOG["user.second.reset"] = ("basic", "warning", "The owner removed the second step of an account", "target")
+LOG_CATALOG["vault.keys"] = ("basic", "warning", "The keys of AI and search services were sealed or opened", "sealed, count")
 LOG_CATALOG["ha.paired"] = ("basic", "warning", "This server got a second server", "name")
 LOG_CATALOG["ha.role"] = ("basic", "warning", "This server became active or stands by", "role, epoch, why")
 LOG_CATALOG["ha.contact"] = ("basic", "warning", "Contact with the second server was lost or came back", "ok")

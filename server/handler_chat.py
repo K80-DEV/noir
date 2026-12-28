@@ -1136,7 +1136,7 @@ class _ChatRoutes:
     # ───: full account export + archive import ───────────────────────────
     def _handle_export_all(self):
         """GET /api/export/all - every conversation of the calling user as
-        one .cairn archive (Agora-v4 compatible). API keys are never included."""
+        one .noir archive (Agora-v4 compatible). API keys are never included."""
         u = self._need_user()
         if not u:
             return
@@ -1221,7 +1221,7 @@ class _ChatRoutes:
             return None
     def _handle_import(self):
         """POST /api/import {name, data(b64), restore} - detect and import a
-        Noir/Agora (.cairn/.agora), ChatGPT, Claude, Kai, or Kate archive into the caller's
+        Noir/Agora (.noir/.cairn/.agora), ChatGPT, Claude, Kai, or Kate archive into the caller's
         own account. restore (memory + system prompt + settings) writes instance
         identity state: this instance's principal (DAEMON_OWNER) only."""
         u = self._need_user()
@@ -1398,7 +1398,7 @@ class _ChatRoutes:
                     elif _is_kai_export(d):
                         fmt, kai = "kai", d
             if fmt is None:
-                self._json(400, {"error": "unrecognized archive (expected .cairn/.agora, Agora SQLite snapshot, ChatGPT, Claude, Kai or Kate export)"})
+                self._json(400, {"error": "unrecognized archive (expected .noir/.cairn/.agora, Agora SQLite snapshot, ChatGPT, Claude, Kai or Kate export)"})
                 return
             if fmt in ("cairn", "agora-sqlite"):
                 try:

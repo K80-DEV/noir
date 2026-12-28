@@ -173,7 +173,7 @@ def _export_tmp_sweep():
         pass
 
 def _build_cairn_export(username, only_id=None, message_ids=None):
-    """Build the .cairn archive for one user's account.
+    """Build the .noir archive for one user's account.
     Returns (tmp_path, stats, filename). Caller unlinks tmp_path."""
     now = time.time()
     convs = []
@@ -250,7 +250,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
             if _my_md is not None and _my_md.exists():
                 _r7_scan(_my_md, username)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".000000Z"
-    fname = "Noir_export_%s.cairn" % time.strftime("%Y-%m-%d", time.gmtime(now))
+    fname = "Noir_export_%s.noir" % time.strftime("%Y-%m-%d", time.gmtime(now))
     # The temp is created O_WRONLY|O_CREAT|O_EXCL at 0600
     # BEFORE a single byte is written. The archive carries every conversation,
     # memory file and non-secret setting of this account: under the old

@@ -24,8 +24,12 @@ def _mobile_secrets_read(username):
             value = get_setting("%s_key_%s" % (prefix, name), "", username) or ""
             if value:
                 entries[prefix + ":" + name] = value
+            elif _keys_locked(username, "%s_key_%s" % (prefix, name)):
+                locked.append(prefix + ":" + name)
     custom = _mobile_custom_address(username)
-    if custom:
+    if custom and _keys_locked(username, "model_key_custom"):
+        locked.append("provider:custom")
+    elif custom:
         entries["provider:custom"] = json.dumps({"key": get_setting("model_key_custom", "", username) or "", "url": custom},
                                                 sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     for server in _mcp_servers_for(username):

@@ -22,8 +22,8 @@ Endpoints:
   GET  /api/memory/{name}   → Read a memory file
   POST /api/memory          → Save or delete a memory file (of the signed-in account)
   GET  /api/conversations/{id}/export?fmt=md|json → Conversation export
-  GET  /api/export/all         → The whole account as a .cairn file
-  POST /api/import             → Import .cairn/.agora / ChatGPT / Claude / Kai / Kate archive
+  GET  /api/export/all         → The whole account as a .noir file
+  POST /api/import             → Import .noir/.cairn/.agora / ChatGPT / Claude / Kai / Kate archive
   POST /api/upload              → Attachment upload (the file itself, or base64 JSON)
   POST /api/stop                → Kill switch: stop in-flight generation for a conversation
   GET  /api/attachments/{id}   → Attachment download / inline image
@@ -94,6 +94,7 @@ _PARTS = (
     "compaction",      # Counting tokens, summing up, the notebook
     "persona",         # Instructions and memory of each person
     "vault",           # The vault for keys
+    "key_seal",        # The keys of AI services, sealed in the settings
     "cloud_accounts",  # Signing in to Nextcloud, Google and Microsoft
     "cred_shell",      # Commands that use a secret
     "vaultwarden",     # Vaultwarden and Bitwarden

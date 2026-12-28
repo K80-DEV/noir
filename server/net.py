@@ -130,7 +130,7 @@ def _f17_post_opener():
     return _P1G_F17_OPENER
 
 
-# Positive allowlist for the .cairn settings import. Restorable =
+# Positive allowlist for the .noir settings import. Restorable =
 # non-secret per-user settings: UI prefs, model selection (endpoint choice is
 # fine - keys are not stored here, and the redirect guard fences misuse),
 # public client ids, connector URLs. Everything secret-shaped or daemon-
@@ -154,7 +154,7 @@ _NOIR_SAFE_SETTINGS = frozenset({
 # opnsense_url, model_custom, model_provider, imagegen_base, audiogen_base,
 # search_custom removed. The reasoning ("keys are not stored here") was
 # half right: the keys are not STORED there, they are SENT there on the next
-# call, so a foreign .cairn archive that repointed a destination would
+# call, so a foreign .noir archive that repointed a destination would
 # receive our vault-sealed or BYOK credentials on the wire. Endpoint choice is
 # a deliberate act in Settings, never a side effect of an import.
 # (search_custom is the agent's addition to the auditor's list: its {{api_key}}
@@ -350,6 +350,9 @@ def model_config(username, override=None):
                               "). Non-owner accounts use public endpoints; "
                               "the local-model door belongs to the owner.")
     key = get_setting("model_key_" + prov, "", username) or ""
+    if not key and _keys_locked(username, "model_key_" + prov):
+        return None, ("the key for " + name + " is locked: the key of the vault is not on the server now. "
+                      "Put it back, or enter the key for " + name + " again in the settings")
     if not key and prov in ("custom", "ollama"):
         # F19/QoL: local OpenAI-compatible
         # servers (Ollama & friends) ignore Authorization, but the whole

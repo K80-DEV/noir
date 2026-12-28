@@ -661,7 +661,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     chunk_iter = iter_anthropic_chunks(_line_iter(resp, _s4e_lines))
                 else:
                     chunk_iter = _iter_oai_chunks(resp, _s4e_lines)
-                for chunk in chunk_iter:
+                for chunk in _end_signs_out(chunk_iter):
                     ended = ended or chunk.get("done") is True
                     if chunk.get("usage"):
                         use = _usage_read(chunk["usage"], use)

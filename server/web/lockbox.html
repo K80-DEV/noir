@@ -104,6 +104,12 @@ chmod 600 /run/cairn-vault.key</pre>
 <button class="btn" id="gchk">Check this path</button>
 <div class="msg" id="mbyo"></div>
 </div>
+<div class="card hidden" id="svc">
+<h2>Keys of AI and search services</h2>
+<p>NOIR can encrypt them with the key of the vault, too. Somebody who copies the database can then not use them. From then on the services only work while the key of the vault is there, also after a restart. If it is on a stick that is not always plugged in, leave this off.</p>
+<button class="btn" id="gkeys"></button>
+<div class="msg" id="mkeys"></div>
+</div>
 <div class="card">
 <h2>Not now</h2>
 <p>Everything else keeps working. Only passwords cannot be saved until the vault has its key. You can come back here at any time from Settings.</p>
@@ -151,6 +157,20 @@ var li=document.createElement("li");
 li.textContent=String(c.path)+" - "+(c.valid?"good":(c.exists?"wrong size":"nothing there"));
 l.appendChild(li);
 }
+var k=st.keys;
+if(k){
+$("svc").className="card";
+var off=k.waits==="off";
+$("gkeys").textContent=off?"Encrypt these keys":"Keep them open instead";
+$("gkeys").dataset.on=off?"1":"";
+$("gkeys").className=st.ready?"btn":"hidden";
+var n=k.sealed===1?"1 key is":k.sealed+" keys are";
+if(k.locked){say("mkeys",k.locked+" of "+k.sealed+" encrypted keys cannot be opened, because the key of the vault is not here. The services work again when it is back.",false);}
+else if(off){say("mkeys","They are not encrypted.",true);}
+else if(k.waits){say("mkeys","This waits: "+k.waits+".",true);}
+else if(k.plain){say("mkeys","NOIR encrypts them in a moment.",true);}
+else{say("mkeys",n+" encrypted.",true);}
+}
 $("envnote").className=st.env_strict?"banner sealed":"banner hidden";
 }
 function refresh(){api("api/vault-key/status").then(function(r){if(r.code===200){render(r.json);}});}
@@ -173,6 +193,13 @@ else{say("musb",(r.json&&r.json.error)?r.json.error:"failed",false);}
 refresh();
 });};
 $("gchk").onclick=function(){api("api/vault-key/check",{path:$("bypopath").value}).then(function(r){after(r,"mbyo","Done. NOIR uses this key now.");});};
+$("gkeys").onclick=function(){
+var on=!!$("gkeys").dataset.on;
+$("gkeys").disabled=true;
+api("api/vault-key/keys",{on:on}).then(function(r){
+$("gkeys").disabled=false;
+if(r.json&&r.json.ok){render(r.json);}else{say("mkeys",(r.json&&r.json.error)||"This did not work.",false);}
+});};
 $("gskip").onclick=function(){api("api/vault-key/skip",{}).then(function(r){
 if(r.json&&r.json.ok){say("mskip",String(r.json.note||"All right."),true);}
 else{say("mskip","Could not record the choice.",false);}

@@ -51,7 +51,7 @@ MODEL_KEY_PROVIDERS = tuple(p[0] for p in MODEL_PROVIDERS)  # every provider nee
 # 64-char ids on a phone. Stored as ONE JSON row in the per-user
 # settings table: [{"provider": "<id>", "model": "<id>", "label": "..."}]
 # Model ids and provider ids are not secret. Deliberately NOT on
-# _NOIR_SAFE_SETTINGS yet: a .cairn import carrying someone else's
+# _NOIR_SAFE_SETTINGS yet: a .noir import carrying someone else's
 # shortcut list is harmless but pointless until the owner rules she wants
 # shortcuts to travel between boxes.
 _SAVED_MODELS_MAX = 40

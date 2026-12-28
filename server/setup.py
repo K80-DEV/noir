@@ -301,5 +301,5 @@ WEB_UI_SETUP = _web("setup.html")
 
 NOIR_EXPORT_VERSION = 4
 # These two are EXACT names, not prefixes - the manifest
-# tells the truth now: no live credential leaves in a plain .cairn archive.
+# tells the truth now: no live credential leaves in a plain .noir archive.
 EXPORT_SECRET_PREFIXES = ("model_key_", "search_key_")

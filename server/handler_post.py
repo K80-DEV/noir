@@ -64,7 +64,7 @@ class _PostRoutes:
             _f19_setup_owner(self)
             return
         if path in ("/api/vault-key/gen-box", "/api/vault-key/gen-usb",
-                    "/api/vault-key/check", "/api/vault-key/skip"):
+                    "/api/vault-key/check", "/api/vault-key/skip", "/api/vault-key/keys"):
             # These shipped in do_GET by mistake; both lockbox JS
             # callers POST them (they write). GET now 404s, as it should.
             u = _lockbox_owner(self)
@@ -76,6 +76,8 @@ class _PostRoutes:
                 _lockbox_gen_usb(self, u)
             elif path == "/api/vault-key/check":
                 _lockbox_check(self, u)
+            elif path == "/api/vault-key/keys":
+                _keys_switch(self, u)
             else:
                 _lockbox_skip(self, u)
             return
@@ -822,6 +824,7 @@ class _PostRoutes:
                     return
             if muts:
                 try:
+                    muts = [(_k, _keys_store(_un, _k, _v), _un) for _k, _v, _un in muts]
                     with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                         db.execute("BEGIN IMMEDIATE")
                         for _k, _v, _un in muts:

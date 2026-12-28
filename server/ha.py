@@ -12,7 +12,9 @@
 #   A chat that was continued on both sides becomes two chats. For a memory, a skill, a setting, a
 #   task or a password the newer one counts, and the other one is kept so that the user can choose.
 # * Everything between the servers, and to the witness, is signed or encrypted with a key that both
-#   got when they were connected. The clocks of the servers are used only to say which is newer.
+#   got when they were connected. Between the servers there is also a new key for every message, made
+#   from numbers that are thrown away soon after. Whoever records the messages and steals ha.json
+#   later still cannot read them. The clocks of the servers are used only to say which is newer.
 #
 # state/ha.json belongs to one server and is never copied. Without it nothing here runs.
 import http.client as _ha_http  # noqa: E402
@@ -34,6 +36,8 @@ _HA_SKIP = _HA_OWN + ("events", "user_quota", "share_presence", "settings_new") 
 _HA_CHAT = ("conversations", "messages", "attachments", "compactions", "conv_folders", "mobile_sync_archives")
 _HA_CHUNK = 4 * 1024 * 1024
 _HA_PAIR_TIME = 900
+_HA_NEW = b"NOIR-HA2"                    # starts a message with a key of its own
+_HA_DH_TIME = 600                     # seconds until this server makes a new number for these keys
 _HA_ARRIVE = 10                       # seconds in which a message of somebody unknown has to arrive
 _HA_SETTINGS = {
     "safe": False,          # answer only when both servers have saved
@@ -67,6 +71,7 @@ class _HA:
         self.boot = os.urandom(8).hex()
         self.peer, self.heard, self.peer_boot = {}, {}, ""     # the last word of the other server, per path the time
         self.number, self.numbers = time.time_ns(), []
+        self.dh, self.peer_dh, self.hello = [], b"", True      # own private numbers (newest first), the other server's public one
         self.known = set()             # addresses that proved to have the key
         self.peer_cursor, self.cursors = {}, _ha_th.Condition()
         self.draining = self.frozen = False
@@ -146,6 +151,59 @@ def _ha_open(key, way, sealed):
     return _ha_zlib.decompress(data[1:]) if data[:1] == b"\1" else data[1:]
 
 
+# Keys that are thrown away: each server tells the other one a public number (X25519) and forgets the private one after at most
+# twice _HA_DH_TIME. Every message brings a second number that is made only for it. The shared key still counts, so nobody can step in.
+
+def _ha_dh():
+    """The public number of this server, or b"" if the encryption library cannot do it."""
+    try:
+        from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        with _ha.lock:
+            now = time.monotonic()
+            if not _ha.dh or now - _ha.dh[0][2] > _HA_DH_TIME:
+                private = X25519PrivateKey.generate()
+                _ha.dh = [(private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw), private, now)] + _ha.dh[:1]
+            _ha.dh = [one for one in _ha.dh if now - one[2] <= 2 * _HA_DH_TIME]
+            return _ha.dh[0][0]
+    except Exception:
+        return b""
+
+
+def _ha_mix(key, private, public, mine, theirs):
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+    return hmac.new(key, _HA_NEW + mine + theirs + private.exchange(X25519PublicKey.from_public_bytes(public)), hashlib.sha256).digest()
+
+
+def _ha_new_seal(key, there, data):
+    """(message, key of this message)"""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    private = X25519PrivateKey.generate()
+    mine = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    once = _ha_mix(key, private, there, mine, there)
+    body = _HA_NEW + mine + there + _ha_seal(once, b"q", data)
+    return body + hmac.new(key, body, hashlib.sha256).digest(), once
+
+
+def _ha_new_open(key, sealed):
+    """(message, key of this message). The key is None if the number of this server is no longer known."""
+    body, mark = sealed[:-32], sealed[-32:]
+    if len(body) < 72 or not hmac.compare_digest(hmac.new(key, body, hashlib.sha256).digest(), mark):
+        raise _HaError("the message has another key")
+    theirs, mine = body[8:40], body[40:72]
+    with _ha.lock:
+        private = next((one[1] for one in _ha.dh if one[0] == mine), None)
+    if private is None:
+        return b"", None
+    once = _ha_mix(key, private, theirs, theirs, mine)
+    return _ha_open(once, b"q", body[72:]), once
+
+
+def _ha_here():
+    return {"boot": _ha.boot, "dh": _ha_dh().hex()}
+
+
 def _ha_pack(head, payload=b""):
     return json.dumps(head, separators=(",", ":")).encode() + b"\n" + payload
 
@@ -166,9 +224,13 @@ def _ha_split(address):
     return host.strip("[]"), int(port)
 
 
-def _ha_exchange(address, key, head, payload, timeout):
+def _ha_exchange(address, key, head, payload, timeout, dh=b""):
     host, port = _ha_split(address)
-    question = _ha_seal(key, b"q", _ha_pack(head, payload))
+    once = key
+    if dh:
+        question, once = _ha_new_seal(key, dh, _ha_pack(head, payload))
+    else:
+        question = _ha_seal(key, b"q", _ha_pack(head, payload))
     client = _ha_http.HTTPConnection(host, port, timeout=timeout)
     try:
         client.request("POST", "/", question)
@@ -176,12 +238,17 @@ def _ha_exchange(address, key, head, payload, timeout):
         answer = client.getresponse()
         data = answer.read()
         if answer.status != 200:
+            _ha.hello = True          # maybe it went back to an older version: ask first, without any content
             raise _HaError("the other server refused the message (%d)" % answer.status)
     except (OSError, _ha_http.HTTPException) as err:
         raise _HaError("no answer from %s (%s)" % (address, type(err).__name__)) from None
     finally:
         client.close()
-    answer = _ha_unpack(_ha_open(key, b"a" + question[:16], data))
+    if dh and data[:1] == b"K":       # it does not know its number any more, and says which one it has now
+        once = key
+    answer = _ha_unpack(_ha_open(once, b"a" + question[:40], data[1:]) if dh else _ha_open(key, b"a" + question[:16], data))
+    if dh and data[:1] == b"K" and not answer[0].get("boot"):
+        raise _HaError("the message has another key")
     _ha_proved(there)
     return answer
 
@@ -198,18 +265,26 @@ def _ha_call(op, timeout=10, link=None, payload=b"", **args):
     links = [link] if link else sorted(_ha.cfg["peer"]["links"], key=lambda x: time.monotonic() - _ha.heard.get(x, -1e9) > 5)
     problem = None
     for address in links:
-        for _ in range(2):
+        for _ in range(4):
             with _ha.lock:
                 _ha.number += 1
-                head = {"op": op, "to": _ha.peer_boot, "n": _ha.number, "from": _ha.boot, "args": args}
+                hello, dh = _ha.hello, _ha.peer_dh
+                # Before the numbers are known, a question without content asks for them.
+                head = {"op": "" if hello else op, "to": "" if hello else _ha.peer_boot, "n": _ha.number, "from": _ha.boot,
+                        "args": {} if hello else args}
             try:
-                answer, data = _ha_exchange(address, _ha_key(), head, payload, timeout)
+                answer, data = _ha_exchange(address, _ha_key(), head, b"" if hello else payload, timeout, b"" if hello else dh)
             except _HaError as err:
                 problem = err
+                if _ha.hello and not hello:
+                    continue
                 break
-            if answer.get("boot"):          # it was started again since the last message
-                _ha.peer_boot = answer["boot"]
+            if answer.get("boot"):          # it was started again since the last message, or has a new number
+                with _ha.lock:
+                    _ha.peer_boot, _ha.peer_dh, _ha.hello = answer["boot"], bytes.fromhex(answer.get("dh") or ""), False
                 continue
+            if answer.get("dh"):
+                _ha.peer_dh = bytes.fromhex(answer["dh"])
             if answer.get("error"):
                 raise _HaError(answer["error"])
             return answer["ok"], data
@@ -225,8 +300,16 @@ def _ha_receive(sealed):
             return _ha_seal(pair["key"], b"a" + sealed[:16], _ha_pack({"ok": _ha_accept(head["args"])}))
     if not _ha_on():
         return None
+    key = once = _ha_key()
+    new = sealed[:8] == _HA_NEW
     try:
-        head, payload = _ha_unpack(_ha_open(_ha_key(), b"q", sealed))
+        if new:
+            opened, once = _ha_new_open(key, sealed)
+            if once is None:
+                return b"K" + _ha_seal(key, b"a" + sealed[:40], _ha_pack(_ha_here()))
+        else:
+            opened = _ha_open(key, b"q", sealed)
+        head, payload = _ha_unpack(opened)
     except _HaError:
         return None
     data = b""
@@ -241,7 +324,7 @@ def _ha_receive(sealed):
                 numbers.sort()
                 del numbers[:2000]
     if not fresh:
-        answer = {"boot": _ha.boot}
+        answer = _ha_here()
     elif used:
         return None
     else:
@@ -256,7 +339,8 @@ def _ha_receive(sealed):
         except Exception as err:
             log.exception("HA: %s failed", head["op"])
             answer = {"error": "%s failed there: %s" % (head["op"], type(err).__name__)}
-    return _ha_seal(_ha_key(), b"a" + sealed[:16], _ha_pack(answer, data))
+    answer.setdefault("dh", _ha_dh().hex())
+    return b"D" + _ha_seal(once, b"a" + sealed[:40], _ha_pack(answer, data)) if new else _ha_seal(key, b"a" + sealed[:16], _ha_pack(answer, data))
 
 
 class _HaHandler(BaseHTTPRequestHandler):
@@ -265,7 +349,7 @@ class _HaHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            sealed = self.rfile.read(size) if 32 < size <= 1024 * 1024 else b""
+            sealed = self.rfile.read(size) if 32 < size <= 1024 * 1024 + 256 else b""
             _deadline_disarm(self.connection)
             answer = _ha_receive(sealed) if sealed else None
             if answer:

@@ -538,11 +538,11 @@ def _f20_snapshot(stamp, code=None):
         s.close()
         # This dump shipped secret settings PLAINTEXT at rest.
         # Redact with the canonical export-secret classification (the same
-        # EXPORT_SECRET_PREFIXES/EXPORT_SECRET_NAMES the .cairn export/import
+        # EXPORT_SECRET_PREFIXES/EXPORT_SECRET_NAMES the .noir export/import
         # path uses - no parallel list). Keys stay visible so the human can
         # see what to re-enter; the DB copies in this snapshot still hold the
-        # live rows (safety net, never auto-restored). Residual: live settings
-        # rows remain plaintext until the vault migration (documented).
+        # live rows (safety net, never auto-restored). See key_seal.py for
+        # which of them are sealed there.
         _redacted = []
         _rows2 = []
         for _u, _k, _v in rows:
@@ -582,7 +582,9 @@ def _f20_snapshot(stamp, code=None):
         "settings.json still hold the live rows (safety net, never auto-restored) -\n"
         "e.g.  sqlite3 conversations.db 'SELECT * FROM settings'  - or re-enter via\n"
         "Settings. Vault-sealed secrets are unaffected (encrypted under\n"
-        "VAULT_KEY_PATH). Settings in the database itself are not encrypted.\n",
+        "VAULT_KEY_PATH). A key of an AI service whose text begins with CV1. is sealed with the same key.\n"
+        "NOIR before 0.8.8 cannot read such keys. Before you go back to one, run:  python3 "
+        + SELF_NAME + " --open-keys\n",
         encoding="utf-8")
     return d, None
 

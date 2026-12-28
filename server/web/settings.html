@@ -1656,7 +1656,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="row"><label>Export everything</label>
     <button class="btn" onclick="exportAll()">Download export</button>
   </div>
-  <div class="hint">Your own chats, attachments, memory, system prompt and settings as a .cairn file.</div>
+  <div class="hint">Your own chats, attachments, memory, system prompt and settings as a .noir file.</div>
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
     <input type="file" id="importFile" aria-label="File to import" accept=".noir,.cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
     <button class="btn alt" onclick="importArchive()">Import</button>
@@ -1736,7 +1736,7 @@ async function loadSettings() {
     document.getElementById('context_budget').value = s.context_budget || 262144;
     limitsLoad(s);
     updateBudgetWarn(s);
-    document.getElementById('modelKeyStatus').textContent = s.model_key_set ? 'API key: set (write-only)' : 'API key: none — needed for hosted providers; Ollama / Custom run without one';
+    document.getElementById('modelKeyStatus').textContent = s.model_key_locked ? 'API key: set, but locked - the key of the vault is not on the server now' : s.model_key_set ? 'API key: set (write-only)' : 'API key: none — needed for hosted providers; Ollama / Custom run without one';
     document.getElementById('v1TokenStatus').textContent = s.v1_token_set ? (s.v1_token_weak ? 'v1 token: set (only ' + s.v1_token_len + ' chars - rotate it)' : 'v1 token: set') : 'v1 token: none — /v1 accepts the owner session only';
     onModelProviderChange();
     document.getElementById('custom_instructions').value = s.custom_instructions || '';
@@ -2594,7 +2594,7 @@ async function savePersonaCard() {
   }
 }
 
-// Full account export (.cairn) + import (Noir/Agora, ChatGPT, Claude).
+// Full account export (.noir) + import (Noir/Agora, ChatGPT, Claude).
 async function exportAll() {
   setStatus('impStatus', 'warn', 'Exporting...');
   try {
@@ -2605,7 +2605,7 @@ async function exportAll() {
     const blob = await r.blob();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = m ? m[1] : 'cairn-export.cairn';
+    a.download = m ? m[1] : 'NOIR_export.noir';
     document.body.appendChild(a);
     a.click();
     a.remove();

@@ -455,7 +455,7 @@ This is for your own network or VPN, not for the open internet.</p>
 <ol>
 <li>Install NOIR on the second machine. Copy the <b>vault key</b> there by hand (for example <code>/run/cairn-vault.key</code>, the way
 you stage it on the first one). NOIR never sends it. Without it, the second server cannot open saved passwords and may not take over
-in a planned change.</li>
+in a planned change, and the keys of AI services are not encrypted.</li>
 <li>Open port <b>8471 (TCP)</b> between the two servers, and only there.</li>
 <li>On the server with your data: Settings, High availability. Enter its addresses, fastest first (a direct cable, then the
 network). NOIR uses the next path when one fails. Press "Make a code". It is good for one server and 15 minutes.</li>

@@ -167,29 +167,106 @@ WEB_FACE_NOTE = ("The user sees you as a face. Begin every answer with a mark th
                  "Decide at once, and never think or talk about the marks. They do not belong into code, files or tool calls."
                  % FEELINGS)
 
-_FEEL = "(?:%s)" % "|".join(FEELINGS.replace(" ", "").split(","))
+_FEEL_WORDS = FEELINGS.replace(" ", "").split(",") + """
+cheerful joyful joyous glad pleased delighted smiling smiles smile grinning grins upbeat friendly laughing laughs giggling giggles
+chuckling chuckles enthusiastic thrilled eager warm affectionate tender caring thankful teasing cheeky winking winks silly smug
+smirking smirks sly satisfied accomplished optimistic encouraging intrigued fascinated pensive contemplative reflective thinking
+considering concentrated serious attentive puzzled perplexed doubtful suspicious sceptical amazed astonished impressed apologetic
+sheepish empathetic compassionate supportive understanding gentle anxious uneasy concerned afraid frightened 
+heartbroken sleepy exhausted frustrated irritated neutral relaxed peaceful serene""".split()   # models also write words that are not on their list
+_FEEL = "(?:%s)" % "|".join(_FEEL_WORDS)
 _FACE_WORD = "(?:face|feeling|mood|emotion|expression)"
 _FACE_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]+`", re.S)
-_FACE_IN_CODE = re.compile(r"(?<!`)`(\[\s*%s\s*[:=-][^`\n\]]*\])`(?!`)" % _FACE_WORD, re.I)
-_FACE_MARK = re.compile(r"(?<![^\W_])(?<![\[\]!\\`])([*_]{0,3})\[(?:\s*%s\s*[:=-]\s*(?P<said>[^\W\d_][\w -]{0,29})[^\w\[\]\n]{0,8}|(?P<pad>[\s:]*)(?P<name>%s)(?:[\s,&/]+%s)*[^\w\[\]\n]{0,8})\]\1(?![(\[:])[ \t]?"
-                        % (_FACE_WORD, _FEEL, _FEEL), re.I)
+# The same rules are in the page (chat.html) and in the app (FaceMarks.kt). tests/face_marks.json has the examples for all three.
+_FACE_MARK = re.compile(r"([*_`]{0,3})([\[(<{【［]{1,3})\s*[*_`]{0,3}\s*(%s)\s*[*_`]{0,3}\s*[:=：-]\s*"
+                        r"((?:[^\[\]()<>{}【】［］\n]|[\[(][^\[\]()\n]{0,30}[\])]){1,60})[\])>}】］]{1,3}\1(?!\((?:https?:|mailto:|[/#.]))[ \t]?" % _FACE_WORD, re.I)
+_FACE_ALONE = re.compile(r"(?<![^\W_])(?<![\[\]\\`])([*_]{0,3})[\[【［]([\s:：]*)(%s)(?:[\s,&/]+%s)*[^\w\[\]\n]{0,8}[\]】］]\1(?![(\[:])[ \t]?" % (_FEEL, _FEEL), re.I)
+_FACE_CLOSING = re.compile(r"[ \t]?[\[<]\s*/\s*(?:%s|%s)\s*[\]>]" % (_FACE_WORD, _FEEL), re.I)
+_FACE_HALF = re.compile(r"\s*(?:[*_`]{0,3}[\[【［]{1,3}\s*%s\s*[:=：-][^\[\]\n`]{0,45}|(\[{1,3}(?:\s*(?:fac?|%s))?))\Z" % (_FACE_WORD, _FACE_WORD), re.I)
+
+
+def _face_said(m):
+    """The feeling in a mark, or None if it only looks like one."""
+    words = re.findall(r"[^\W\d_]+", m[4].lower())
+    known = next((w for w in words if w in _FEEL_WORDS), None)
+    if known or not set(m[2]) & set("[【［"):
+        return known
+    return " ".join(words) if len(words) == 1 or m[3].lower() == "face" and 1 <= len(words) <= 4 else None
+
+
+# Some models write the sign for "this is the end" as text. It is no part of the answer, and in the history others would copy it.
+_END_SIGNS = ("</s>", "<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|eom_id|>", "<|end_of_text|>", "<|end|>", "<|return|>", "<end_of_turn>",
+              "<eos>", "<\uff5cend\u2581of\u2581sentence\uff5c>")
+_END_SIGN = re.compile(r"\s*(?:%s)\s*\Z" % "|".join(map(re.escape, _END_SIGNS)))
+
+
+def end_signs(text):
+    """An answer without them at its end. The </s> of <s>crossed out</s> stays."""
+    while text and (found := _END_SIGN.search(text)):
+        if found[0].strip() == "</s>" and text.count("<s>") >= text.count("</s>"):
+            break
+        text = text[:found.start()]
+    return text
+
+
+def _end_signs_out(chunks):
+    """The same while the answer comes in: what may be such a sign is given on as soon as something else follows."""
+    held, given = "", []
+    for chunk in chunks:
+        delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+        piece = delta.get("content")
+        if not isinstance(piece, str) or not piece:
+            if held and delta.get("tool_calls"):
+                given.append(held)
+                yield {"choices": [{"delta": {"content": held}}]}
+                held = ""
+            yield chunk
+            continue
+        whole, held = held + piece, ""
+        # From the first sign or part of one that only blanks and other signs follow.
+        for at in (i for i, c in enumerate(whole) if c == "<"):
+            rest = whole[at:]
+            while hit := next((s for s in _END_SIGNS if rest.startswith(s)), None):
+                rest = rest[len(hit):].lstrip()
+            if not rest or any(s.startswith(rest) for s in _END_SIGNS):
+                start = len(whole[:at].rstrip())
+                whole, held = whole[:start], whole[start:]
+                break
+        given.append(whole)
+        delta["content"] = whole
+        yield chunk
+    before = "".join(given)
+    if left := end_signs(before + held)[len(before):]:
+        yield {"choices": [{"delta": {"content": left}}]}
 
 
 def face_marks(text, known, keep=False):
     """An answer without the marks that say how the AI feels, or with [keep] all of them written as they should be.
     Models also write only the feeling, "[ confident]". Between spaces that is always a mark, else only if the AI is told [known]
     about its face. Code and links stay as they are."""
-    if not text or "[" not in text:
+    if not text or not any(c in text for c in "[(<{【［"):
         return text
-    text = _FACE_IN_CODE.sub(r"\1", text)
-    code = [m.span() for m in _FACE_CODE.finditer(text)]
+    out = end_signs(text)
+    for _ in range(4):
+        code = [m.span() for m in _FACE_CODE.finditer(out)]
+        inside = lambda m: any(a < m.start() < b for a, b in code)
 
-    def one(m):
-        if m["name"] and not m["pad"] and not known or any(a <= m.start() < b for a, b in code):
-            return m[0]
-        return "[face: %s] " % (m["name"] or m["said"]).strip().lower() if keep else ""
-    out = _FACE_MARK.sub(one, text)
-    return out if keep or out == text else out.lstrip()
+        def one(m):
+            said = None if inside(m) else _face_said(m)
+            return m[0] if not said else "\0%s\0" % said if keep else ""
+
+        def alone(m):
+            return m[0] if inside(m) or not m[2] and not known else "\0%s\0" % m[3].lower() if keep else ""
+        new = _FACE_ALONE.sub(alone, _FACE_MARK.sub(one, out))
+        if new == out:
+            new = _FACE_CLOSING.sub(lambda m: m[0] if inside(m) else "", out)
+        if new == out:
+            break
+        out = new if keep else new.lstrip()
+    half = _FACE_HALF.search(out)
+    if half and (known or not half[1]) and out[:half.start()].count("```") % 2 == 0:
+        out = out[:half.start()]
+    return re.sub("\0([^\0]*)\0", r"[face: \1] ", out) if keep else out
 
 
 def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status=None, username=None, tool_names=None, tools_allowed=True, gid=None) -> list:
@@ -385,7 +462,7 @@ def _classify_attachment(name: str, mime: str) -> str:
         return "text"
     return "binary"
 
-# ───: chat export / import (.cairn = Agora-v4 compatible) ───────────────
+# ───: chat export / import (.noir = Agora-v4 compatible) ───────────────
 # Format ground truth: an Agora backup dir (NativeBackupFormat v4, DataExporter,
 # GptChatImporter, ClaudeChatImporter) + real sample Agora_export_2026-09-15.agora.
 # Agora-v4 archive = ZIP: manifest.json, conversations.json

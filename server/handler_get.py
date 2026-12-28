@@ -97,7 +97,7 @@ class _GetRoutes:
             if u["role"] != "owner":
                 self._json(403, {"error": "owner only"})
                 return
-            self._json(200, _vault_lockbox_state())
+            self._json(200, dict(_vault_lockbox_state(), keys=_keys_state()))
         elif path == "/settings":
             if not self._auth_user():
                 self._redirect_login()
@@ -555,6 +555,7 @@ class _GetRoutes:
                 "model": get_setting("model", DEFAULT_MODEL, u["username"]),
                 "model_provider": spm,
                 "model_key_set": bool(get_setting("model_key_" + spm, None, u["username"]) or ""),
+                "model_key_locked": _keys_locked(u["username"], "model_key_" + spm),
                 "signups": _signups() if u["username"] == DAEMON_OWNER else None,
                 "v1_token_set": bool(_v1tok or ""),  # Presence (owner's lock)
                 # presence + strength ONLY, never the value: pre-0.6w tokens were

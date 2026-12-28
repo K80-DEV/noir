@@ -12,7 +12,7 @@ Take a release from its tag, because a tag does not change. The file is
 `updates/<version>/cairn.py`, and it needs nothing else next to it: the pages and the
 connectors are inside.
 ```bash
-V=0.8.7.9
+V=0.8.8
 curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v$V/updates/$V/cairn.py
 curl -fL https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v$V/updates/manifest.json
 sha256sum cairn.py        # has to be the sha256 in the manifest
@@ -107,7 +107,14 @@ on a second stick somewhere else.
 head -c 4096 /dev/urandom > /run/cairn-vault.key
 chmod 600 /run/cairn-vault.key
 ```
-Then enter the path on the page `vault-key`. NOIR never shows or logs the key,
+Then enter the path on the page `vault-key`.
+
+**Keys of AI and search services** can be encrypted with the same key. If the key is `vault.key` next to your data,
+NOIR does that by itself. With a key in another place it asks nothing and leaves them open, because after a
+restart without the key no model would answer: turn it on yourself on the page `vault-key`. Before you go back
+to a NOIR older than 0.8.8, run `python3 cairn.py --open-keys`, because older versions cannot read these keys.
+
+NOIR never shows or logs the key,
 and never replaces one that works. More is in the help under **The vault key**.
 
 ## 5. Running as a service (systemd)

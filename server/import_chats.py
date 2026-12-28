@@ -501,7 +501,7 @@ def _agora_room_records(snapshot):
 
 def _import_cairn_archive(zf, username, restore, restore_identity=False, import_secrets=False,
                           version=None, native_records=None, sync=None):
-    """Import a .cairn/.agora archive (manifest v1..6) into username's account.
+    """Import a .noir/.cairn/.agora archive (manifest v1..6) into username's account.
     Returns (stats, restored). Conversation ids are always new UUIDs (re-import
     = explicit duplicate); FTS stays in sync via the F6 triggers."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0, "mech_skipped": 0}
@@ -673,9 +673,9 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                 # msgs whose attachmentMeta carries no image items (img_queue
                 # never drained), and 71 file items carry inline text_content
                 # rather than zip entries. Drain + inline now close the gap.
-                # .cairn round-trips are immune: export emits images[] == the
+                # .noir round-trips are immune: export emits images[] == the
                 # cairn_entry paths, and every queue entry already attached in
-                # THIS message is skipped below; .cairn items carry no
+                # THIS message is skipped below; .noir items carry no
                 # text_content key at all.
                 import mimetypes as _p37_mt  # stdlib-local; top import block untouched
                 _p37_used = set(_x[0] for _x in _mitems)
@@ -701,7 +701,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     if not isinstance(_p37it, dict) or _p37it.get("type") != "file":
                         continue
                     if _p37it.get("cairn_entry") in names:
-                        continue  # native .cairn ref already attached by the items path; inline is fallback, never a duplicate
+                        continue  # native .noir ref already attached by the items path; inline is fallback, never a duplicate
                     _p37t = _p37it.get("text_content")
                     if not isinstance(_p37t, str) or not _p37t:
                         continue
@@ -811,7 +811,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
     if restore_identity and version < 5:
         # The identity layer (memory files + system
         # prompt) shapes EVERY future turn of the owner's agent, and the
-        # .cairn importer's entire purpose is ingesting FOREIGN archives.
+        # .noir importer's entire purpose is ingesting FOREIGN archives.
         # Writing identity now takes its OWN explicit flag (UI: separate
         # FULL TRUST checkbox + confirm), decoupled from settings restore.
         # Memory files - R7a namespace-aware restore (identity writes stay
@@ -1005,7 +1005,7 @@ def _import_chatgpt(convs, username):
             continue
         title = str(conv.get("title") or rows[0][1][:50] or "Imported conversation")[:200]
         _plan.append((title, rows))
-    # ONE transaction for the whole archive (the .cairn door already
+    # ONE transaction for the whole archive (the .noir door already
     # works this way, A5/V10). The old per-conversation commit meant a crash
     # on conversation #40 left #1-39 imported behind a 500 - and the natural
     # retry duplicated them.

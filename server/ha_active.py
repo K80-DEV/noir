@@ -130,7 +130,7 @@ def _ha_state():
             "version": VERSION, "proto": HA_PROTO, "oldest": HA_PROTO_OLDEST, "data": HA_DATA, "boot": _ha.boot,
             "up": int(time.monotonic() - _ha.started), "tops": _ha_tops(), "synced": not _ha_behind(), "behind": _ha_behind(),
             "schema": [_ha.schema.get(name) for name in _HA_DBS], "offer": cfg.get("offer") or "", "trial": _F20_TRIAL.exists(), "update_error": _ha.update_error, "busy": _ha.busy,
-            "error": _ha.error, "settings": cfg["settings"], "rev": cfg["rev"], "rolling": cfg.get("rolling")}
+            "error": _ha.error, "settings": cfg["settings"], "rev": cfg["rev"], "rolling": cfg.get("rolling"), "vault": _keys_mark()}
 
 
 def _ha_op_beat(state):

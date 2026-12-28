@@ -29,7 +29,10 @@ Fixes are made for the newest version only.
 - **Tools that you allow without asking.** An AI with a shell and "allow all" can do what its user can do.
   MCP servers and connections do what their maker built.
 - **Plain HTTP.** Without HTTPS, others in the same network can read passwords and chats.
-- **Two servers and the witness** use a shared key without forward secrecy: whoever gets that key later can
-  read traffic they recorded before.
+- **The witness** of two servers uses a shared key without forward secrecy. It only learns which server is active.
+  The two servers themselves use new keys all the time: whoever steals the shared key later cannot read what
+  they recorded before, once both run 0.8.8 or newer.
+- **Someone with a copy of the database** can read chats. The keys of AI and search services are encrypted if the
+  vault has a key and this is on (page `vault-key`).
 
 NOIR has been reviewed with the help of AI for each release. Nobody outside the project has audited it yet.

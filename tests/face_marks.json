@@ -1,0 +1,230 @@
+[
+[
+"[[face: happy]] Hi",
+"Hi"
+],
+[
+"Hi [/face]",
+"Hi"
+],
+[
+"[face: happy]Hi there[/face]",
+"Hi there"
+],
+[
+"[mood: cheerful] Hi",
+"Hi"
+],
+[
+"Done.[face: happy]",
+"Done."
+],
+[
+"Great![face: happy]",
+"Great!"
+],
+[
+"Hi [face: hap",
+"Hi"
+],
+[
+"Hi [",
+"Hi"
+],
+[
+"Hi [face",
+"Hi"
+],
+[
+"[face: happy, curious] Hi",
+"Hi"
+],
+[
+"[face: happy/curious] Hi",
+"Hi"
+],
+[
+"[face: happy → curious] Hi",
+"Hi"
+],
+[
+"(face: happy) Hi",
+"Hi"
+],
+[
+"[face: happy][face: sad] Hi",
+"Hi"
+],
+[
+"[face: happy]: Hi",
+": Hi"
+],
+[
+"[face: happy [smiles]] Hi",
+"Hi"
+],
+[
+"[face: happy]] Hi",
+"Hi"
+],
+[
+"**[face: happy] Done!**",
+"**Done!**"
+],
+[
+"`[face: calm]` Hi",
+"Hi"
+],
+[
+"【face: happy】Hi",
+"Hi"
+],
+[
+"[Face: Happy 😊] Hi",
+"Hi"
+],
+[
+"[face:happy]\nHi",
+"Hi"
+],
+[
+"{face: happy} Hi",
+"Hi"
+],
+[
+"<face: happy> Hi",
+"Hi"
+],
+[
+"See [1] and [the list](x) a[0] - [ ] ok",
+"See [1] and [the list](x) a[0] - [ ] ok"
+],
+[
+"[mood: board](https://x.y) ok",
+"[mood: board](https://x.y) ok"
+],
+[
+"```\n[face: happy]\n``` ok",
+"```\n[face: happy]\n``` ok"
+],
+[
+"[Curious George] ok",
+"[Curious George] ok"
+],
+[
+"Tag it [mood: melancholic jazz] please",
+"Tag it [mood: melancholic jazz] please"
+],
+[
+"[smiling] Hi",
+"Hi"
+],
+[
+"[cheerful] Hi",
+"Hi"
+],
+[
+"Hi. [warm]",
+"Hi."
+],
+[
+"[content] ok",
+"[content] ok"
+],
+[
+"Hi [/happy]",
+"Hi"
+],
+[
+"Hi <mood: sad>",
+"Hi"
+],
+[
+"Hi [[mood: sad]]",
+"Hi"
+],
+[
+"See [this [face: happy] one]",
+"See [this one]"
+],
+[
+"![mood: board](https://x.y/a.png)",
+"![mood: board](https://x.y/a.png)"
+],
+[
+"(face: the wall)",
+"(face: the wall)"
+],
+[
+"**[face to face]**",
+"**[face to face]**"
+],
+[
+"[facetime: now]",
+"[facetime: now]"
+],
+[
+"Hi *[mood: sad]*",
+"Hi"
+],
+[
+"[face: a bit tired] Hi",
+"Hi"
+],
+[
+"Use `x[` and `[face: happy` here",
+"Use `x[` and `[face: happy` here"
+],
+[
+"```\nx = [",
+"```\nx = ["
+],
+[
+"a [link](https://x.y) [",
+"a [link](https://x.y)"
+],
+[
+"Hi :)</s>",
+"Hi :)"
+],
+[
+"Hi :) </s>\n",
+"Hi :)"
+],
+[
+"Hi<|im_end|>",
+"Hi"
+],
+[
+"Hi</s></s>",
+"Hi"
+],
+[
+"[face: happy] Hi<|eot_id|><|endoftext|>",
+"Hi"
+],
+[
+"Hi<end_of_turn>",
+"Hi"
+],
+[
+"<s>old</s>",
+"<s>old</s>"
+],
+[
+"Write `</s>` here",
+"Write `</s>` here"
+],
+[
+"The </s> tag ends it",
+"The </s> tag ends it"
+],
+[
+"a < b",
+"a < b"
+],
+[
+"Hi [happy]</s>",
+"Hi"
+]
+]

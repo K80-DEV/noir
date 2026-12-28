@@ -21,13 +21,15 @@ button{cursor:pointer}button.main,button.on{background:var(--accent);color:var(-
 @media (vertical-viewport-segments:2){#talk #hb{flex:none;height:calc(env(viewport-segment-bottom 0 0,50vh) - 60px)}}
 #set{overflow:auto;max-width:720px;width:100%;margin:0 auto;padding:16px}#set label.f{display:block;margin:14px 0 5px;font-size:13px;color:var(--dim)}#set select,#set input:not([type=checkbox]){width:100%}
 #set label.c{display:flex;gap:10px;margin:14px 0;font-size:14.5px}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px;min-height:0;flex:none}.hint{color:var(--dim);font-size:13px}
+#typed{display:flex;flex-direction:column;gap:10px;overflow:auto;max-width:720px;width:100%;margin:0 auto;padding:16px;box-sizing:border-box}#src{width:100%;box-sizing:border-box;font:inherit;background:var(--surface,#111);color:inherit;border:1px solid var(--border,#444);border-radius:10px;padding:10px}#res{white-space:pre-wrap;overflow-wrap:anywhere}
 </style></head><body>
 <header><a href="." id="back">&larr; Chat</a><b>Translator</b><button id="opt">Options</button></header>
 <p class="err" id="err" role="alert"></p>
 <main id="talk"><section class="half" id="hb"><div class="bar"><select id="b" aria-label="Language of the other person"></select><button id="pb">Speak</button></div><div class="log" id="lb" aria-live="polite"></div></section>
-<div id="mid"><button class="main" id="go">Start</button><div id="level" aria-hidden="true"><i></i></div><span id="state"></span><button id="flip" title="Turn the other half around, for somebody opposite you">Turn around</button><button id="loud">Speak aloud</button></div>
+<div id="mid"><button class="main" id="go">Start</button><div id="level" aria-hidden="true"><i></i></div><span id="state"></span><button id="write">Text</button><button id="flip" title="Turn the other half around, for somebody opposite you">Turn around</button><button id="loud">Speak aloud</button></div>
 <section class="half" id="ha"><div class="log" id="la" aria-live="polite"></div><div class="bar"><select id="a" aria-label="Your language"></select><button id="pa">Speak</button></div></section></main>
 <main id="set" class="hide"></main>
+<main id="typed" class="hide"><label class="f" for="src">Text</label><textarea id="src" rows="6" dir="auto" placeholder="Type or paste a text"></textarea><div class="bar"><select id="into" aria-label="Translate into"></select><button class="main" id="do">Translate</button></div><p id="res" dir="auto" aria-live="polite"></p><div class="bar hide" id="after"><button id="cp">Copy</button><button id="sp">Speak</button></div></main>
 <script>
 const $=i=>document.getElementById(i),get=(k,d)=>{try{return localStorage.getItem('noir-tl-'+k)??d}catch(e){return d}},put=(k,v)=>{try{localStorage.setItem('noir-tl-'+k,v)}catch(e){}};
 let V=null,M=null,said=[],queue=Promise.resolve(),speaking=0,found='';
@@ -92,7 +94,13 @@ async function options(){const o=V.options,s=$('set');s.textContent='';s.append(
  const t=el('label','c'),i=el('input');i.type='checkbox';i.checked=get('over','')==='1';i.onchange=()=>put('over',i.checked?'1':'');t.append(i,el('span','','Keep listening while the translation is spoken. Only with headphones, otherwise NOIR hears itself.'));s.append(t);
  const h=el('p','hint','Nothing of a conversation is stored. '),a=el('a','','How it works');a.href='help/translator';h.append(a);s.append(h)}
 $('opt').onclick=()=>{if(!V)return;off();$('talk').classList.add('hide');$('set').classList.remove('hide');$('opt').classList.add('hide');options()};
-$('back').onclick=e=>{if($('set').classList.contains('hide'))return;e.preventDefault();$('set').classList.add('hide');$('talk').classList.remove('hide');$('opt').classList.remove('hide')};
+// Text that is typed
+$('write').onclick=()=>{if(!V)return;off();hush();fail('');$('talk').classList.add('hide');$('typed').classList.remove('hide');$('opt').classList.add('hide');$('src').focus()};
+$('do').onclick=async()=>{const text=$('src').value,b=$('do');if(!text.trim())return;put('into',$('into').value);fail('');b.disabled=true;b.textContent='Translating…';$('after').classList.add('hide');
+ try{const d=await(await call('write',{text,to:$('into').value})).json();$('res').textContent=d.text;$('res').lang=d.to;$('after').classList.remove('hide')}catch(e){fail(e)}b.disabled=false;b.textContent='Translate'};
+$('sp').onclick=()=>speaking?hush():aloud($('res').textContent,$('res').lang).catch(fail);
+$('cp').onclick=async()=>{const s=getSelection();s.selectAllChildren($('res'));let ok=false;try{await navigator.clipboard.writeText($('res').textContent);ok=true}catch(e){ok=document.execCommand('copy')}$('cp').textContent=ok?'Copied':'Press copy now';setTimeout(()=>$('cp').textContent='Copy',1600)};
+$('back').onclick=e=>{if($('set').classList.contains('hide')&&$('typed').classList.contains('hide'))return;e.preventDefault();hush();$('set').classList.add('hide');$('typed').classList.add('hide');$('talk').classList.remove('hide');$('opt').classList.remove('hide')};
 (async()=>{paint();try{V=await(await call('view')).json()}catch(e){return fail(e)}const mine=(navigator.language||'en').split('-')[0];for(const s of ['a','b']){if(s==='b')$('b').append(new Option('Automatic',''));for(const [k,t] of Object.entries(V.languages))$(s).append(new Option(t,k))}
- $('a').value=get('a',V.languages[mine]?mine:'en');$('b').value=get('b','');if(!V.options.ear&&!V.meetings)fail('First choose in the options what listens.')})();
+ for(const [k,x] of Object.entries(V.languages))$('into').append(new Option(x,k));$('into').value=get('into',get('a',V.languages[mine]?mine:'en'));$('a').value=get('a',V.languages[mine]?mine:'en');$('b').value=get('b','');if(!V.options.ear&&!V.meetings)fail('First choose in the options what listens.')})();
 </script></body></html>

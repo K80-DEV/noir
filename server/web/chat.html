@@ -389,6 +389,8 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
 .quiet:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border:0;color:var(--dim);font-weight:400;font-size:12.5px;min-height:32px;padding:0 8px;border-radius:7px}
 .quiet:hover{color:var(--text)!important;background:rgba(127,127,127,.14)!important}
 .msg-acts{display:flex;align-items:flex-start;flex-wrap:wrap;gap:2px 6px;margin:2px 0 0 -8px}
+.trbox select{background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:5px 8px;font:inherit;font-size:13px}
+.trbox{margin:6px 0 0;padding:10px 12px;border-left:2px solid var(--accent)}.trbox select{margin-bottom:6px}
 .msg-acts .replyuse{margin:0;font-size:12.5px;padding-left:8px}.msg-acts .replyuse summary{min-height:32px;line-height:32px}
 @media (hover:hover){.msg-acts .replyuse{opacity:0;transition:opacity .15s}.msg:hover .replyuse,.replyuse:focus-within,.replyuse[open]{opacity:1!important}}
 /* ── message box: one box with everything in it ── */
@@ -809,22 +811,46 @@ const face = { on: false, known: false, feel: 'calm', doing: '', talk: 0, now: n
 function faceFeel(raw) {
   let last; faceMarks(String(raw), n => { last = n; }); if (last) face.feel = FEEL[last] ? last : 'calm';
 }
-// Models are not exact: "[face: happy]", "**[mood: Happy 😊]**" and "[ happy]" are all marks. Only the name between brackets without
-// a space is one if this AI knows about its face. Code and links stay as they are.
-const FACE_NAME = '(?:' + Object.keys(FEEL).join('|') + ')', FACE_WORD = 'face|feeling|mood|emotion|expression';
-const FACE_MARK = new RegExp('(^|[^\\p{L}\\p{N}\\[\\]!\\\\`])([*_]{0,3})\\[(?:\\s*(?:' + FACE_WORD + ')\\s*[:=-]\\s*(\\p{L}[\\p{L}_ -]{0,29})[^\\p{L}\\p{N}\\[\\]\\n]{0,8}|([\\s:]*)('
-  + FACE_NAME + ')(?:[\\s,&/]+' + FACE_NAME + ')*[^\\p{L}\\p{N}\\[\\]\\n]{0,8})\\]\\2(?![(\\[:])([ \\t]?)', 'giu');
-const FACE_CODE = new RegExp('^`\\[\\s*(?:' + FACE_WORD + ')\\s*[:=-][^`]*\\]`$', 'i');
+// Models are not exact, so "[face: happy]", "**[mood: Happy 😊]**", "(face: sad)" and "[ happy]" are all marks. Only the name between brackets
+// without a space is one if this AI knows about its face. Code and links stay as they are. The same rules are in persona.py and in the app.
+const FACE_WORDS = Object.keys(FEEL).concat(`cheerful joyful joyous glad pleased delighted smiling smiles smile grinning grins upbeat friendly laughing laughs giggling giggles chuckling chuckles enthusiastic thrilled eager warm affectionate tender caring thankful teasing cheeky winking winks silly smug smirking smirks sly satisfied accomplished optimistic encouraging intrigued fascinated pensive contemplative reflective thinking considering concentrated serious attentive puzzled perplexed doubtful suspicious sceptical amazed astonished impressed apologetic sheepish empathetic compassionate supportive understanding gentle anxious uneasy concerned afraid frightened heartbroken sleepy exhausted frustrated irritated neutral relaxed peaceful serene`.split(/\s+/));
+const FACE_NAME = '(?:' + FACE_WORDS.join('|') + ')', FACE_WORD = 'face|feeling|mood|emotion|expression';
+const FACE_MARK = new RegExp('([*_`]{0,3})([\\[(<{【［]{1,3})\\s*[*_`]{0,3}\\s*(' + FACE_WORD + ')\\s*[*_`]{0,3}\\s*[:=：\\-]\\s*((?:[^\\[\\]()<>{}【】［］\\n]|[\\[(][^\\[\\]()\\n]{0,30}[\\])]){1,60})[\\])>}】］]{1,3}\\1(?!\\((?:https?:|mailto:|[/#.]))[ \\t]?', 'gi');
+const FACE_ALONE = new RegExp('(^|[^\\p{L}\\p{N}\\[\\]\\\\`])([*_]{0,3})[\\[【［]([\\s:：]*)(' + FACE_NAME + ')(?:[\\s,&/]+' + FACE_NAME + ')*[^\\p{L}\\p{N}\\[\\]\\n]{0,8}[\\]】］]\\2(?![(\\[:])[ \\t]?', 'giu');
+const FACE_CLOSING = new RegExp('[ \\t]?[\\[<]\\s*/\\s*(?:' + FACE_WORD + '|' + FACE_NAME + ')\\s*[\\]>]', 'gi');
+const FACE_HALF = new RegExp('\\s*(?:[*_`]{0,3}[\\[【［]{1,3}\\s*(?:' + FACE_WORD + ')\\s*[:=：\\-][^\\[\\]\\n`]{0,45}|(\\[{1,3}(?:\\s*(?:fac?|' + FACE_WORD + '))?))$', 'i');
+function faceSaid(open, word, said) {
+  const words = said.toLowerCase().match(/\p{L}+/gu) || [], known = words.find(w => FACE_WORDS.includes(w));
+  if (known || !/[\[【［]/.test(open)) return known;
+  return words.length === 1 || word.toLowerCase() === 'face' && words.length > 0 && words.length < 5 ? words.join(' ') : undefined;
+}
+// The sign for "this is the end", which some models write as text (persona.py has the same).
+const END_SIGN = /\s*(?:<\/s>|<\|(?:im_end|endoftext|eot_id|eom_id|end_of_text|end|return)\|>|<end_of_turn>|<eos>|<\uff5cend\u2581of\u2581sentence\uff5c>)\s*$/;
+function endSigns(text) {
+  for (let m; (m = text.match(END_SIGN)); text = text.slice(0, m.index))
+    if (m[0].trim() === '</s>' && text.split('<s>').length >= text.split('</s>').length) break;
+  return text;
+}
 function faceMarks(text, found) {
-  if (text.indexOf('[') < 0) return text;
+  if (!/[\[(<{【［]/.test(text)) return text;
   if (!face.known && /\[face:/i.test(text)) faceKnown();
-  let first = false;
-  const clean = part => { for (let had; had !== part;) { had = part; part = part.replace(FACE_MARK, (all, before, stars, said, pad, name) => {
-    if (name && !pad && !face.known) return all;
-    if (found) found((said || name).trim().toLowerCase()); return before; }); } return part; };
-  const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/);
-  const out = parts.map((p, i) => i % 2 ? (FACE_CODE.test(p) ? clean(p.slice(1, -1)) : p) : clean(p)).join('');
-  return out === text ? text : out.replace(/^\s+/, '');
+  let out = endSigns(text);
+  for (let i = 0; i < 4; i++) {
+    const code = [...out.matchAll(/```[\s\S]*?(?:```|$)|`[^`\n]+`/g)].map(m => [m.index, m.index + m[0].length]);
+    const inside = at => code.some(c => c[0] < at && at < c[1]);
+    let next = out.replace(FACE_MARK, (all, stars, open, word, said, at) => {
+      const feel = inside(at) ? undefined : faceSaid(open, word, said); if (!feel) return all;
+      if (found) found(feel); return ''; });
+    if (next === out) next = out.replace(FACE_ALONE, (all, before, stars, pad, name, at) => {
+      if (inside(at + before.length) || !pad && !face.known) return all;
+      if (found) found(name.toLowerCase()); return before; });
+    if (next === out) next = out.replace(FACE_CLOSING, (all, at) => inside(at) ? all : '');
+    if (next === out) break;
+    out = next.replace(/^\s+/, '');
+  }
+  const half = out.match(FACE_HALF);
+  if (half && (face.known || !half[1]) && out.slice(0, half.index).split('```').length % 2) out = out.slice(0, half.index);
+  return out;
 }
 function faceKnown() { face.known = true; try { localStorage.setItem('cairn-face-known', '1'); } catch (e) {} }
 try { face.known = !!localStorage.getItem('cairn-face-known'); } catch (e) {}
@@ -833,7 +859,7 @@ function faceTail(text) {
   const m = text.match(/[*_]{0,3}\[[^\[\]\n]{0,45}(\][*_]{0,3})?$/); if (!m) return text.length;
   const said = m[0].replace(/^[*_]*\[[\s:]*/, '').replace(/\][*_]*$/, '').toLowerCase(), word = (said.match(/^\p{L}*/u) || [''])[0];
   const could = n => word.length === said.length ? n.startsWith(word) : n === word;
-  return FACE_WORD.split('|').some(could) || Object.keys(FEEL).some(could) ? m.index : text.length;
+  return FACE_WORD.split('|').some(could) || FACE_WORDS.some(could) ? m.index : text.length;
 }
 function faceDo(what) { face.doing = what; if (what === 'talk') face.talk = performance.now(); }
 function facePart(tag, more) { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in more) e.setAttribute(k, more[k]); return e; }
@@ -1375,11 +1401,47 @@ const CACHE_WHY = {
 };
 let chatCache = null;
 const cachePct = (c) => c && c.told ? Math.round(100 * c.cached / c.told) + '%' : null;
+/* Shows an answer in another language below it. The chat stays as it is. */
+let trLangs;
+function translateButton(b) {
+  const btn = document.createElement('button');
+  btn.type = 'button'; btn.className = 'quiet'; btn.textContent = 'Translate';
+  let box;
+  const get = (k) => { try { return localStorage.getItem('noir-tl-' + k); } catch (e) { return null; } };
+  const run = async (to) => {
+    const text = box.querySelector('.trtext');
+    text.textContent = 'Translating\u2026';
+    try {
+      const r = await fetch('api/translator/write', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({text: faceMarks((MD_RAW && MD_RAW.get(b.body)) || b.body.innerText), to})});
+      const d = await r.json();
+      if (!r.ok) throw Error(d.error || 'That did not work.');
+      text.textContent = ''; text.lang = to; mdInto(text, d.text);
+    } catch (e) { text.textContent = e.message; }
+  };
+  btn.onclick = async () => {
+    if (box) { box.remove(); box = null; return; }
+    box = document.createElement('div'); box.className = 'trbox';
+    const pick = document.createElement('select'), text = document.createElement('div');
+    pick.setAttribute('aria-label', 'Translate into'); text.className = 'trtext'; text.dir = 'auto'; text.setAttribute('aria-live', 'polite');
+    box.append(pick, text); b.body.parentElement.appendChild(box);
+    const mine = box;
+    try { trLangs = trLangs || (await (await fetch('api/translator/view')).json()).languages; } catch (e) { text.textContent = 'That did not work.'; return; }
+    if (box !== mine) return;
+    for (const k in trLangs) pick.append(new Option(trLangs[k], k));
+    const own = (navigator.language || 'en').split('-')[0];
+    pick.value = get('into') || get('a') || (trLangs[own] ? own : 'en');
+    pick.onchange = () => { try { localStorage.setItem('noir-tl-into', pick.value); } catch (e) {} run(pick.value); };
+    run(pick.value);
+  };
+  return btn;
+}
 function replyActs(b) {
   let acts = b.body.parentElement.querySelector('.msg-acts');
   if (!acts) {
     acts = document.createElement('div'); acts.className = 'msg-acts';
     acts.appendChild(mdCopy(document.createElement('button'), () => (MD_RAW && MD_RAW.get(b.body)) || b.body.innerText));
+    acts.appendChild(translateButton(b));
     b.body.parentElement.appendChild(acts);
   }
   return acts;
