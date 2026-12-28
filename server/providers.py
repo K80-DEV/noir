@@ -41,6 +41,30 @@ MODEL_PROVIDERS = (
     ("custom", "Custom", "", False),
 )
 MODEL_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS)
+
+
+def _providers_off(username):
+    """The providers an account has turned off. Their keys and addresses are kept, but nothing is sent to them."""
+    try:
+        off = json.loads(get_setting("providers_off", "", username) or "[]")
+    except ValueError:
+        return []
+    return [p for p in off if p in MODEL_PROVIDER_IDS] if isinstance(off, list) else []
+
+
+def _provider_choices(username):
+    """What a page offers. One that is off stays in the list, or a page could not show where it is still chosen."""
+    off = _providers_off(_family_source(username)[0])
+    return [{"id": p[0], "name": p[1] + (" (off)" if p[0] in off else "")} for p in MODEL_PROVIDERS]
+
+
+def _service_key(username, provider, title):
+    """(key, None), or ("", why not), for what else uses the key of a model provider: pictures, speech, listening."""
+    source = _family_source(username)[0]
+    if provider in _providers_off(source):
+        return "", "%s is turned off in the settings" % title
+    key = str(get_setting("model_key_" + provider, "", source) or "")
+    return key, None if key else "there is no API key for %s" % title
 EMBED_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS if not p[3] and p[0] not in ("deepseek", "opencode"))  # these have no embeddings
 MODEL_KEY_PROVIDERS = tuple(p[0] for p in MODEL_PROVIDERS)  # every provider needs a key
 

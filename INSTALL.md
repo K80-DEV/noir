@@ -12,7 +12,7 @@ Take a release from its tag, because a tag does not change. The file is
 `updates/<version>/cairn.py`, and it needs nothing else next to it: the pages and the
 connectors are inside.
 ```bash
-V=0.8.9
+V=0.9
 curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v$V/updates/$V/cairn.py
 curl -fL https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v$V/updates/manifest.json
 sha256sum cairn.py        # has to be the sha256 in the manifest

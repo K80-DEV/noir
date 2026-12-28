@@ -95,6 +95,7 @@ HELP_BODIES = {
 "models": """
 <h2>Choose a model</h2>
 <p>Settings, AI model, sets the usual model for all chats. A chat can have its own: press the name of the model below the message field. Models that you use often go under <b>Model shortcuts</b>, and you can then pick them with one tap.</p>
+<p>To stop using a provider for a while, uncheck <b>Use this provider</b> there. Nothing is sent to it any more, also not for pictures or speech, and its models are not on offer. Its key, its address and your shortcuts stay for when you turn it on again. A chat that uses it says so and waits for another model; a task goes on with its <a href="help/tasks">backup models</a>.</p>
 <h2>Context limits</h2>
 <p>The context is what a model can read at once: your instructions, the chat, files and results of tools. Models differ a lot, so you can give a <b>provider</b> or a <b>single model</b> its own limit under Settings, AI model, Context limits. Write 256K, 1M or a number.</p>
 <ul>
@@ -105,6 +106,7 @@ HELP_BODIES = {
 <h2>Long chats</h2>
 <p>When a chat nearly fills the context, your model writes a summary of the older part. The summary and the newest messages go on. Nothing is deleted: you still see and can search every message. When this happens, and what the summary should contain, is under Settings, AI model, Long chats. <b>Shorten this chat now</b> in the tools menu of a chat does it at once.</p>
 <p>Pictures and videos are left out of that by default. The model that writes the summary gets a short note in their place, such as [Video: trip.mp4]. Your model has usually said what was in them, and without them the summary is faster and cheaper. The switches are in the same place.</p>
+<p>You can choose a model that writes the summary, and <b>models to try if it fails</b>. NOIR goes through them from top to bottom and ends with the model of the chat. If the first one runs at home and a backup does not, NOIR asks you before it may send chats there.</p>
 <h2>Spending limits</h2>
 <p>These are off unless you turn them on under Settings, AI model, Spending limits. You choose an amount for a day, for a month or both, and whether NOIR stops there or only tells you.</p>
 <ul>

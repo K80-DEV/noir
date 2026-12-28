@@ -293,6 +293,8 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
       <option value="custom">Custom (OpenAI-compatible URL)</option>
     </select>
   </div>
+  <label class="c"><input type="checkbox" id="providerOn" data-now checked onchange="providerSwitch(this)"><span>Use this provider<br><span class="hint">Off: nothing is sent to it, and its models are not on offer. Its key and address stay.</span></span></label>
+  <div class="status" id="providerOnStatus" role="status" style="margin-bottom:12px"></div>
   <div class="row" id="modelCustomRow" style="display:none"><label>Base URL</label><input id="model_custom" value="" placeholder="http://127.0.0.1:11434/v1" autocomplete="off"></div>
   <div class="hint" id="ollamaHint" style="display:none"><b>Ollama / LM Studio / llama.cpp — local models, no API key.</b> The Base URL above already points at Ollama on this machine; for a model server on another box use its LAN address, e.g. <i>http://192.0.2.10:11434/v1</i> (the /v1 is not optional), and make it listen on the LAN first — Ollama needs <i>OLLAMA_HOST=0.0.0.0</i>. Prove the wire before saving: from this box run <i>curl http://that-ip:11434/v1/models</i>; JSON back = wired. The API key box can stay empty (or type <i>none</i>; local servers ignore it either way). Then press <b>Load models</b> and pick from what you pulled. This door is owner-only by design — local URLs are refused for other accounts.</div>
   <div id="serverBox" style="display:none;margin:4px 0 14px">
@@ -521,6 +523,8 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <label class="c"><input type="checkbox" id="nb_early" checked><span>Sum up early, in the background<br><span class="hint">It starts after an answer, before the window is full, so you do not wait for it.</span></span></label>
   <div class="row"><label>Model for it</label><div id="cmpModel"></div></div>
   <p class="hint">Empty: the model of the chat. A small, fast one is often good enough.</p>
+  <div class="row"><label>If it fails, try</label><div id="cmpBackups"></div></div>
+  <p class="hint">One after the other. The model of the chat is always the last one.</p>
   <label class="c"><input type="checkbox" id="warm_up"><span>Let my own model server read ahead while I type<br><span class="hint">For Ollama, Strata, llama.cpp and other servers of your own. After a test of your server, NOIR decides this by itself. The answer starts sooner, and the server works a little more. It never happens with paid providers.</span></span></label>
   <h3 style="margin:18px 0 4px">Notebook</h3>
   <label class="c"><input type="checkbox" id="nb_on" checked><span>Keep a notebook for each chat<br><span class="hint">Facts, decisions, people, files and open tasks stay word for word, and your agent can look back at everything. <a href="help/notebook">How it works</a></span></span></label>
@@ -1740,6 +1744,7 @@ async function loadSettings() {
     const s = await r.json();
     document.getElementById('model').value = s.model || '';
     document.getElementById('model_provider').value = s.model_provider || 'featherless';
+    providersOff = s.providers_off || [];
     document.getElementById('model_custom').value = s.model_custom || '';
     document.getElementById('context_budget').value = s.context_budget || 262144;
     limitsLoad(s);
@@ -2686,8 +2691,29 @@ async function importArchive() {
 let modelKeyTouched = false;
 let v1KeyTouched = false;
 
+let providersOff = [];
+function providersShow() {
+  const sel = document.getElementById('model_provider');
+  for (const o of sel.options) { o.dataset.name = o.dataset.name || o.textContent; o.textContent = o.dataset.name + (providersOff.includes(o.value) ? ' (off)' : ''); }
+  document.getElementById('providerOn').checked = !providersOff.includes(sel.value);
+}
+async function providerSwitch(box) {
+  const prov = document.getElementById('model_provider').value, off = providersOff.filter(p => p !== prov);
+  if (!box.checked) off.push(prov);
+  box.disabled = true;
+  try {
+    const r = await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ providers_off: off }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'HTTP ' + r.status);
+    providersOff = off; taskState.providers = [];
+    setStatus('providerOnStatus', 'ok', box.checked ? 'On' : 'Off. Chats and tasks that use it need another model, or a backup model.');
+  } catch (e) { setStatus('providerOnStatus', 'warn', 'Not saved: ' + e.message); }
+  box.disabled = false;
+  providersShow();
+}
+
 function onModelProviderChange() {
   const prov = document.getElementById('model_provider').value;
+  providersShow();
   document.getElementById('modelCustomRow').style.display = (prov === 'custom' || prov === 'ollama') ? '' : 'none';
   document.getElementById('ollamaHint').style.display = (prov === 'ollama') ? '' : 'none';
   serverShow(prov === 'custom' || prov === 'ollama');
@@ -3217,7 +3243,7 @@ function secSetPage(name) {
 const secSaves = (c) => Array.from(c.querySelectorAll('button')).filter((b) => /^save( |$)/i.test(b.textContent.trim()));
 document.addEventListener('input', (ev) => {
   const c = ev.target.closest ? ev.target.closest('.card[data-sec]') : null;
-  if (c && ev.target.type !== 'file' && secSaves(c).length) c.classList.add('unsaved');
+  if (c && ev.target.type !== 'file' && !ev.target.hasAttribute('data-now') && secSaves(c).length) c.classList.add('unsaved');
 });
 document.addEventListener('click', (ev) => {
   const b = ev.target.closest ? ev.target.closest('button') : null, c = b && b.closest('.card[data-sec]');
@@ -3827,6 +3853,7 @@ async function showNotebook(s) {
   for (const k of ['tools', 'thinking']) document.getElementById('nb_' + k).value = n[k];
   if (!taskState.providers.length) { try { taskState.providers = (await (await fetch('api/tasks')).json()).providers || []; } catch (e) {} }
   const box = document.getElementById('cmpModel'); box.textContent = ''; box.appendChild(taskModelRow(s.compaction_model || null));
+  taskModelRows(document.getElementById('cmpBackups'), s.compaction_backups);
 }
 
 const COMPACT_KINDS = ['pictures', 'videos', 'files'];
@@ -3879,7 +3906,7 @@ function serverDraw(d) {
   if (d.step) serverTimer = setTimeout(serverShow, 1000);
 }
 
-async function saveCompactionCard() {
+async function saveCompactionCard(cloud) {
   try {
     const r = await fetch('api/settings', {
       method: 'POST',
@@ -3890,12 +3917,14 @@ async function saveCompactionCard() {
         compaction_media: COMPACT_KINDS.filter(k => document.getElementById('cm_' + k).checked),
         warm_up: document.getElementById('warm_up').checked,
         compaction_model: taskRefs(document.getElementById('cmpModel'))[0] || {},
+        compaction_backups: taskRefs(document.getElementById('cmpBackups')), cloud_ok: cloud === true,
         notebook: { on: document.getElementById('nb_on').checked, early: document.getElementById('nb_early').checked,
           tools: Math.round(+document.getElementById('nb_tools').value), thinking: Math.round(+document.getElementById('nb_thinking').value),
           steps: document.getElementById('nb_steps').value, result: Math.round(+document.getElementById('nb_result').value) }
       })
     });
     const d = r.ok ? {} : (await r.json().catch(() => ({})));
+    if (d.confirm === 'cloud_ok' && confirm(d.error + '\n\nAllow this?')) return saveCompactionCard(true);
     setStatus('compactionStatus', r.ok ? 'ok' : 'warn',
       r.ok ? '✓ Saved' : ('✗ ' + (d.error || ('Save failed (HTTP ' + r.status + ')'))));
   } catch (e) { setStatus('compactionStatus', 'warn', '✗ Save failed (network)'); }
@@ -3906,7 +3935,7 @@ async function resetCompactionCard() {
     const r = await fetch('api/settings', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ compaction_prompt: '', compaction_threshold: '', compaction_media: '', compaction_model: {}, notebook: null, warm_up: false })
+      body: JSON.stringify({ compaction_prompt: '', compaction_threshold: '', compaction_media: '', compaction_model: {}, compaction_backups: [], notebook: null, warm_up: false })
     });
     const d = r.ok ? {} : (await r.json().catch(() => ({})));
     if (r.ok) {

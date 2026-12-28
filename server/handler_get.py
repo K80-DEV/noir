@@ -554,6 +554,7 @@ class _GetRoutes:
             self._json(200, {
                 "model": get_setting("model", DEFAULT_MODEL, u["username"]),
                 "model_provider": spm,
+                "providers_off": _providers_off(_family_source(u["username"])[0]),
                 "model_key_set": bool(get_setting("model_key_" + spm, None, u["username"]) or ""),
                 "model_key_locked": _keys_locked(u["username"], "model_key_" + spm),
                 "signups": _signups() if u["username"] == DAEMON_OWNER else None,
@@ -593,6 +594,7 @@ class _GetRoutes:
                 "compaction_threshold": get_setting("compaction_threshold", "", u["username"]) or "",
                 "compaction_media": sorted(compact_media_for(u["username"])),
                 "compaction_model": json.loads(get_setting("compaction_model", "", u["username"]) or "{}"),
+                "compaction_backups": _task_saved_refs(get_setting("compaction_backups", "", u["username"])),
                 "notebook": _lg_options(u["username"]),
                 "web_face": get_setting("web_face", "", u["username"]) == "on",
                 "warm_up": get_setting("warm_up", "", u["username"]) == "on",
@@ -618,7 +620,7 @@ class _GetRoutes:
                              "audio_model": get_setting("audiogen_model", "", u["username"]),
                              "audio_voice": get_setting("audiogen_voice", "", u["username"]),
                              "audio_base": get_setting("audiogen_base", "", u["username"]),
-                             "services": {m: [{"id": k, "title": v[0], "models": list(v[-1]), "ready": bool(get_setting("model_key_" + k, "", _family_source(u["username"])[0])),
+                             "services": {m: [{"id": k, "title": v[0], "models": list(v[-1]), "ready": bool(_service_key(u["username"], k, v[0])[0]),
                                                "voices": {n: _say_voices(n) for n in v[-1]} if m == "audiogen" else {}} for k, v in _f17_services(m).items()]
                                           for m in ("imagegen", "audiogen")},
                              "media_key_set": bool(get_setting("model_key_media", "", u["username"])),

@@ -395,7 +395,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
             sp_list = []
         if not sp_list:
             sp_list = [sp_entry]
-    with os.fdopen(_tmp_fd, "wb") as _tmp_fh, zipfile.ZipFile(_tmp_fh, "w", zipfile.ZIP_DEFLATED) as z:
+    with os.fdopen(_tmp_fd, "wb") as _tmp_fh, zipfile.ZipFile(_tmp_fh, "w", zipfile.ZIP_DEFLATED, compresslevel=3) as z:
         z.writestr("manifest.json", json.dumps({
             "agora_export_version": NOIR_EXPORT_VERSION,
             "app_version": "NOIR v" + VERSION,
@@ -406,7 +406,8 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
         }))
         z.writestr("conversations.json", conv_json)
         for entry, fpath in media.items():
-            z.write(str(fpath), entry, zipfile.ZIP_STORED if only_id is not None else None)
+            # Pictures and videos are packed already: a second time takes long and saves nothing.
+            z.write(str(fpath), entry, zipfile.ZIP_STORED if only_id is not None or not entry.startswith("media/files/") else None)
         if only_id is None:
             for ns in mem_ns:
                 for name in mem_ns[ns]:

@@ -457,9 +457,9 @@ def _f17_resolved(modality, username):
         return base, key, "openai", model, None
     if mode != "current":
         service = _f17_services(modality)[mode]
-        key = str(get_setting("model_key_" + mode, "", _family_source(username)[0]) or "")
-        if not key:
-            return None, None, None, None, "no API key for %s - paste one in Settings > AI model" % service[0]
+        key, problem = _service_key(username, mode, service[0])
+        if problem:
+            return None, None, None, None, problem + " - see Settings > AI model"
         return service[1], key, "openai" if modality == "imagegen" else service[2], model or service[-1][0], None
     # current: reuse the chat provider door
     cfg, err = model_config(username)

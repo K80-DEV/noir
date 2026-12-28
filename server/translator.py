@@ -85,8 +85,8 @@ def _say_view(username, service, model):
     """The voices that NOIR knows for a model, and those the service lists."""
     if service in _SAY_CLOUD:
         title, base, how, models = _SAY_CLOUD[service]
-        key, model = get_setting("model_key_" + service, "", _family_source(username)[0]) or "", model or models[0]
-        problem = "" if key else "there is no API key for %s" % title
+        model = model or models[0]
+        key, problem = _service_key(username, service, title)
     elif service in ("current", "custom") and service == _f17_mode("audiogen", username):
         base, key, how, saved, problem = _f17_resolved("audiogen", username)
         model = model or saved or ""
@@ -262,9 +262,9 @@ def _tl_view(username):
     source = _family_source(username)[0]
     ears = _mt_ears(username)
     return {"options": _tl_options(username), "languages": _TL_LANGUAGES, "ears": ears, "meetings": _mt_options(username)[0]["ear"],
-            "providers": [{"id": p[0], "name": p[1]} for p in MODEL_PROVIDERS],
+            "providers": _provider_choices(username),
             "voices": [{"id": k, "title": v[0], "models": list(v[3]), "voices": {m: [{"id": n, "name": _SAY_NAMES.get(n, n)} for n in _say_voices(m)] for m in v[3]},
-                        "ready": bool(get_setting("model_key_" + k, "", source))} for k, v in _SAY_CLOUD.items()]}
+                        "ready": bool(_service_key(username, k, v[0])[0])} for k, v in _SAY_CLOUD.items()]}
 
 
 class _TlTools:
@@ -465,9 +465,9 @@ def _tl_post(h, u, path, query):
             title, base, how, models = _SAY_CLOUD.get(options["voice"], (None,) * 4)
             if title is None:
                 raise _MtError("No service is chosen that speaks.")
-            key = get_setting("model_key_" + options["voice"], "", _family_source(username)[0]) or ""
-            if not key:
-                raise _MtError("There is no API key for %s." % title)
+            key, problem = _service_key(username, options["voice"], title)
+            if problem:
+                raise _MtError(problem[0].upper() + problem[1:] + ".")
             sound, err = _say(how, base, key, options["say_model"] or models[0], options["speaker"], str(body.get("text") or "")[:4000])
             if err:
                 raise _MtError("%s: %s" % (title, err))

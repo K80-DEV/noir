@@ -644,6 +644,7 @@ fetch('api/me', {credentials: 'same-origin'}).then(function(r){ return r.json();
 // account default without a key: the 503 error card points at Settings.
 const f21Convs = new Map();
 let f21Acct = { provider: 'featherless', model: '' };
+let f21Off = [];  // providers that are turned off
 let f21Saved = [];  // saved_models from api/settings (ids only, never keys)
 const f21ProvNames = { featherless:'Featherless', openai:'OpenAI', openrouter:'OpenRouter', gemini:'Gemini', anthropic:'Anthropic', groq:'Groq', mistral:'Mistral', together:'Together', chutes:'Chutes', deepseek:'DeepSeek', qwen:'Qwen', opencode:'OpenCode Go', custom:'Custom' };
 function f21Parse(raw) { if (!raw) return null; try { const o = JSON.parse(raw); return (o && typeof o === 'object') ? o : null; } catch (e) { return null; } }
@@ -657,11 +658,11 @@ function f21Label() {
   lab.title = (own ? 'Only this chat: ' : 'Your usual model: ') + (f21ProvNames[prov] || prov) + (model ? ', ' + model : '');
 }
 async function f21Init() {
-  try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); if (s.web_face) faceKnown(); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Saved = Array.isArray(s.saved_models) ? s.saved_models : []; } } catch (e) {}
+  try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); if (s.web_face) faceKnown(); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Off = s.providers_off || []; f21Saved = (Array.isArray(s.saved_models) ? s.saved_models : []).filter((m) => !f21Off.includes(m.provider)); } } catch (e) {}
   const sel = $('cmProv');
   if (sel && !sel.options.length) {
     const d = document.createElement('option'); d.value = ''; d.textContent = 'account default'; sel.appendChild(d);
-    Object.keys(f21ProvNames).forEach((p) => { const o = document.createElement('option'); o.value = p; o.textContent = f21ProvNames[p]; sel.appendChild(o); });
+    Object.keys(f21ProvNames).filter((p) => !f21Off.includes(p)).forEach((p) => { const o = document.createElement('option'); o.value = p; o.textContent = f21ProvNames[p]; sel.appendChild(o); });
   }
   cmSuggest();
   f21Label();

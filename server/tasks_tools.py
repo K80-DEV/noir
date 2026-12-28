@@ -35,7 +35,7 @@ def _u46_list_core(u):
                else "system-local (" + (time.strftime("%Z") or "?") + ")")
     return 200, {"tasks": out, "ha": _ha_on(), "tz": zn, "tz_display": tz_disp, "zone": zn or _server_zone_name(),
                  "backups": _task_saved_refs(get_setting("task_backups", "", u["username"])),
-                 "providers": [{"id": p[0], "name": p[1]} for p in MODEL_PROVIDERS],
+                 "providers": _provider_choices(u["username"]),
                  "now_local": nowl.strftime("%Y-%m-%d %H:%M %Z").strip()}
 def _u46_post_core(u, body):
     """Pure core: exact _f18_api_post validations + writes, in the

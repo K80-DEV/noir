@@ -1,4 +1,5 @@
 """The notebook of a long chat: what stays word for word, looking back, and summing up early."""
+import contextlib
 import json
 import time
 import unittest
@@ -141,6 +142,70 @@ class NotebookTest(unittest.TestCase):
         self.assertEqual(self.request("/api/settings", cookie=cookie, body={"compaction_model": {"provider": "openai", "model": "small"}})[0], 200)
         _, asked = self.fold(self.chat())
         self.assertEqual((asked[0][0]["provider"], asked[0][1]["model"]), ("openai", "small"))
+
+    def test_if_it_fails_the_next_model_on_the_list_does_it(self):
+        noir, cookie = self.noir, self.login("owner")
+        for key in ("compaction_model", "compaction_backups", "compaction_cloud_backups", "providers_off", "model_custom", "model_key_groq"):
+            self.addCleanup(noir.set_setting, key, "", "owner")
+        save = lambda **b: self.request("/api/settings", cookie=cookie, body=b)
+        noir.set_setting("model_key_openai", "k", "owner")
+        noir.set_setting("model_key_groq", "k", "owner")
+        noir.set_setting("model_custom", "http://127.0.0.1:9/v1", "owner")
+        self.assertEqual(save(compaction_backups=[{"provider": "nobody", "model": "x"}])[0], 400)
+        backups = [{"provider": "groq", "model": "two"}, {"provider": "openai", "model": "three"}]
+        self.assertEqual(save(compaction_model={"provider": "openai", "model": "one"}, compaction_backups=backups)[0], 200)
+        self.assertEqual(self.request("/api/settings", cookie=cookie)[1]["compaction_backups"], backups)
+        chat = {"provider": "custom", "model": "home", "base": "http://127.0.0.1:9/v1", "native": False}
+
+        def fold(*broken, prior="Older."):
+            asked, told, conv = [], [], self.chat()
+
+            def ask(cfg, *a, **k):
+                asked.append(cfg["model"])
+                if cfg["model"] in broken:
+                    raise noir.urllib.error.HTTPError("http://x", 400, "no", {}, None)
+                return contextlib.nullcontext()
+            rows = [{"role": r["role"], "content": r["content"], "_mid": r["id"]} for r in self.rows(conv)]
+            with patch.object(noir, "build_model_request", lambda c, payload: None), patch.object(noir, "_provider_urlopen", ask), \
+                    patch.object(noir, "_p1h_read", lambda *a: json.dumps({"choices": [{"message": {"content": "Sum."}}]})):
+                return noir.run_compaction(conv, rows, chat, status=told.append, username="owner", prior_summary=prior), asked, told, len(self.rows(conv))
+        self.assertEqual(fold()[1], ["one"])
+        text, asked, told, left = fold("one", "two")
+        self.assertEqual((text, asked), ("Sum.", ["one", "two", "three"]))
+        self.assertIn("two could not sum up. Trying three...", told)
+        text, asked, _, all_there = fold("one", "two", "three", "home")
+        self.assertEqual((text, asked), ("", ["one", "two", "three", "home"]))
+        self.assertGreater(all_there, left)
+        # One that is turned off is passed over.
+        self.assertEqual(save(providers_off=["groq"])[0], 200)
+        self.assertEqual(fold("one")[1], ["one", "three"])
+        # A local model does not hand the chat to the cloud unasked.
+        self.assertEqual(save(compaction_model={"provider": "custom", "model": "small"})[0], 200)
+        self.assertEqual(fold("small")[1], ["small", "home"])
+        status, answer = save(compaction_backups=backups)[:2]
+        self.assertEqual((status, answer["confirm"]), (409, "cloud_ok"))
+        self.assertEqual(save(compaction_backups=backups, cloud_ok=True)[0], 200)
+        self.assertEqual(fold("small")[1], ["small", "three"])
+
+    def test_a_provider_that_is_turned_off_gets_nothing(self):
+        noir, cookie = self.noir, self.login("owner")
+        self.addCleanup(noir.set_setting, "providers_off", "", "owner")
+        noir.set_setting("model_key_openai", "k", "owner")
+        ref = {"provider": "openai", "model": "m"}
+        self.assertTrue(noir.model_config("owner", override=ref)[0])
+        for wrong in (["nobody"], "openai", [1]):
+            self.assertEqual(self.request("/api/settings", cookie=cookie, body={"providers_off": wrong})[0], 400)
+        self.assertEqual(self.request("/api/settings", cookie=cookie, body={"providers_off": ["openai"]})[0], 200)
+        self.assertEqual(self.request("/api/settings", cookie=cookie)[1]["providers_off"], ["openai"])
+        cfg, why = noir.model_config("owner", override=ref)
+        self.assertIsNone(cfg)
+        self.assertIn("OpenAI is turned off", why)
+        self.assertEqual(noir._service_key("owner", "openai", "OpenAI")[0], "")
+        self.assertIn({"id": "openai", "name": "OpenAI (off)"}, self.request("/api/tasks", cookie=cookie)[1]["providers"])
+        self.assertEqual(noir.get_setting("model_key_openai", "", "owner"), "k")
+        self.assertNotIn("providers_off", noir._NOIR_SAFE_SETTINGS)
+        self.assertEqual(self.request("/api/settings", cookie=cookie, body={"providers_off": []})[0], 200)
+        self.assertTrue(noir.model_config("owner", override=ref)[0])
 
     def test_early_and_nobody_does_it_twice(self):
         noir, conv = self.noir, self.chat(40, "word " * 400)

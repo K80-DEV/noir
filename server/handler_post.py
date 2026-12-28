@@ -281,7 +281,7 @@ class _PostRoutes:
             # precondition; rows are self-scoped by u["username"] and the
             # summarizer runs on that user's own model + key. The status
             # check inside the compaction block below stays as depth.
-            if any(k in body for k in ("compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "notebook")):
+            if any(k in body for k in ("compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "compaction_backups", "notebook")):
                 if u["status"] != "active":
                     self._json(403, {"error": "account is not active"})
                     return
@@ -631,6 +631,12 @@ class _PostRoutes:
             if "model_provider" in body:
                 mp2 = str(body["model_provider"] or "").strip()
                 muts.append(("model_provider", mp2 if mp2 in MODEL_PROVIDER_IDS else "featherless", u["username"]))
+            if "providers_off" in body:
+                off = body["providers_off"]
+                if not isinstance(off, list) or any(p not in MODEL_PROVIDER_IDS for p in off):
+                    self._json(400, {"error": "providers_off must be a list of known providers"})
+                    return
+                muts.append(("providers_off", json.dumps([p for p in MODEL_PROVIDER_IDS if p in off]) if off else "", u["username"]))
             if "model_key" in body:
                 # Overlay read, same contract as search_key above.
                 kprov = _tv23_pend("model_provider", "featherless") or "featherless"
@@ -763,7 +769,7 @@ class _PostRoutes:
             # this is self-scoped by construction, and the compaction call
             # already runs on that user's own model config + key (their
             # budget, their summary). Supersedes the older a/o-only ruling.
-            if any(k in body for k in ("compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "notebook")):
+            if any(k in body for k in ("compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "compaction_backups", "notebook")):
                 if u["status"] != "active":
                     self._json(403, {"error": "account is not active"})
                     return
@@ -798,6 +804,21 @@ class _PostRoutes:
                         return
                     cm = {k: cm[k].strip() for k in ("provider", "model") if cm.get(k)} if (cm.get("model") or "").strip() else {}
                     muts.append(("compaction_model", json.dumps(cm) if cm else "", u["username"]))
+                if "compaction_backups" in body:
+                    try:
+                        refs = _task_refs(body["compaction_backups"] or [])
+                    except (ValueError, TypeError) as err:
+                        self._json(400, {"error": str(err)})
+                        return
+                    if refs and get_setting("compaction_cloud_backups", "", u["username"]) != "1":
+                        chosen = _tv23_pend("compaction_model", "")
+                        if body.get("cloud_ok") is True:
+                            muts.append(("compaction_cloud_backups", "1", u["username"]))
+                        elif _compaction_leaves_home(u["username"], json.loads(chosen or "{}"), refs):
+                            self._json(409, {"error": "The model that sums up runs locally and a backup runs in the cloud. If the backup takes over,"
+                                                      " the older part of the chat is sent to that provider.", "confirm": "cloud_ok"})
+                            return
+                    muts.append(("compaction_backups", json.dumps(refs) if refs else "", u["username"]))
                 if "notebook" in body:
                     nb = _lg_clean(body["notebook"], _lg_options(u["username"])) if body["notebook"] else {}
                     if nb is None:

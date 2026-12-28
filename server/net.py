@@ -141,7 +141,7 @@ _NOIR_SAFE_SETTINGS = frozenset({
     "audiogen_mode", "audiogen_model", "audiogen_voice",
     "embed_model", "conv_search", "conv_sim_min",
     "mcp_servers",
-    "compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "notebook", "web_face", "warm_up", "context_budget", "model_limits",
+    "compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "compaction_backups", "notebook", "web_face", "warm_up", "context_budget", "model_limits",
     "custom_instructions", "google_client_id",
     "imagegen_cf_account", "imagegen_kind", "imagegen_mode",
     "imagegen_model", "imagegen_size", "logs_level", "logs_retention",
@@ -319,6 +319,8 @@ def model_config(username, override=None):
             _f21_model = _f21_m.strip()[:200]
     meta = [p for p in MODEL_PROVIDERS if p[0] == prov][0]
     name, base, native = meta[1], meta[2], meta[3]
+    if prov in _providers_off(username):
+        return None, name + " is turned off — turn it on in Settings, Model, or choose another model"
     if prov in ("custom", "ollama"):
         # Ollama (local): Custom's sibling with a working default base, so a
         # same-box Ollama needs zero typing; an edited Base URL (LAN model

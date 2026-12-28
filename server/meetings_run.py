@@ -260,7 +260,7 @@ def _mt_ears(username):
         if not _mt_has("whisper"):
             local.append({"id": "whisper:" + _MT_MODELS["whisper"][2][0][0], "title": _MT_MODELS["whisper"][0], "note": _MT_MODELS["whisper"][1],
                           "ready": False, "size": _MT_MODELS["whisper"][2][0][2], "load": "whisper"})
-    cloud = [{"id": "cloud:" + k, "title": t, "models": list(models), "ready": bool(get_setting("model_key_" + k, "", source)),
+    cloud = [{"id": "cloud:" + k, "title": t, "models": list(models), "ready": bool(_service_key(username, k, t)[0]),
               "voices": _mt_hearing(k, models[0])[0] == "speakers"} for k, (t, _, models) in _MT_CLOUD.items()]
     return {"local": local, "cloud": cloud, "own": bool(get_setting("model_key_meetings", "", username))}
 
@@ -295,9 +295,10 @@ class _MtEar:
             else:
                 title, self.base, models = _MT_CLOUD[name]
                 self.model = options["model"] or models[0]
-                self.title, self.key = "%s %s" % (title, self.model), get_setting("model_key_" + name, "", _family_source(username)[0]) or ""
-                if not self.key:
-                    raise _MtError("There is no API key for %s." % title)
+                self.title = "%s %s" % (title, self.model)
+                self.key, problem = _service_key(username, name, title)
+                if problem:
+                    raise _MtError(problem[0].upper() + problem[1:] + ".")
             self.service = name
             hearing, minutes = _mt_hearing(name, self.model)
             self.speaks, self.times = hearing == "speakers", minutes if hearing != "text" else None
