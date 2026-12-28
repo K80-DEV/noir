@@ -47,7 +47,7 @@ def _json(data):
         return {}
 
 
-# ---------------------------------------------------------------- sign-in ----
+# sign-in ----
 def sign_in(base, trusted="", pin=""):
     """(page for the browser, token). Nextcloud makes an app password when the user agrees on that page."""
     status, _, data = _call("POST", base + "/index.php/login/v2", {}, b"", trusted, pin)
@@ -71,7 +71,7 @@ def signed_in(base, token, trusted="", pin=""):
     raise AwayError("the sign-in did not work (HTTP %d)" % status)
 
 
-# ---------------------------------------------------------------- files ----
+# files ----
 class Cloud:
     def __init__(self, base, login, password, uid="", trusted="", pin=""):
         self.base, self.trusted, self.pin, self.uid = base, trusted, pin, uid

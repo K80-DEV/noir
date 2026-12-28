@@ -83,6 +83,8 @@ class CopyTest(unittest.TestCase):
         subprocess.run([sys.executable, "-W", "ignore", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])['_ha_forget'](sys.argv[2])",
                         str(a.code), str(pair.root / "older.db")], env=a.env, check=True, capture_output=True, timeout=30)
         shutil.copy(pair.root / "older.db", a.state / "conversations.db")
+        for end in ("-wal", "-shm"):          # as ROLLBACK.txt says: the log belongs to the replaced file
+            (a.state / ("conversations.db" + end)).unlink(missing_ok=True)
         a.start()
         pair.until(lambda: b.sql("SELECT count(*) FROM messages") == [(4,)])
         pair.until(lambda: a.ha()["contact"] and b.ha()["contact"])

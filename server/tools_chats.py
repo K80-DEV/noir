@@ -1,7 +1,7 @@
 # Reading other chats. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# U51 (patch68): CONVERSATION BROWSING PARITY (Agora RagToolProvider).
+# CONVERSATION BROWSING PARITY (Agora RagToolProvider).
 # recall = search; these two close the drill-down gap Agora has and NOIR
 # lacked: list_conversations (paged browse, newest-first) and
 # read_conversation (paged linear transcript, user/assistant only).
@@ -38,7 +38,7 @@ def _tool_list_conversations(args: dict, username=None) -> str:
     except (TypeError, ValueError):
         limit = LISTCONV_DEFAULT_LIMIT
     offset = _page_offset(args.get("offset"))
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         total = db.execute("SELECT count(*) FROM conversations WHERE user_id=?",
                            (username,)).fetchone()[0]
         rows = db.execute(
@@ -69,7 +69,7 @@ def _tool_read_conversation(args: dict, username=None) -> str:
     except (TypeError, ValueError):
         limit = READCONV_DEFAULT_LIMIT
     offset = _page_offset(args.get("offset"))
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         crow = db.execute("SELECT title FROM conversations WHERE id=? AND user_id=?",
                           (cid, username)).fetchone()
         if crow is None:

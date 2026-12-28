@@ -1,8 +1,8 @@
 # Scheduled tasks. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── F18 · Scheduled Tasks ─────────────────────────────────────────────
+# ─── Scheduled Tasks ─────────────────────────────────────────────
 # Cron for the daemon, because "check the logs every morning" should not
-# be a human job. Design canon: MaraDen/f18-cron-design-20260922.md.
+# be a human job.
 # One tick thread, 5-field stdlib matcher, per-task conversation, real
 # agent turns with the owner's model and the owner's tools. The scheduler
 # thread owns its imports — the core binds Event/Lock/Thread but never
@@ -21,15 +21,15 @@ F18_TICK_SECONDS = 20
 F18_MAX_TASKS = 100
 F18_RESULT_CHARS = 400
 F18_CATCHUP_CAP = 120          # minutes; a VM suspend must not cause a firehose
-F18_MAX_PARALLEL = 4           # V16: bounded worker pool for model calls
-F18_LEASE_SECS = 900           # V16: fire lease; report sketched 600, agent loops with tool chains legitimately exceed 10 min — expiry is recoverable either way
-_f18_pool = None               # V16: ThreadPoolExecutor, created in _f18_start
-_f18_inflight = {}             # V16: task_id -> True while a worker owns it
+F18_MAX_PARALLEL = 4           # Bounded worker pool for model calls
+F18_LEASE_SECS = 900           # Fire lease; report sketched 600, agent loops with tool chains legitimately exceed 10 min — expiry is recoverable either way
+_f18_pool = None               # ThreadPoolExecutor, created in _f18_start
+_f18_inflight = {}             # task_id -> True while a worker owns it
 _f18_inflight_lock = _f18_threading.Lock()
-_f18_migrated = False          # V16: column migration once per process
+_f18_migrated = False          # Column migration once per process
 _f18_last_min = None           # minute latch, owned by the scheduler thread
 def _f18_zone(username):
-    """F23: the user's IANA zone from settings ("" / bad name = system-
+    """The user's IANA zone from settings ("" / bad name = system-
     local, i.e. None). A typo degrades to system-local with one log line -
     it must never stop the scheduler. Settings POST validates properly;
     this is the belt under the belt."""
@@ -39,12 +39,12 @@ def _f18_zone(username):
     try:
         return _f18_zi(z)
     except Exception:
-        log.warning("F23: unknown timezone %r for %s - using system-local", z, username)
+        log.warning("unknown timezone %r for %s - using system-local", z, username)
         return None
 def _f18_local(dt_naive, username):
     """Interpret dt_naive as SYSTEM-LOCAL wall time and return the same
     instant in the user's zone (naive, ready for cron match + stamping).
-    No zone set = returned unchanged - F18 v1 behavior preserved exactly.
+    No zone set = returned unchanged - v1 behavior preserved exactly.
     DST rides on zoneinfo: spring-forward minutes are never produced, and
     fall-back minutes repeat once (the minute latch eats the repeat)."""
     z = _f18_zone(username)
@@ -57,7 +57,7 @@ def _f18_local(dt_naive, username):
 
 
 def _f18_wall_to_epoch(stamp_str, username):
-    """V16 backfill: interpret legacy 'YYYY-MM-DDTHH:MM' (owner wall time)
+    """Backfill: interpret legacy 'YYYY-MM-DDTHH:MM' (owner wall time)
     as a UTC epoch. Best effort: owner zone first (fold=0), then system
     local. None = unparseable (that task's latch simply starts fresh)."""
     try:
@@ -74,7 +74,7 @@ def _f18_wall_to_epoch(stamp_str, username):
 
 
 def _f18_wall_info(m_utc, username):
-    """V16: for a UTC-aware minute instant, return (owner-naive wall minute,
+    """For a UTC-aware minute instant, return (owner-naive wall minute,
     occurrence, gap). occurrence is 'second' when this wall minute already
     happened one real hour ago (fall-back repeat), 'first' when it will
     repeat in an hour, else 'normal'. gap=True when the owner's zone
@@ -100,7 +100,7 @@ def _f18_wall_info(m_utc, username):
 
 
 def _f18_eligible(t, m_utc):
-    """V16: the wall minute (naive dt) DUE for task t at UTC instant m_utc,
+    """The wall minute (naive dt) DUE for task t at UTC instant m_utc,
     honoring the task's explicit DST policies; None = not due.
     dst_missing 'skip' (default): nonexistent minutes never fire — exactly
     the old implicit behavior. 'move': a minute skipped by spring-forward
@@ -138,7 +138,7 @@ def _f18_ensure_tasks(db):
     global _f18_migrated
     if _f18_migrated:
         return
-    # V16: UTC latch + fire lease + explicit DST policy. Once per process —
+    # UTC latch + fire lease + explicit DST policy. Once per process —
     # _add_col ALTERs take the write lock, they must not ride every tick.
     # Defaults byte-preserve the effective pre-V16 behavior (spring-forward
     # skip; fall-back fires first occurrence only).
@@ -160,7 +160,7 @@ def _f18_ensure_tasks(db):
         _f18_migrated = True
     except Exception:
         db.rollback()
-        log.exception("F18: V16 column migration failed; scheduler cannot claim safely (tick errors are logged and retried)")
+        log.exception("V16 column migration failed; scheduler cannot claim safely (tick errors are logged and retried)")
         return
     # one-time backfill: legacy wall-string latch -> UTC epoch, best effort.
     try:
@@ -305,9 +305,9 @@ def _server_zone_name():
 
 def _f18_cron_field(spec, lo, hi):
     """One cron field -> set of ints, or None if invalid.
-    Supports: *  N  A-B  */n  A-B/n  comma lists. No MON/JAN names in v1."""
+    Supports: * N A-B */n A-B/n comma lists. No MON/JAN names in v1."""
     if not isinstance(spec, str) or not spec or len(spec) > 256:
-        return None   # P1-F/O (round-5 Finding O): bound the comma list too
+        return None   # Bound the comma list too
     out = set()
     for part in spec.split(","):
         part = part.strip()
@@ -334,8 +334,8 @@ def _f18_cron_field(spec, lo, hi):
         else:
             return None
         if a > b or a < lo or b > hi:
-            return None   # P1-F/O (round-5 Finding O): int() is arbitrary
-                          # precision; range() would expand b-a iterations
+            return None   # Int is arbitrary
+                          # precision; range would expand b-a iterations
                           # before the lo<=v<=hi filter could discard them.
                           # Out-of-range bounds are typos anyway -> reject.
         for v in range(a, b + 1, step):
@@ -420,7 +420,7 @@ def _f18_task_turn(t, between=None):
     name = t["name"]
     now = time.time()
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT id FROM conversations WHERE id=? AND user_id=?",
                              (conv_id, owner)).fetchone() if conv_id else None
             if row is None:
@@ -434,7 +434,7 @@ def _f18_task_turn(t, between=None):
             db.row_factory = sqlite3.Row
             history = db.execute(
                 "SELECT id, role, content, attachments, stopped FROM messages "
-                "WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # F28/C1 + U37a
+                "WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
@@ -442,12 +442,12 @@ def _f18_task_turn(t, between=None):
         cfg = next((c for _, c, _ in models if c), None)
         if cfg is None:
             return False, "model unavailable: " + (models[0][2] or "?"), conv_id
-        # P1-A/C1 (audit): the task runs at its CREATOR's privilege via
+        # The task runs at its CREATOR's privilege via
         # the same fence chat uses. An admin's task on an owner instance
         # is brain-only; a vanished principal fails closed (no row = no
         # tools). Scheduled turns never mint power the creator lacks.
         _tu = registry_get_user(owner)
-        # P1-C/F7 (round-2 audit): "row exists" is not "account is active" -
+        # "row exists" is not "account is active" -
         # a DEPROVISIONED admin is not a vanished principal, they are a fired
         # one. Tools (and by the tick gate below, the whole turn) require an
         # ACTIVE account, same bar as the interactive _need_user path.
@@ -466,7 +466,7 @@ def _f18_task_turn(t, between=None):
             t, msgs, models, errs, between or (lambda: None), send_event=_sink, allow_tools=_tallow, tool_names=tools,
             conv_id=conv_id, files_sink=files, usage=usage)
         t["last_model"], t["tools"] = used, len(tool_log)
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             if text:
                 db.execute(
                     "INSERT INTO messages (id, conv_id, role, content, reasoning, tool_calls, stopped, ts, attachments, usage) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -484,7 +484,7 @@ def _f18_task_turn(t, between=None):
             res += " | tools: " + ",".join((x.get("name") or "?") for x in tool_log)[:120]
         return (bool(text) and not errs), res[:F18_RESULT_CHARS], conv_id
     except Exception as e:
-        log.exception("F18 task fire failed")
+        log.exception("task fire failed")
         return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180], conv_id
 
 
@@ -492,7 +492,7 @@ def _task_due(t, m_epoch):
     """The minute that names this run. A one-time task that starts late keeps the minute it was planned for."""
     return t["run_at"] // 60 * 60.0 if t.get("run_at") else m_epoch
 def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
-    """Fire + record (V16: runs in the worker pool, NOT in the tick
+    """Fire + record (runs in the worker pool, NOT in the tick
     connection). The tick already latched + leased this fire (claim before
     effect), so a crash after the model call cannot refire the same due
     minute — the idempotency unit is (task_id, floored due UTC minute).
@@ -502,7 +502,7 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
     t0 = time.time()
     ok = False
     conv_id = t.get("conv_id") or ""
-    # V16: re-check the account between claim and effect — an account
+    # Re-check the account between claim and effect — an account
     # paused in that window releases the fire without any model call.
     _tou = registry_get_user(t["owner"])
     if not _tou or _tou["status"] != "active":
@@ -511,12 +511,12 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
         def _longer():
             # Each model gets the whole lease.
             if lease_token is not None:
-                with sqlite3.connect(DB_PATH) as db:
+                with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                     db.execute("UPDATE tasks SET lease_until=? WHERE id=? AND lease_token=?",
                                (time.time() + F18_LEASE_SECS, t["id"], lease_token))
         ok, result, conv_id = _f18_task_turn(t, _longer)
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("UPDATE tasks SET last_model=?, enabled=CASE WHEN run_at IS NULL OR run_at IS NOT ? THEN enabled ELSE 0 END"
                        " WHERE id=?", (t.get("last_model"), t.get("run_at") if m_epoch is not None else -1, t["id"]))
             if m_epoch is not None:
@@ -530,7 +530,7 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
                            (conv_id, stamp, result, time.time(), t["id"], lease_token))
             db.commit()
     except Exception:
-        log.exception("F18 failed to record task outcome")
+        log.exception("failed to record task outcome")
     try:
         log_event(t["owner"], "task.fire", task_id=t["id"], name=t["name"],
                   ok=1 if ok else 0, duration_ms=int((time.time() - t0) * 1000))
@@ -540,18 +540,18 @@ def _f18_run_task(t, stamp, m_epoch=None, lease_token=None):
 
 
 def _f18_worker(t, stamp, m_epoch, lease_token):
-    """V16: pool entry point. Owns the in-flight slot for the whole run."""
+    """Pool entry point. Owns the in-flight slot for the whole run."""
     try:
         _f18_run_task(t, stamp, m_epoch, lease_token)
     except Exception:
-        log.exception("F18 worker failed for task %r", t.get("id"))
+        log.exception("worker failed for task %r", t.get("id"))
     finally:
         with _f18_inflight_lock:
             _f18_inflight.pop(t["id"], None)
 
 
 def _f18_tick(now=None):
-    """One scheduler pass (V16). Due instants are UTC minutes; per-task wall
+    """One scheduler pass. Due instants are UTC minutes; per-task wall
     conversion + the task's explicit DST policy decide eligibility. Each due
     fire is CLAIMED in one short BEGIN IMMEDIATE transaction (latch + lease
     written BEFORE any model work), then handed to a bounded worker pool —
@@ -569,7 +569,7 @@ def _f18_tick(now=None):
     if gap <= 0:
         return []
     if gap > F18_CATCHUP_CAP:
-        log.warning("F18: %d-minute gap (suspend?), firing only the current minute", gap)
+        log.warning("%d-minute gap (suspend?), firing only the current minute", gap)
         _f18_last_min = now_dt - _f18_td(minutes=1)
         gap = 1
     fired = []
@@ -578,9 +578,9 @@ def _f18_tick(now=None):
              "last_fire", "last_result", "last_ts", "created_at",
              "last_fire_utc", "lease_until", "lease_token", "dst_missing", "dst_repeat",
              "model", "backups", "runs_on", "run_at", "wait_minutes", "ha")
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _f18_ensure_tasks(db)
-        # V16 fairness under the 8-per-minute claim cap: oldest latch first,
+        # Fairness under the 8-per-minute claim cap: oldest latch first,
         # never-fired (NULL) tops the queue (SQLite ASC puts NULL first) -
         # without this an always-due 9th task would starve forever.
         rows = [dict(zip(_cols, r)) for r in db.execute(
@@ -601,14 +601,14 @@ def _f18_tick(now=None):
             with _f18_inflight_lock:
                 if t["id"] in _f18_inflight:
                     continue   # a live run of THIS task suppresses refire (lease is the crash twin)
-            # P1-C/F7 (round-2 audit) kept: a task belongs to an ACCOUNT;
+            # Kept: a task belongs to an ACCOUNT;
             # when that account is not active its agent stops talking to
             # model providers entirely.
             _tou = registry_get_user(t["owner"])
             if not _tou or _tou["status"] != "active":
                 if t["owner"] not in _f18_skip_logged:
                     _f18_skip_logged.add(t["owner"])
-                    log.warning("F18: tasks held - %r is not an active account", t["owner"])
+                    log.warning("tasks held - %r is not an active account", t["owner"])
                 continue
             if (t["last_fire_utc"] or 0) >= m_epoch:
                 continue       # UTC latch: this due minute is spent; a crash cannot refire it
@@ -627,7 +627,7 @@ def _f18_tick(now=None):
         due = due[:8]          # one short claim txn stays short (report's limit=8)
         token = str(uuid.uuid4())
         claimed = []
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
                 for (t, lm) in due:
@@ -646,7 +646,7 @@ def _f18_tick(now=None):
                 db.commit()
             except Exception:
                 db.rollback()
-                log.exception("F18 claim txn failed (minute skipped; future minutes retry)")
+                log.exception("claim txn failed (minute skipped; future minutes retry)")
                 continue
         for (t, lm) in claimed:
             lstamp = lm.strftime("%Y-%m-%dT%H:%M")  # owner wall stamp — UI contract unchanged
@@ -662,7 +662,7 @@ def _f18_tick(now=None):
             except Exception:
                 with _f18_inflight_lock:
                     _f18_inflight.pop(t["id"], None)
-                log.exception("F18 submit failed; lease expires, minute stays spent (recoverable)")
+                log.exception("submit failed; lease expires, minute stays spent (recoverable)")
             fired.append({"id": t["id"], "stamp": lstamp, "pending": True})
     _f18_last_min = now_dt
     return fired
@@ -677,7 +677,7 @@ def _f18_loop():
                 if _ha_runs_jobs():
                     _u44_tick()
             except Exception:
-                log.exception("U44 loop tick failed (continuing)")
+                log.exception("loop tick failed (continuing)")
             if time.monotonic() < after:
                 continue
         after = time.monotonic() + F18_TICK_SECONDS
@@ -686,7 +686,7 @@ def _f18_loop():
             if _ha_runs_jobs():
                 _f18_tick()
         except Exception:
-            log.exception("F18 scheduler tick failed (continuing)")
+            log.exception("scheduler tick failed (continuing)")
         try:
             _f22_auto_tick()
         except Exception:
@@ -702,29 +702,29 @@ def _f18_loop():
         if not _ha_runs_jobs():
             continue
         try:
-            _u44_tick()  # PATCH61/U44: conversation loops (own fence, same thread)
+            _u44_tick()  # Conversation loops (own fence, same thread)
         except Exception:
-            log.exception("U44 loop tick failed (continuing)")
+            log.exception("loop tick failed (continuing)")
         try:
-            _p1c_session_purge()  # P1-C/N7: hourly, self-gated, idempotent
+            _p1c_session_purge()  # Hourly, self-gated, idempotent
         except Exception:
             log.debug("session purge skipped", exc_info=True)
 
 
 def _f18_start():
-    """Armed from main(). A scheduler that cannot start must never kill boot."""
+    """Armed from main. A scheduler that cannot start must never kill boot."""
     global _f18_pool
     try:
         if _f18_pool is None:
             _f18_pool = _f18_Pool(max_workers=F18_MAX_PARALLEL, thread_name_prefix="f18-task")
         _f18_threading.Thread(target=_f18_loop, daemon=True, name="f18-scheduler").start()
-        log.info("F18 scheduler armed (tick %ss, host tz %s, per-user zones %s)",
+        log.info("scheduler armed (tick %ss, host tz %s, per-user zones %s)",
                  F18_TICK_SECONDS, time.strftime("%Z") or "local",
                  "on" if _f18_zi else "unavailable (zoneinfo missing)")
-        _u44_start(_f18_pool)  # PATCH61/U44: loops share this thread + pool
+        _u44_start(_f18_pool)  # Loops share this thread + pool
     except Exception:
-        log.exception("F18 scheduler failed to start - tasks will NOT fire")
-        # P1-D/N7 (round-3 audit): the hourly session purge rides this
+        log.exception("scheduler failed to start - tasks will NOT fire")
+        # The hourly session purge rides this
         # thread. Sessions still expire lazily at check time (absolute +
         # idle caps are enforced in code), but the table-level sweep stops -
         # say so out loud instead of letting it be invisible.
@@ -735,7 +735,7 @@ def _f18_start():
 def _f18_guard(h):
     """admin/owner only — task MANAGEMENT is not a user-tier surface (same
     fence as shell/send_file/media). Execution is fenced per-creator by
-    allow_tools_for (P1-A/C1): on the owner instance an admin’s task runs
+    allow_tools_for: on the owner instance an admin’s task runs
     brain-only. Anonymous gets 401 like every other door; wrong tier 403."""
     u = h._auth_user()
     if not u:
@@ -748,14 +748,14 @@ def _f18_guard(h):
 
 
 def _f18_api_get(h):
-    # U46 (PATCH63): thin adapter over _u46_list_core - same codes/messages.
+    # Thin adapter over _u46_list_core - same codes/messages.
     u = _f18_guard(h)
     if u is None:
         return
     code, payload = _u46_list_core(u)
     h._json(code, payload)
 def _f18_api_post(h):
-    # U46 (PATCH63): thin adapter over _u46_post_core - same codes/messages.
+    # Thin adapter over _u46_post_core - same codes/messages.
     u = _f18_guard(h)
     if u is None:
         return
@@ -765,7 +765,7 @@ def _f18_api_post(h):
     code, payload = _u46_post_core(u, body)
     h._json(code, payload)
 def _f18_api_delete(h):
-    # U46 (PATCH63): thin adapter over _u46_delete_core - same codes/messages.
+    # Thin adapter over _u46_delete_core - same codes/messages.
     u = _f18_guard(h)
     if u is None:
         return
@@ -774,5 +774,3 @@ def _f18_api_delete(h):
         return
     code, payload = _u46_delete_core(u, body.get("id"))
     h._json(code, payload)
-# F18-END
-# U46-BEGIN  (PATCH63: agent-facing task tools — Agora parity, K80 2026-10-09)

@@ -1,6 +1,6 @@
 # Two servers: messages and the log of changes. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Two servers as one (high availability) --------------------------------------
+# Two servers as one (high availability) --------------------------------------
 # One server is active, the other one stands by with a complete copy. How it works:
 #
 # * Copying. Triggers write the key of every changed row into ha_log, in the same transaction as
@@ -34,6 +34,7 @@ _HA_SKIP = _HA_OWN + ("events", "user_quota", "share_presence", "settings_new") 
 _HA_CHAT = ("conversations", "messages", "attachments", "compactions", "conv_folders", "mobile_sync_archives")
 _HA_CHUNK = 4 * 1024 * 1024
 _HA_PAIR_TIME = 900
+_HA_ARRIVE = 10                       # seconds in which a message of somebody unknown has to arrive
 _HA_SETTINGS = {
     "safe": False,          # answer only when both servers have saved
     "takeover": "manual",   # or "auto"
@@ -48,7 +49,7 @@ _HA_SETTINGS = {
     "tell": True,           # tell the AI about the failure in those tasks
     "repair": 3,            # runs of a task that is only for failures, per failure
     "only_one": False,      # without contact, only the server that the witness names may save
-    "address": "",          # shared address, like 192.0.2.50/24
+    "address": "",          # shared address, like 192.168.1.50/24
     "hook": "",             # a program that is started with "active" or "standby"
 }
 
@@ -66,6 +67,7 @@ class _HA:
         self.boot = os.urandom(8).hex()
         self.peer, self.heard, self.peer_boot = {}, {}, ""     # the last word of the other server, per path the time
         self.number, self.numbers = time.time_ns(), []
+        self.known = set()             # addresses that proved to have the key
         self.peer_cursor, self.cursors = {}, _ha_th.Condition()
         self.draining = self.frozen = False
         self.posts, self.posts_free = 0, _ha_th.Condition()
@@ -125,7 +127,7 @@ def _ha_load():
     _ha.cfg = cfg
 
 
-# --- Messages between the servers ---
+# Messages between the servers ---
 
 def _ha_seal(key, way, data):
     salt = os.urandom(16)
@@ -170,6 +172,7 @@ def _ha_exchange(address, key, head, payload, timeout):
     client = _ha_http.HTTPConnection(host, port, timeout=timeout)
     try:
         client.request("POST", "/", question)
+        there = client.sock.getpeername()[0]
         answer = client.getresponse()
         data = answer.read()
         if answer.status != 200:
@@ -178,7 +181,16 @@ def _ha_exchange(address, key, head, payload, timeout):
         raise _HaError("no answer from %s (%s)" % (address, type(err).__name__)) from None
     finally:
         client.close()
-    return _ha_unpack(_ha_open(key, b"a" + question[:16], data))
+    answer = _ha_unpack(_ha_open(key, b"a" + question[:16], data))
+    _ha_proved(there)
+    return answer
+
+
+def _ha_proved(ip):
+    if ip not in _ha.known:
+        if len(_ha.known) >= 64:
+            _ha.known.clear()
+        _ha.known.add(ip)
 
 
 def _ha_call(op, timeout=10, link=None, payload=b"", **args):
@@ -253,7 +265,11 @@ class _HaHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            answer = _ha_receive(self.rfile.read(size)) if 32 < size <= 1024 * 1024 else None
+            sealed = self.rfile.read(size) if 32 < size <= 1024 * 1024 else b""
+            _deadline_disarm(self.connection)
+            answer = _ha_receive(sealed) if sealed else None
+            if answer:
+                _ha_proved(self.client_address[0])
         except (OSError, ValueError, KeyError, TypeError):
             answer = None
         self.send_response(200 if answer else 403)
@@ -271,19 +287,24 @@ class _HaServer(ThreadingHTTPServer):
 
     def __init__(self, *args):
         super().__init__(*args)
-        self.free = _ha_th.BoundedSemaphore(32)
+        # Strangers have a few places of their own. If they could take all of them, each server
+        # would think that the other one is gone, and both would become active.
+        self.free, self.few = _ha_th.BoundedSemaphore(32), _ha_th.BoundedSemaphore(8)
 
     def process_request(self, request, address):
-        if self.free.acquire(blocking=False):
-            super().process_request(request, address)
-        else:
-            self.shutdown_request(request)
+        known = address[0] in _ha.known or _ha_on() and any(_ha_split(link)[0] == address[0] for link in _ha.cfg["peer"]["links"])
+        places = self.free if known else self.few
+        if not places.acquire(blocking=False):
+            return self.shutdown_request(request)
+        _ha_th.Thread(target=self.work, args=(request, address, places), daemon=True).start()
 
-    def process_request_thread(self, request, address):
+    def work(self, request, address, places):
         try:
-            super().process_request_thread(request, address)
+            _deadline_arm(request, 60 if places is self.free else _HA_ARRIVE)
+            self.process_request_thread(request, address)
         finally:
-            self.free.release()
+            _deadline_disarm(request)
+            places.release()
 
     def handle_error(self, request, address):
         log.debug("HA: broken connection from %s", address, exc_info=True)
@@ -295,7 +316,7 @@ def _ha_listen():
         _ha_th.Thread(target=_ha.listener.serve_forever, name="ha-listener", daemon=True).start()
 
 
-# --- The log of changes ---
+# The log of changes ---
 
 def _ha_db(name):
     db = sqlite3.connect(_HA_DBS[name](), timeout=60, isolation_level=None, check_same_thread=False)
@@ -391,6 +412,8 @@ def _ha_track(name):
         if _ha.schema.get(name) == db.execute("PRAGMA schema_version").fetchone()[0]:
             return
     with _ha_write(name) as db:
+        if _ha.cfg is None:        # separated while this waited for its turn
+            return
         db.execute("CREATE TABLE IF NOT EXISTS ha_state(k TEXT PRIMARY KEY, v TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS ha_log(seq INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL,"
                    " key TEXT NOT NULL, op TEXT NOT NULL, ts REAL NOT NULL)")
@@ -430,9 +453,22 @@ def _ha_mark(db, table, key, where="", args=(), ts=None):
                (table, time.time() if ts is None else ts, *args))
 
 
+def _ha_heal(path):
+    """Up to 0.8.7.8, separating two servers could leave triggers behind whose tables were gone. Nothing could be saved then."""
+    if not os.path.exists(path):
+        return
+    with contextlib.closing(sqlite3.connect(str(path), timeout=60)) as db:
+        broken = db.execute("SELECT (SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'ha~__~_%' ESCAPE '~')"
+                            " AND NOT (SELECT count(*) FROM sqlite_master WHERE type='table' AND name='ha_state')").fetchone()[0]
+    if broken:
+        log.warning("HA: leftovers of an earlier separation are removed from %s", os.path.basename(str(path)))
+        _ha_forget(path)
+
+
 def _ha_forget(path):
     """Takes everything of HA out of a database: after a restore, or when the servers are separated."""
-    with contextlib.closing(sqlite3.connect(str(path), timeout=60)) as db, db:
+    with contextlib.closing(sqlite3.connect(str(path), timeout=60, isolation_level=None)) as db, db:
+        db.execute("BEGIN IMMEDIATE")      # all or nothing: a trigger without its table would refuse every change
         for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'ha~__~_%' ESCAPE '~'").fetchall():
             db.execute('DROP TRIGGER "%s"' % name)
         for table in _HA_OWN:
@@ -552,7 +588,7 @@ def _ha_op_mark(name):
         return _ha_top(db)
 
 
-# --- Files ---
+# Files ---
 
 def _ha_trees():
     return F22_TREES

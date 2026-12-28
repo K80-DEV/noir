@@ -1,21 +1,21 @@
 # People, passwords and sessions. A part of NOIR: noir.py says how the parts belong together.
 
-# --- User registry & sessions (P3.3 S1) ------------------------------------
+# User registry & sessions ------------------------------------
 REGISTRY_PATH = Path(os.environ.get("NOIR_REGISTRY", _default_registry_path()))
 PBKDF2_ITERS = 600000
-SESSION_MAX_AGE = 31536000  # P1-B: absolute session life 365d (idle kill below)
-SESSION_IDLE_MAX = 45 * 86400  # P1-B (K80 ruling 2026-09-22): 45 days idle = dead
+SESSION_MAX_AGE = 31536000  # Absolute session life 365d (idle kill below)
+SESSION_IDLE_MAX = 45 * 86400  # 45 days idle = dead
 STRANGER_BODY_CAP = 64 * 1024   # what somebody who has not signed in may send
-BODY_CAP = 24 * 1024 * 1024  # P1-B: default _read_body cap (upload/import pass own)
+BODY_CAP = 24 * 1024 * 1024  # Default _read_body cap (upload/import pass own)
 def _tok_hash(tok):
-    # P1-B (audit): sessions store sha256(token) only. A stolen users.db is
+    # Sessions store sha256(token) only. A stolen users.db is
     # now a list of dead hashes; the raw token lives solely in the cookie.
     return hashlib.sha256(str(tok).encode()).hexdigest()
-import threading as _p1b_threading  # P1-B owns its imports (F4 threading scar)
+import threading as _p1b_threading  # Owns its imports
 _RATE_BUCKETS = {}
 _RATE_LOCK = _p1b_threading.Lock()
 def _rate_allow(bucket, capacity, refill_per_min, peek=False):
-    """P1-B (audit M1): tiny in-memory token bucket. No deps, no persistence -
+    """Tiny in-memory token bucket. No deps, no persistence -
     a firehose nozzle, not a WAF. Single-box daemon; restart refills, fine.
     peek=True answers "is there a token?" without taking one: a bucket that
     has never been seen is always allowed, and a peek never decrements."""
@@ -32,7 +32,7 @@ def _rate_allow(bucket, capacity, refill_per_min, peek=False):
             for _k in [k for k, v in _RATE_BUCKETS.items() if now - v[1] > 3600]:
                 _RATE_BUCKETS.pop(_k, None)
         if len(_RATE_BUCKETS) > 4096:
-            # P1-C/F5: attacker-chosen keys can keep every bucket fresh, so
+            # Attacker-chosen keys can keep every bucket fresh, so
             # stale-eviction never fires and the dict grows forever. The fullest
             # go: they limit nobody. A used-up one stays, otherwise a flood of
             # new names would give more guesses at the password of one account.
@@ -56,7 +56,7 @@ def _client_ip(handler):
 
 
 def _client_address(handler):
-    # P1-C/F5 (round-2 audit): X-Forwarded-For is honest ONLY when the peer is
+    # X-Forwarded-For is honest ONLY when the peer is
     # our own proxy. Behind Caddy the peer is loopback and Caddy appends the
     # real client, so the last hop is the observed one. From any other peer the
     # header is attacker-choir: ignore it entirely and use the socket truth.
@@ -74,7 +74,7 @@ def _client_address(handler):
     return hops[-1] if hops else peer
 
 def _reg_db():
-    db = sqlite3.connect(REGISTRY_PATH)
+    db = sqlite3.connect(REGISTRY_PATH, timeout=DB_WAIT)
     db.row_factory = sqlite3.Row
     return db
 
@@ -129,28 +129,28 @@ def init_registry():
             has_tier1 INTEGER NOT NULL DEFAULT 0
         );
         """)
-        # P1-B session-hardening migration: hashed tokens + expiry columns.
+        # Session-hardening migration: hashed tokens + expiry columns.
         # Raw-token rows from the old world cannot be carried over (we keep
-        # only hashes now) - ONE forced re-login, K80-approved 2026-09-22.
-        # 0.6l invite-to-instance (K80 S21 design 2026-09-23): provenance and
+        # only hashes now) - ONE forced re-login, the owner-approved.
+        # 0.6l invite-to-instance: provenance and
         # the family flag live on the registry row. Defaults keep every
         # existing row behaving exactly as before.
         _add_col(db, "users", "family", "INTEGER NOT NULL DEFAULT 0")
         _add_col(db, "users", "invite_id", "TEXT")
-        # S06 (0.6r): share grants (all OFF by default - K80 ruling), the
+        # Share grants, the
         # presence dead-man table (missing/stale row == away == no tools),
         # and the approval inbox. Canon: share-clones design, 0.6r addendum.
         _add_col(db, "shares", "allow_tools", "INTEGER NOT NULL DEFAULT 0")
         _add_col(db, "shares", "tools", "TEXT")
         _add_col(db, "shares", "allow_memory", "INTEGER NOT NULL DEFAULT 0")
         _add_col(db, "shares", "allow_history", "INTEGER NOT NULL DEFAULT 0")
-        # B16 (round-9): per-share Tier projection switches. DEFAULT ON on
+        # Per-share Tier projection switches. DEFAULT ON on
         # purpose: unlike the capability boxes (all default OFF), these two
         # switch OFF a leak - 0.6v projected both by default, so existing and
         # new shares keep byte-identical prompts until a sharer opts out.
         _add_col(db, "shares", "project_tier0", "INTEGER NOT NULL DEFAULT 1")
         _add_col(db, "shares", "project_tier2", "INTEGER NOT NULL DEFAULT 1")
-        # V19 (round-9): share lifecycle state. 'active' = normal;
+        # Share lifecycle state. 'active' = normal;
         # 'creating' = quota reserved, creation ceremony still running;
         # 'deleting' = tombstone: revoked and closed, cleanup incomplete and
         # retriable. The DEFAULT keeps every existing row byte-identical.
@@ -175,7 +175,7 @@ def init_registry():
                 _add_col(db, "sessions", "last_seen", "REAL")
                 db.execute("DELETE FROM sessions")
                 log.info("registry migration: sessions hashed + expiring (ALL sessions cleared - one forced re-login)")
-        # C03 (0.6v): guest identity rides the session row. Deliberately NO
+        # Guest identity rides the session row. Deliberately NO
         # session wipe: share guests keep their sessions and self-heal their
         # stamp on first fenced request (legacy row -> mint once, ride it).
         # 1: the app may read this account's API keys in this session.
@@ -207,7 +207,7 @@ def registry_create_user(username, password, display_name, agent_name, slug, rol
 def registry_authenticate(username, password):
     u = registry_get_user(username)
     if not u:
-        # P1-C/F6: burn the same 600k-PBKDF2 time a real row costs. Without
+        # Burn the same 600k-PBKDF2 time a real row costs. Without
         # this, response time is a username oracle AND every guess against a
         # real name costs the box CPU the attacker got for free.
         try:
@@ -227,17 +227,17 @@ def registry_set_status(uid, status, role=None):
             db.execute("UPDATE users SET status=? WHERE id=?", (status, uid))
 
 def registry_set_role(uid, role):
-    # S4f3 (K80 13:19): pure role flip - status/approved_at untouched.
+    # Pure role flip - status/approved_at untouched.
     with _reg_db() as db:
         db.execute("UPDATE users SET role=? WHERE id=?", (role, uid))
 
 def session_create(username, slug, uid, guest_id=None):
-    # P3.3 S3e: self-describing session token - <slug>-<account-id>-<256-bit random>
-    # (K80 08:35+08:40). Slug = whose agent, account id = which human (invisible,
+    # P3.3 self-describing session token - <slug>-<account-id>-<256-bit random>
+    # Slug = whose agent, account id = which human (invisible,
     # rotated on logout-all), random = the actual key. Older shapes still parse.
     tok = slug + "-" + uid + "-" + os.urandom(32).hex()
     now = time.time()
-    # P1-B: DB sees sha256(token) only. Absolute expiry 365d; idle 45d is
+    # DB sees sha256(token) only. Absolute expiry 365d; idle 45d is
     # enforced (and touched) in session_user.
     with _reg_db() as db:
         db.execute("INSERT INTO sessions (token, username, created_at, expires_at, last_seen, guest_id) VALUES (?,?,?,?,?,?)",
@@ -245,7 +245,7 @@ def session_create(username, slug, uid, guest_id=None):
     return tok
 
 def session_user(token):
-    # P1-B: hashed lookup, absolute (365d) + idle (45d) enforcement server-
+    # Hashed lookup, absolute (365d) + idle (45d) enforcement server-
     # side. last_seen touches at most once a minute - busy chat does not
     # write the registry on every request.
     if not token:
@@ -269,7 +269,7 @@ def session_user(token):
     return row["username"]
 
 def session_delete(token):
-    # P1-B: rows are keyed by hash now - hash before delete.
+    # Rows are keyed by hash now - hash before delete.
     with _reg_db() as db:
         db.execute("DELETE FROM sessions WHERE token=?", (_tok_hash(token),))
 
@@ -277,14 +277,14 @@ def sessions_delete_all(username):
     with _reg_db() as db:
         db.execute("DELETE FROM sessions WHERE username=?", (username,))
 def _pw_policy(pw):
-    # T-B15 (R9 B15): house standard = signup's 14-char floor. New passwords
+    # House standard = signup's 14-char floor. New passwords
     # only - existing accounts keep working (same stance as signup).
     if not isinstance(pw, str) or len(pw) < 14:
         return "password: minimum 14 characters"
     return None
 
 def registry_set_password(uid, new_pw):
-    # T-B15 (R9 B15): salt+hash exactly like registry_create_user, then
+    # Salt+hash exactly like registry_create_user, then
     # logout-all - a credential change kills every session it authenticated.
     # Returns the username, or None when the uid does not exist.
     salt = os.urandom(16).hex()
@@ -297,8 +297,8 @@ def registry_set_password(uid, new_pw):
     return row["username"]
 
 def _cli_reset_password(argv):
-    # T-B15 (R9 B15): operator recovery for a locked-out account (usually the
-    # owner). Dispatched from main() AFTER init_registry(); a short sqlite
+    # Operator recovery for a locked-out account (usually the
+    # owner). Dispatched from main AFTER init_registry; a short sqlite
     # write is safe alongside the running daemon. Prints the temporary
     # password once - it is not stored anywhere in plaintext.
     if "--reset-password" not in argv:
@@ -323,7 +323,7 @@ def _cli_reset_password(argv):
     return 0
 
 def rotate_user_id(username):
-    # P3.3 S3e: logout-all reissues the account id (K80 08:42) - passport
+    # P3.3 logout-all reissues the account id - passport
     # reissue: anything leaked with the old id is dead. Uniqueness-checked
     # against existing ids (uuid4 collisions are theoretical; the check is free).
     with _reg_db() as db:
@@ -335,7 +335,7 @@ def rotate_user_id(username):
     return new_id
 
 def _session_cookie(tok, secure=True):
-    # R4: secure flag follows what the BROWSER sees (see _cookie_secure), not a constant.
+    # Secure flag follows what the BROWSER sees (see _cookie_secure), not a constant.
     return "cairn-session=%s; Path=/; HttpOnly;%s SameSite=Lax; Max-Age=%d" % (tok, " Secure;" if secure else " ", SESSION_MAX_AGE)
 # Wrong passwords are counted per account as well as per address, because an attacker can have
 # many addresses. A device that signed in to the account before proves that with a cookie and has

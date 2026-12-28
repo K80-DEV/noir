@@ -39,7 +39,7 @@ table{border-collapse:collapse;width:100%;margin:10px 0}th,td{border-bottom:1px 
 .tag{font-size:10.5px;border:1px solid var(--border);border-radius:6px;padding:0 6px;color:var(--dim)}
 .tag.plan{color:var(--accent2);border-color:var(--accent2)}
 dt{font-weight:600;margin-top:12px;color:var(--accent)}dd{margin-left:0;font-size:13.5px;color:var(--text)}
-/* AUDIT/G2: wide tables (the event catalog) scrolled the whole PAGE sideways on a phone */
+/* wide tables (the event catalog) scrolled the whole PAGE sideways on a phone */
 .wrap{overflow-wrap:break-word}td code,li code,p code{overflow-wrap:anywhere}
 @media (max-width:640px){table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}.wrap{padding:16px 14px 64px}}
 </style>"""
@@ -64,7 +64,7 @@ HELP_HOME_ASSISTANT = """
 <h2>Setup</h2>
 <ol>
 <li>In Home Assistant: your profile &rarr; Security &rarr; Long-lived access tokens &rarr; Create token. Copy it, it is shown only once.</li>
-<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.0.2.10:8123</code>, and the token.</li>
+<li>In NOIR: Settings &rarr; Connectors &rarr; Add a connector &rarr; Home Assistant. Enter the address, such as <code>http://192.168.1.10:8123</code>, and the token.</li>
 <li>Ask your agent: &ldquo;Which lights are on?&rdquo;</li>
 </ol>
 <h2>What your agent can do</h2>
@@ -140,7 +140,8 @@ HELP_BODIES = {
 </ol>
 <p>Behind a proxy on the same machine, each account turns sync on for itself under Settings, Connections, NOIR app.</p>
 <h2>What is synced</h2>
-<p>Chats of any length, memories, skills, instructions, tasks, providers and keys, as you choose. Only what is new travels. If both sides changed something, NOIR puts it together, and it asks you when it cannot. An icon beside each chat shows its state.</p>
+<p>Both ways, as you choose: chats of any length, memories, skills, instructions, tasks, the keys of providers and search, your custom provider, connections and MCP servers with an address. Only what is new travels. If both sides changed something, NOIR puts it together, and it asks you when it cannot. An icon beside each chat shows its state.</p>
+<p>These stay where they are: the sign-ins with Google and Microsoft (each device signs in itself), the key of the vault and MCP servers that are a program (they work only on this server), and models on the phone. NOIR has room for one custom provider; if your phone has several, only the one called <b>Custom (NOIR)</b> is synced. Deleting a key, connection or MCP server on one side leaves it on the other.</p>
 <h2>Approvals and push messages</h2>
 <p>You can allow or refuse commands of your agent in the app. Push messages tell you about it. They come through a service that you choose, such as ntfy or NextPush in your Nextcloud; Google is not needed. If that service is in your own network, allow its address first under Settings, Connections, NOIR app.</p>
 """,
@@ -174,6 +175,7 @@ HELP_BODIES = {
 <tr><td>on another machine or a USB stick, loaded at the start</td><td>gets nothing</td><td>can use the passwords while the key is loaded</td></tr>
 <tr><td>beside the data</td><td>gets nothing, unless they copy the key file as well</td><td>can use the passwords</td></tr></table>
 <p>Choose the place under <a href="help/lockbox">The vault key</a>. If the key is missing, only the functions that need it stop.</p>
+<p><b>Not in the vault:</b> the API keys of your model providers. They are in NOIR's database, which other users of this machine cannot read, and never leave it with an export. If somebody could get at the disk itself, encrypt the disk.</p>
 <p>Lost the key? Then the saved passwords cannot be opened any more. Everything else keeps working, and you save them again.</p>
 """,
 "connectors": """
@@ -205,7 +207,7 @@ HELP_BODIES = {
 <li>Your agent never sees a key. NOIR adds it when it sends the request and removes it from the answer if a service repeats it.</li>
 <li>Answers go to your model provider like the rest of the chat.</li>
 <li>Connections belong to one account. They are for the owner and admins, and nobody sees or approves those of somebody else.</li>
-<li>Your NOIR app can sync the keys (not the sign-ins with Google and Microsoft). What your agent may do is set separately in the app and here.</li>
+<li>Your NOIR app can sync them (not the sign-ins with Google and Microsoft). What your agent may do is set separately in the app and here.</li>
 <li>Some services change their web API over time. If an action answers that something does not exist, your agent can look up the current address in the documentation of the service and call it with <code>request</code>; the same permissions apply.</li>
 <li><b>Credential shell</b> (owner/admin): <code>vault_list</code> lists entry names, types and sizes, never values; <code>ssh_run</code> runs a command with an SSH key from the vault; <code>run_with_secret</code> hands a value to one program. There is deliberately no tool that reads a secret out. Logins can also come from <a href="vaultwarden">Vaultwarden</a>.</li>
 </ul>
@@ -252,7 +254,7 @@ HELP_BODIES = {
 <dt>Context</dt><dd>Everything that a model can read at once, counted in tokens.</dd>
 <dt>Embedding</dt><dd>The meaning of a text as numbers. The search by meaning compares them.</dd>
 <dt>Guest link</dt><dd>A copy of your agent for somebody without an account. Also called share.</dd>
-<dt>House rules (Tier 0)</dt><dd>Text of the owner that comes before every instruction on this server.</dd>
+<dt>House rules</dt><dd>Text of the owner that comes before every instruction on this server.</dd>
 <dt>Long task, loop</dt><dd>A long task works until it is done. A loop sends the same message again and again.</dd>
 <dt>MCP</dt><dd>A common way to give an AI more tools, from a program or a server.</dd>
 <dt>Owner, admin, user</dt><dd>The owner runs this server and decides about it. Admins can use commands and connections. Users chat and manage their own account.</dd>
@@ -312,13 +314,6 @@ def _help_body_logs(username):
 """ % (html_mod.escape(LOG_PROMISE), never, html_mod.escape(lv), rows, ret)
 
 
-def _help_name(u):
-    # registry_get_user returns a sqlite3.Row: subscripting works, .get() does
-    # not exist. Never assume a dict shape for user rows anywhere in blocks.
-    try:
-        return u["display_name"] or u["username"]
-    except (IndexError, KeyError, TypeError):
-        return u["username"]
 
 
 def _help_body_index(u):
@@ -332,8 +327,8 @@ def _help_body_index(u):
 
 
 
-def _help_page(slug, title, body, u=None):  # F19: u None = anon visitor, build stamp hidden
-    # dynbrand (K80 2026-09-28): help pages carry the agent's registry name when a
+def _help_page(slug, title, body, u=None):  # U None = anon visitor, build stamp hidden
+    # help pages carry the agent's registry name when a
     # session exists; anonymous readers see the product name, never a borrowed persona.
     _bn = ''
     try:
@@ -344,7 +339,7 @@ def _help_page(slug, title, body, u=None):  # F19: u None = anon visitor, build 
     _bn = _bn or 'NOIR'
     return ('<!DOCTYPE html>\n<html lang="en" data-theme="neon">\n<head>\n<meta charset="utf-8">\n'
             '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
-            '<base href="/mara/">\n<title>' + html_mod.escape(_bn) + ' // Help - ' + html_mod.escape(title) + '</title>\n'
+            '<base href="/noir/">\n<title>' + html_mod.escape(_bn) + ' // Help - ' + html_mod.escape(title) + '</title>\n'
             '<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>\n'
             + HELP_CSS + '\n</head>\n<body>\n<div class="wrap">\n'
             '<div class="top"><a class="brand" href="."><b>' + html_mod.escape(_bn) + '</b><span class="slash">//</span>Help</a>'
@@ -358,7 +353,7 @@ def _help_route(h):
     # dynamic parts are this build's own catalog dictionaries and the account's
     # display name (escaped) + recording level. Unknown slugs 404 (no listing
     # oracle, no redirects that could be open-redirect bait).
-    # F19 (K80 2026-09-23): the static pages are documentation - zero
+    # The static pages are documentation - zero
     # instance data - so they read anonymously now. THE DOOR THAT STAYS
     # LOCKED: /help/logs (one account's own event log) and the download
     # header scrub below. Unknown slugs still 404 (no listing oracle).
@@ -370,7 +365,7 @@ def _help_route(h):
         return
     if slug == "logs":
         if not u:
-            # SCAR (F12.2) still governs the gated half: deep routes send an
+            # SCAR still governs the gated half: deep routes send an
             # absolute /login; relative "login" resolves wrong at /help/logs.
             h.send_response(302)
             h.send_header("Location", h._ui_base + "login")
@@ -388,7 +383,7 @@ def _help_route(h):
         _f19fn = ("NOIR-HELP-" + re.sub(r"[^A-Za-z0-9._-]", "", _f19v) + ".md")
         _f19md = _f19_help_md()
         if not u:
-            # Claim parity (self-caught pre-boot round 2): the comment above,
+            # Claim parity: the comment above,
             # the footer, AND the filename all promise no exact build identity
             # for anon - so the BODY gets scrubbed too, not just the name.
             _f19md = _f19md.replace("> Generated live from build v" + VERSION,
@@ -411,4 +406,3 @@ def _help_route(h):
     h._html(404, _help_page("?", "This help page does not exist",
               '<p>Nothing lives at <code>' + html_mod.escape(slug[:60]) + '</code>. '
               '<a href="help">All topics</a></p>'))
-# HELP-END

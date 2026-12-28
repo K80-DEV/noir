@@ -21,7 +21,7 @@ h1{font-size:22px;margin:18px 0 4px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:0 0 18px}
 .risk{white-space:pre-wrap;font:12.5px/1.5 ui-monospace,Consolas,monospace;color:#c9c9d8;background:#101018;border:1px solid var(--line);border-radius:8px;padding:14px 16px;max-height:320px;overflow:auto}
 label{display:block;font-size:13px;color:var(--mut);margin:14px 0 4px}
-input,select{width:100%;padding:10px 12px;background:#101018;color:var(--ink);border:1px solid var(--line);border-radius:8px;font-size:14px}
+input,select,textarea{width:100%;padding:10px 12px;background:#101018;color:var(--ink);border:1px solid var(--line);border-radius:8px;font-size:14px}
 input:focus,select:focus{outline:none;border-color:var(--accent)}
 .row{display:flex;gap:14px}.row>div{flex:1}
 .check{display:flex;gap:10px;align-items:flex-start;margin:16px 0;font-size:14px}
@@ -44,26 +44,26 @@ input[type=checkbox]:focus-visible,input[type=radio]:focus-visible,button:focus-
 </head>
 <body>
 <div class="wrap">
-<div class="brand"><b>NOIR</b><span class="slash">//</span>first boot</div>
+<div class="brand"><b>NOIR</b><span class="slash">//</span>setup</div>
 <h1 id="hdr">Welcome to the machine.</h1>
-<p class="sub">Nobody lives here yet. Whoever finishes this wizard becomes the <b>owner</b> - the account this instance was built around - and the wizard welds itself shut behind them. One shot; if you walk away, no one else gets in either.</p>
+<p class="sub">A few steps, and your own AI is ready. Whoever finishes them is the <b>owner</b> of this server. After that, this page is closed.</p>
 <div class="steps">
-  <span class="on" id="st1">1 &middot; Accept the risk</span>
+  <span class="on" id="st1">1 &middot; Read first</span>
   <span id="st2">2 &middot; Owner</span>
   <span id="st3">3 &middot; Model</span>
   <span id="st35">4 &middot; Personality</span>
-  <span id="st36">5 &middot; Lockbox</span>
+  <span id="st36">5 &middot; Vault key</span>
   <span id="st4">6 &middot; Done</span>
 </div>
 
 <div class="card" id="s1">
-  <p style="margin-top:0"><b>Read this before you create anything.</b> This is not a terms-of-service formality; it is an operations briefing.</p>
+  <p style="margin-top:0"><b>Please read this first.</b> It says what your agent will be able to do.</p>
 <div id="f25w" style="display:none;background:#3a1d24;border:1px solid #ff3b5c;color:#ffd9e0;
 padding:10px 14px;border-radius:8px;margin:0 0 16px;font-size:13px;text-align:left">
-You are reaching NOIR over plain HTTP from a non-localhost address. Session cookies cannot be marked Secure over plain HTTP, so your login WILL stick here and your session token travels in the clear - readable by anyone on the network path. Open http://localhost:8470 (default port) on the machine itself, or put NOIR behind TLS you control (Cloudflare Tunnel, or Caddy with tls internal). This page keeps working over HTTP on purpose: first setup should never require trusting a stranger's certificate.
+This connection is not encrypted (http). Others in your network could read your password. Better open http://localhost:8470 on the machine itself, or set up https first, for example with Caddy.
 </div>
 <script>
-/* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
+/* Insecure-transport disclosure. Browsers treat localhost as a secure context,
    so isSecureContext covers exactly the transports where the Secure cookie sticks. */
 (function(){ try {
 var host = (location.hostname || "").toLowerCase();
@@ -76,98 +76,96 @@ var host = (location.hostname || "").toLowerCase();
   <div class="risk">__RISK_TEXT__</div>
   <div class="check">
     <input type="checkbox" id="ack">
-    <label for="ack" style="margin:0;color:var(--ink)">I have read this. I understand the agent acts on its own once trusted, and I accept these consequences as the operator of this instance.</label>
+    <label for="ack" style="margin:0;color:var(--ink)">I have read this. I understand that the agent acts on its own once I allow it to, and that I am responsible for this server.</label>
   </div>
   <button id="b1" disabled>Continue &rarr;</button>
 </div>
 
 <div class="card hidden" id="s2">
-  <p style="margin-top:0">Create the <b>owner</b> account. This is the highest-trust account on the machine - pick accordingly.</p>
+  <p style="margin-top:0">Create the <b>owner</b> account. It may do everything on this server.</p>
   <div class="row">
-    <div><label>Username</label><input id="uname" autocomplete="username" maxlength="32"></div>
-    <div><label>Your display name (optional)</label><input id="dname" maxlength="64" placeholder="defaults to username"></div>
+    <div><label for="uname">Username</label><input id="uname" autocomplete="username" maxlength="32"></div>
+    <div><label for="dname">Your display name (optional)</label><input id="dname" maxlength="64" placeholder="defaults to username"></div>
   </div>
-  <!-- AUDIT/B1: this default used to be "cairn" - a reserved door slug - so a wizard submitted with its own defaults was refused -->
   <label for="aname">Agent name (what you will call your agent)</label><input id="aname" maxlength="32" value="Noir">
-  <label>Password (minimum 14 characters)</label><input id="pw1" type="password" autocomplete="new-password">
-  <label>Confirm password</label><input id="pw2" type="password" autocomplete="new-password">
-  <p class="note">The agent name also becomes this account's door slug (lowercased, hyphenated). Everything else about account lifecycle - signups, approvals, tiers - lives in Settings after the wizard closes.</p>
-  <div id="tokwrap" class="hidden"><label for="stok">Setup token (printed once in the daemon console/journal at first boot; also kept in state/setup-token)</label><input id="stok" autocomplete="off" spellcheck="false" placeholder="paste the one-time setup token"></div>
+  <label for="pw1">Password (minimum 14 characters)</label><input id="pw1" type="password" autocomplete="new-password">
+  <label for="pw2">Confirm password</label><input id="pw2" type="password" autocomplete="new-password">
+  <p class="note">The name of the agent is also part of your address on this server. You can add more people later in Settings.</p>
+  <div id="tokwrap" class="hidden"><label for="stok">Setup code (in the log of the first start, and in the file state/setup-token)</label><input id="stok" autocomplete="off" spellcheck="false" placeholder="paste the setup code"></div>
   <button id="b2">Create owner</button>
   <div class="err" id="e2"></div>
 </div>
 
 <div class="card hidden" id="s3">
-  <p style="margin-top:0">Give your new agent a brain. The daemon talks OpenAI-compatible APIs and takes <b>your key</b> (BYOK) - prompts and memory descriptions travel to the endpoint you name, nowhere else. You can change all of this later in Settings; skipping is allowed.</p>
-  <label>Provider</label>
+  <p style="margin-top:0">Choose the model that answers. Your chats go to the provider that you choose here, and to no other. You can change this later in Settings, or skip it for now.</p>
+  <label for="prov">Provider</label>
   <select id="prov">__PROVIDERS__</select>
   <div id="customwrap" class="hidden">
-    <label>Base URL (OpenAI-compatible, ends in /v1)</label>
+    <label for="cbase">Address (ends in /v1)</label>
     <input id="cbase" placeholder="http://127.0.0.1:11434/v1">
-    <div class="hintline">Local model on this same machine (e.g. Ollama)? Use its /v1 URL above and type <code>none</code> as the key - local servers ignore it, and the daemon requires a non-empty key.</div>
+    <div class="hintline">For a model on this machine, such as Ollama or llama.cpp, enter its address and type <code>none</code> as the key.</div>
   </div>
-  <label>Model id</label><input id="mid" placeholder="the exact model name your provider uses">
-  <label>API key (write-only; sealed on save, never shown again)</label><input id="mkey" type="password" autocomplete="new-password">
+  <label for="mid">Model id</label><input id="mid" placeholder="the exact model name your provider uses">
+  <label for="mkey">API key (never shown again)</label><input id="mkey" type="password" autocomplete="new-password">
   <button id="b3">Save model</button> <button id="s3skip" class="ghost">Skip for now</button>
   <div class="err" id="e3"></div>
 </div>
 
 <div class="card hidden" id="s35">
-  <p style="margin-top:0">Get to know your layers. Each one shapes your agent differently - read, edit if you like, or keep every default. <b>Skipping is a valid choice</b>, and everything here stays editable in Settings forever after.</p>
-  <div id="walk"><p class="note">Loading tiers&hellip;</p></div>
+  <p style="margin-top:0">This is what your agent reads before every chat. Change what you like, or keep it as it is. All of it can be changed later in Settings.</p>
+  <div id="walk"><p class="note">Loading&hellip;</p></div>
   <button id="b35">Finish &rarr;</button>
   <div class="err" id="e35"></div>
 </div>
 <div class="card hidden" id="s36">
-  <p style="margin-top:0">One last decision with real teeth: the <b>vault key</b>. Every secret this agent stores is sealed with one 4096-byte master key. None of this is one-time - the lockbox page at vault-key stays reachable forever, and Settings still works tomorrow.</p>
-  <div class="hintline" id="lbstate">Reading vault state...</div>
+  <p style="margin-top:0">One last choice: the <b>key of the vault</b>. The passwords that your agent may use are encrypted with it. You can also do this later.</p>
+  <div class="hintline" id="lbstate">One moment&hellip;</div>
   <div id="lbopts">
-  <p style="margin-top:16px"><b>Option 1 - Generate on this box.</b> A random 4096-byte key is written into the data directory (permissions 0600) and stays on this machine.</p>
-  <div class="note">Realistic warning: this key sits right beside the data it protects. It stops an escaped backup or a stolen database file. It does NOT stop anyone who owns this box. Think lock on the drawer, not safe in the bank.</div>
-  <button id="gbox36">Generate on box</button>
-  <p style="margin-top:20px"><b>Option 2 - Generate onto a USB stick.</b> The key lives on a flash drive instead of this machine. Read every line before choosing it:</p>
+  <p style="margin-top:16px"><b>1. Keep it on this machine.</b> The simplest choice. NOIR makes a random key in its data folder. Only NOIR may read it.</p>
+  <div class="note">Good to know: this key lies next to the data it protects. It helps if a backup or the database is stolen. It does not help against somebody who controls this machine.</div>
+  <button id="gbox36">Make the key here</button>
+  <p style="margin-top:20px"><b>2. Keep it on a USB stick.</b> Safer: the key is not on the machine that holds the data.</p>
   <ul class="note" style="margin:6px 0 0 20px">
-  <li>While this drive sits in this machine, it is a house key left in the front door.</li>
-  <li>Lose the stick and the secrets are gone. There is no recovery by design - not even for the daemon.</li>
-  <li>Before a key is written you must confirm a SECOND stick is ready to clone onto. One stick is one accident away from losing everything.</li>
-  <li>Rebooting this machine seals the vault until the drive is re-staged here.</li>
-  <li>Unplugging mid-use seals the vault the instant the key is next needed (fail closed).</li>
+  <li>While the stick is plugged in, the key is as easy to reach as the data. Plug it in only when it is needed.</li>
+  <li>If you lose the stick, the saved passwords are gone. Nobody can bring them back.</li>
+  <li>So have a second stick ready, and copy the key to it right away.</li>
+  <li>Without the stick, also after a restart, saved passwords cannot be used until it is plugged in again.</li>
   </ul>
-  <label>Mount point of the stick</label><input id="usbdir36" placeholder="e.g. /media/usb" autocomplete="off">
-  <button id="gusb36">Generate onto USB</button>
+  <label for="usbdir36">Folder of the stick</label><input id="usbdir36" placeholder="such as /media/usb" autocomplete="off">
+  <button id="gusb36">Make the key on the stick</button>
   <div id="usbcfm36" class="hidden">
-  <div class="note"><b>Second stick check:</b> the key is about to be written. Do you have another USB stick ready right now to receive an immediate clone? If not, stop here and get one first.</div>
-  <button id="gusb362">Yes, second stick ready - write the key</button>
+  <div class="note">The key is about to be written. Do you have a second stick ready to copy it to? If not, get one first.</div>
+  <button id="gusb362">Yes, write the key</button>
   </div>
   <div id="lbclone" class="hidden">
-  <div class="note"><b>CLONE IT NOW.</b> Copy cairn-vault.key from this stick onto your second stick before anything else. One stick is one accident away from losing everything.</div>
-  <button id="lbgo">Cloned - finish setup</button>
+  <div class="note"><b>Copy it now.</b> Copy the file cairn-vault.key from this stick to your second stick before you go on.</div>
+  <button id="lbgo">Copied, finish</button>
   </div>
-  <p style="margin-top:20px"><b>Option 3 - Bring your own key.</b> Stage 4096 random bytes on this machine, then point the daemon at the file:</p>
+  <p style="margin-top:20px"><b>3. Use a key file of your own.</b> Make a file with 4096 random bytes, then enter its path:</p>
   <div class="risk">head -c 4096 /dev/urandom > /run/cairn-vault.key
 chmod 600 /run/cairn-vault.key</div>
-  <div class="note">/run is tmpfs: after a reboot the file is gone and the vault stays sealed until you stage it again. Any stable absolute path works; the file must be exactly 4096 bytes.</div>
-  <label>Path to check</label><input id="bypopath36" value="/run/cairn-vault.key" autocomplete="off">
+  <div class="note">The path is an example. <b>/run is emptied at every restart</b>: use it if you bring the key back yourself each time, or choose another folder. The file must have exactly 4096 bytes.</div>
+  <label for="bypopath36">Path of the key file</label><input id="bypopath36" value="/run/cairn-vault.key" autocomplete="off">
   <button id="gchk36">Check this path</button>
   </div>
-  <p style="margin-top:20px"><b>Not now.</b> The vault stays sealed: chat, files, and sessions keep working; only vault-backed secrets return 503 with a pointer to the lockbox page at vault-key.</p>
-  <button id="skip36" class="ghost">Not now - enter chat</button>
+  <p style="margin-top:20px"><b>Not now.</b> Everything else keeps working. Only passwords cannot be saved until the vault has its key.</p>
+  <button id="skip36" class="ghost">Not now</button>
   <div class="err" id="e36"></div>
 </div>
 <div class="card hidden" id="s4">
-  <p style="margin-top:0" class="ok"><b>The wizard is closed.</b> The owner exists, the door is welded, and your session is live.</p>
-  <p>Worth doing next, in Settings: timezone (so scheduled tasks fire on <i>your</i> clock), connectors, backup export (store one copy off this machine), and the Help Center - every page there describes how this build actually behaves.</p>
-  <p>Want HTTPS or to reach this box from outside? Start at <a href="/help/tls">TLS &amp; Certificates</a> and <a href="/help/remote">Remote access &amp; Firewall</a> - both readable without an account.</p>
+  <p style="margin-top:0" class="ok"><b>Done.</b> You are signed in, and nobody else can use this setup page any more.</p>
+  <p>Good next steps in Settings: your time zone, connectors, and a backup that you keep on another machine.</p>
+  <p>For https, or to reach NOIR from outside: <a href="/help/tls">TLS &amp; Certificates</a> and <a href="/help/remote">Remote access &amp; Firewall</a>.</p>
   <button type="button" onclick="location.href='/'">Enter NOIR &rarr;</button>
 </div>
 
-<p class="foot">Questions with no account yet? The <a href="/help">help</a> is readable without logging in - it is documentation, not data. <span id="ver" style="float:right"></span></p>
+<p class="foot">Questions? The <a href="/help">help</a> works without an account. <span id="ver" style="float:right"></span></p>
 </div>
 <script>
 (function(){
 var RISK_SHA="__RISK_SHA__",owner=null;
 function $(i){return document.getElementById(i)}
-/* AUDIT/B2: the claim ALWAYS needs the setup token (R11-01) but the wizard only
+/* The claim ALWAYS needs the setup token but the wizard only
    read it from ?t= - opening /setup on the box without it let you fill the whole
    form and then 403. No token in the URL -> show a paste field instead. */
 var URL_TOK=((location.search.match(/[?&]t=([^&]*)/)||[])[1]||"");
@@ -187,28 +185,28 @@ $("b2").onclick=function(){
 $("uname").value.trim(),password:$("pw1").value,display_name:$("dname").value.trim(),agent_name:$("aname").value.trim()}).then(function(r){
     $("b2").disabled=false;
     if(r.code===409&&r.j.reload){e.textContent=r.j.error;return}
-    if(r.code===403&&String(r.j.error||"").indexOf("setup token")===0){$("tokwrap").className="";e.textContent="The owner claim needs the one-time setup token. Paste it in the field above (daemon console/journal, or state/setup-token) and press Create owner again - nothing you typed is lost.";try{$("stok").focus()}catch(x){}return}
-    if(r.code===403&&String(r.j.error||"").indexOf("already initialized")===0){e.className="err ok";e.innerHTML='This instance is already initialized - the owner account exists. If an earlier submit seemed to fail, it very likely <b>worked</b>. <a href=".">Go to the login page and sign in &rarr;</a>';return}
+    if(r.code===403&&String(r.j.error||"").indexOf("setup token")===0){$("tokwrap").className="";e.textContent="Please also enter the setup code. It is in the log of the first start and in the file state/setup-token.";try{$("stok").focus()}catch(x){}return}
+    if(r.code===403&&String(r.j.error||"").indexOf("already initialized")===0){e.className="err ok";e.innerHTML='The owner account already exists. If an earlier try seemed to fail, it probably worked. <a href=".">Go to the login page and sign in &rarr;</a>';return}
     if(r.code!==200||!r.j.ok){e.textContent=r.j.error||("failed (HTTP "+r.code+")");return}
     owner=r.j.username;$("pw1").value="";$("pw2").value="";step(3);
-  }).catch(function(){ $("b2").disabled=false; e.textContent="network error - the daemon did not answer. If the account was already created, reopening this page will take you to the login page."; });
+  }).catch(function(){ $("b2").disabled=false; e.textContent="No answer from NOIR. Reload this page. If the account was made already, you will see the login page."; });
 };
 function modelDone(ok,msg){var e=$("e3");e.className="err"+(ok?" ok":"");e.textContent=msg||"";if(ok){setTimeout(function(){walkInit();step("35")},500)}}
 function saveModel(){
   var e=$("e3");e.className="err";e.textContent="";
   var prov=$("prov").value,key=$("mkey").value;
   if((prov==="custom"||prov==="ollama")&&!key.trim())key="none";
-  if(!key.trim()){modelDone(false,"A key is required for this provider. Skip if you are not sure yet - nothing breaks.");return}
+  if(!key.trim()){modelDone(false,"This provider needs a key. You can also skip this for now.");return}
   var pairs=[["model_provider",prov],["model_key",key]];
   if(prov==="custom"||prov==="ollama")pairs.push(["model_custom",$("cbase").value.trim()]);
   if($("mid").value.trim())pairs.push(["model",$("mid").value.trim()]);
   $("b3").disabled=true;
   post("/api/settings",setgs(pairs)).then(function(r){
     $("b3").disabled=false;
-    if(r.code===401){modelDone(false,"Your session did not stick - sign in and finish this in Settings.");return}
+    if(r.code===401){modelDone(false,"You are not signed in. Sign in, then do this in Settings.");return}
     if(r.code!==200){modelDone(false,r.j.error||("failed (HTTP "+r.code+")"));return}
     modelDone(true,"Saved.");
-  }).catch(function(){$("b3").disabled=false;modelDone(false,"network error")});
+  }).catch(function(){$("b3").disabled=false;modelDone(false,"No answer from NOIR.")});
 }
 $("b3").onclick=saveModel;
 $("s3skip").onclick=function(){walkInit();step("35")};
@@ -229,22 +227,22 @@ function walkInit(){
       if(t.writable!==false){
         var ta=document.createElement("textarea"); ta.rows=5; ta.style.width="100%";
         ta.value=t.default||""; ta.maxLength=t.cap||32768;
-        if(!(t.default||"").trim()){ta.placeholder="(empty - the default is no extra text here)"}
+        if(!(t.default||"").trim()){ta.placeholder="(empty)"}
         var orig=ta.value;
         var row=document.createElement("p"); row.style.margin="4px 0 0";
-        var b=document.createElement("button"); b.textContent="Save my version"; b.type="button";
-        var st=document.createElement("span"); st.className="note"; st.textContent=" Keep default = leave this box untouched.";
+        var b=document.createElement("button"); b.textContent="Save"; b.type="button";
+        var st=document.createElement("span"); st.className="note"; st.textContent="";
         b.onclick=function(){
           var v=ta.value;
-          if(!v.trim()){st.textContent=" Kept default (nothing saved)."; return}
-          if(v===orig){st.textContent=" Unchanged - kept default."; return}
+          if(!v.trim()){st.textContent=" The default stays."; return}
+          if(v===orig){st.textContent=" The default stays."; return}
           b.disabled=true;
           var P;
           if(t.key==="tier0"){P=post("/api/tier0",{action:"save",text:v,scope:"global"})}
           else if(t.key==="tier1"){P=post("/api/system_prompt",{action:"save",text:v})}
           else{P=post("/api/settings",setgs([["custom_instructions",v]]))}
           P.then(function(r){b.disabled=false;
-            st.textContent=(r.code===200)?" Saved.":" FAILED: "+(r.j.error||("HTTP "+r.code))+" - you can retry or keep the default."});
+            st.textContent=(r.code===200)?" Saved.":" Not saved: "+(r.j.error||("HTTP "+r.code))+""});
         };
         row.appendChild(b); row.appendChild(st);
         w.appendChild(ta); w.appendChild(row);
@@ -253,7 +251,7 @@ function walkInit(){
     });
   }).catch(function(){
     walkLoaded=false;
-    c.innerHTML='<p class="note">Could not load the tiers. No problem - everything is editable in Settings &rsaquo; Identity.</p>';
+    c.innerHTML='<p class="note">This could not be loaded. You can change it later in Settings.</p>';
   });
 }
 var key36=false;
@@ -267,24 +265,24 @@ $("b35").onclick=function(){
     if(d.ready){
       key36=true;
       $("lbstate").className="err ok";
-      $("lbstate").textContent="VAULT KEY LIVE (scope "+String(d.scope)+"). Nothing left to decide here.";
+      $("lbstate").textContent="The vault has its key already.";
       $("lbopts").className="hidden";
       $("skip36").textContent="Continue to finish";
     }else if(d.env_strict){
-      $("lbstate").textContent="VAULT SEALED - and this daemon runs with VAULT_KEY_PATH set: explicit means exact, so generating a key here stays refused. Stage the key at that exact path (install docs), or enter chat and handle it later.";
+      $("lbstate").textContent="The vault has no key yet. VAULT_KEY_PATH is set on this server, so NOIR makes no key itself: put one at exactly that path (INSTALL.md, part 4), or continue and do it later.";
     }else{
-      $("lbstate").textContent="VAULT SEALED - vault-backed secrets return 503 until a key exists. Pick an option below, or enter chat now; the lockbox page at vault-key stays reachable forever.";
+      $("lbstate").textContent="The vault has no key yet. Until it has one, no passwords can be saved. Choose where the key should live, or continue and do it later under Settings.";
     }
   }).catch(function(){
     step("36");
-    $("lbstate").textContent="Could not read vault state just now - the options below still work, and the exit below always works.";
+    $("lbstate").textContent="The state of the vault could not be read. You can still choose below, or continue.";
   });
 };
 $("gbox36").onclick=function(){
   post("api/vault-key/gen-box",{}).then(function(r){
     if(r.code===200&&r.j.ok){key36=true;lbmsg(true,"Key written to the data directory. Lock on the drawer, not safe in the bank - the vault-key page lets you upgrade later.");setTimeout(function(){step(4)},1600);}
     else{lbmsg(false,"Refused: "+(r.j.error||("HTTP "+r.code)));}
-  }).catch(function(){lbmsg(false,"network error - nothing was written unless the daemon says otherwise.");});
+  }).catch(function(){lbmsg(false,"No answer from NOIR. Probably nothing was written.");});
 };
 function usbDone(r){
   $("usbcfm36").className="hidden";
@@ -293,7 +291,7 @@ function usbDone(r){
     $("lbopts").className="hidden";
     $("lbclone").className="";
     $("lbstate").className="err ok";
-    $("lbstate").textContent="KEY WRITTEN TO STICK: "+String(r.j.path||"");
+    $("lbstate").textContent="The key is on the stick: "+String(r.j.path||"");
     lbmsg(true,String(r.j.reminder||"Clone this stick to a second one now."));
   }else{lbmsg(false,"Refused: "+((r.j&&r.j.error)||("HTTP "+r.code)));}
 }
@@ -301,17 +299,17 @@ $("gusb36").onclick=function(){
   post("api/vault-key/gen-usb",{dir:$("usbdir36").value}).then(function(r){
     if(r.j&&r.j.need_second_stick){$("usbcfm36").className="";lbmsg(false,"Nothing was written yet. Get the second stick ready, then confirm below.");return}
     usbDone(r);
-  }).catch(function(){lbmsg(false,"network error");});
+  }).catch(function(){lbmsg(false,"No answer from NOIR.");});
 };
 $("gusb362").onclick=function(){
-  post("api/vault-key/gen-usb",{dir:$("usbdir36").value,confirm2:true}).then(usbDone).catch(function(){lbmsg(false,"network error");});
+  post("api/vault-key/gen-usb",{dir:$("usbdir36").value,confirm2:true}).then(usbDone).catch(function(){lbmsg(false,"No answer from NOIR.");});
 };
 $("lbgo").onclick=function(){step(4)};
 function byoDone(r){
-  if(r.code===200&&r.j&&r.j.ok){key36=true;lbmsg(true,"Key accepted. The daemon adopted it through the pointer file.");setTimeout(function(){step(4)},1600);}
+  if(r.code===200&&r.j&&r.j.ok){key36=true;lbmsg(true,"Done. NOIR uses this key now.");setTimeout(function(){step(4)},1600);}
   else{lbmsg(false,"Nope: "+((r.j&&r.j.error)||("HTTP "+r.code)));}
 }
-$("gchk36").onclick=function(){post("api/vault-key/check",{path:$("bypopath36").value}).then(byoDone).catch(function(){lbmsg(false,"network error");});};
+$("gchk36").onclick=function(){post("api/vault-key/check",{path:$("bypopath36").value}).then(byoDone).catch(function(){lbmsg(false,"No answer from NOIR.");});};
 $("skip36").onclick=function(){
   if(key36){step(4);return}
   post("api/vault-key/skip",{}).then(function(){step(4)}).catch(function(){step(4)});

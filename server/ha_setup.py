@@ -1,12 +1,12 @@
 # Two servers: updates, connecting, settings. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Updates, one server after the other ---
+# Updates, one server after the other ---
 # Server A is active. The steps:
-#   check1    can B take over? Then B becomes active.
-#   update1   A updates itself, starts, and passes its own test.
-#   agree1    both servers agree that A works and has everything. Then A becomes active again.
-#   update2   B updates itself.
-#   agree2    the same check for B.
+#   check1 can B take over? Then B becomes active.
+#   update1 A updates itself, starts, and passes its own test.
+#   agree1 both servers agree that A works and has everything. Then A becomes active again.
+#   update2 B updates itself.
+#   agree2 the same check for B.
 # Whoever is active leads. If something fails, the other server is still untouched or already good.
 
 def _ha_rolling():
@@ -138,7 +138,7 @@ def _ha_auto_update(man, summ):
     return False
 
 
-# --- Connecting two servers ---
+# Connecting two servers ---
 
 def _ha_addresses():
     found = re.findall(r"inet (\d+\.\d+\.\d+\.\d+)/", _ha_ip("-o", "-4", "addr", "show") or "")
@@ -286,7 +286,7 @@ _HA_OPS = {"beat": _ha_op_beat, "pull": _ha_op_pull, "mark": _ha_op_mark, "file"
            "take": _ha_op_take, "handover": _ha_op_handover, "update": _ha_op_update, "left": _ha_op_left}
 
 
-# --- Settings page and command line ---
+# Settings page and command line ---
 
 def _ha_change(values):
     out = {}
@@ -303,12 +303,12 @@ def _ha_change(values):
             raise _HaError("takeover must be manual or auto")
         if key == "witness" and value:
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,253}(:\d{1,5})?", value):
-                raise _HaError("the witness must be an address, like 192.0.2.11:8472")
+                raise _HaError("the witness must be an address, like 192.168.1.1:8472")
             value = value if ":" in value else value + ":8472"
         if key == "address" and value and not re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}/([12]?\d|3[0-2])", value):
-            raise _HaError("the shared address must look like 192.0.2.50/24")
+            raise _HaError("the shared address must look like 192.168.1.50/24")
         if key == "devices" and (len(value) > 10 or any(not isinstance(d, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.:_-]{0,253}", d) for d in value)):
-            raise _HaError("the devices must be addresses, like 192.0.2.11 or 192.0.2.12:443")
+            raise _HaError("the devices must be addresses, like 192.168.1.1 or 192.168.1.2:443")
         if key == "hook" and value and not (os.path.isabs(value) and os.access(value, os.X_OK)):
             raise _HaError("%s is not a program that NOIR may start on this server" % value)
         out[key] = value
@@ -468,7 +468,7 @@ Not copied: the vault key, certificates, the log of events and the plan for auto
 <p>Choose one of these:</p>
 <ul>
 <li><b>A proxy</b>, such as Caddy or HAProxy, in front of both. <code>/health/active</code> answers 200 only on the active server.
-In Caddy: <code>reverse_proxy 192.0.2.1:8470 192.0.2.2:8470 { lb_policy first
+In Caddy: <code>reverse_proxy 10.0.0.1:8470 10.0.0.2:8470 { lb_policy first
 health_uri /health/active
 health_interval 2s }</code></li>
 <li><b>A shared address</b> that NOIR moves. It needs the right to change addresses: in the systemd service
@@ -524,4 +524,3 @@ second server gets a complete new copy.</p>
 <h2>Command line, with NOIR stopped</h2>
 <p><code>--ha-status</code> shows the role. <code>--ha-forget</code> makes a server stand alone again and keeps its data.</p>
 """
-# HA-END

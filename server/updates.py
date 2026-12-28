@@ -3,12 +3,8 @@
 # ─── Main ────────────────────────────────────────────────────────────────────
 START_TIME = time.time()
 
-# F20-BEGIN  (NOIR updater. Canon: MaraDen/f20-design-20260923.md - any
-# deviation re-enters that doc first. E2E extracts this block verbatim.)
-#
 # Trust model in one breath: manifests are signed offline with an Ed25519 key
-# whose PUBLIC half is pinned below (dev test key now; K80's offline master
-# lands at BETA as its own one-line diff). Nothing is installed, ever, that
+# whose PUBLIC half is pinned below (the release key). Nothing is installed, ever, that
 # this file cannot verify itself. HTTPS is the transport, not the trust:
 # a compromised CDN still can't forge a signature or lower the floor.
 # Honest limits (stated, not buried): a fully-compromised signing key is
@@ -37,26 +33,26 @@ import urllib.error as _f20_uerr
 import urllib.request as _f20_url
 from urllib.parse import urlsplit as _f20_split
 from datetime import datetime as _f20_dt, timezone as _f20_tz
-try:  # R10-12: no crypto = no updater (fails closed in _f20_pub), not a dead daemon
+try:  # No crypto = no updater (fails closed in _f20_pub), not a dead daemon
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey as _f20_VerifyKey
 except BaseException as _f20_ce:
     if isinstance(_f20_ce, (KeyboardInterrupt, SystemExit)):
         raise
     _f20_VerifyKey = None
 
-# DEV-ERA TEST KEY - the ONLY line that changes at BETA (K80 offline master).
-_F20_PIN_B64 = "YhKNUUe5poamlv0DL7s33+pQVJfzKosG0KcRb/Ljdx8="  # NOIR master key (ceremony 2026-09-24; FP a8d666d4...3497ca = sha256 hex of
+# The release key. Its fingerprint is d7ea6e53800fe2475edee2e7604689b116a3f0908bbca9ddf80d76069ef91d8a (sha256 hex of
+_F20_PIN_B64 = "lZDN1wMMPtKas5m5zdTb7YuO44jRrBghuzQUtq0k0P4="
   # the raw 32-byte public key per _f20_fp_hex; full FP published in INSTALL.md)
 _F20_SCHEMA = 1
 _F20_MANIFEST_MAX = 262144          # 256 KB manifest cap (canon)
 _F20_TOTAL_MAX = 64 * 1024 * 1024   # 64 MB total payload cap (canon)
 _F20_ALLOW = ("marahome.py", "cairn.py", "noir.py")  # v1 install allowlist - exact paths only
-                              # AUDIT/F19: "noir.py" added - this build's own file name was
+                              # "noir.py" added - this build's own file name was
                               # not on its own allowlist, so the first manifest to ship the
                               # renamed payload would be refused. The label never picks the
                               # destination (files[0] always lands on _F20_SRC), and pre-0.8
                               # boxes still need "cairn.py" in the manifest that carries them over.
-_F20_DEFAULT_MANIFEST = "https://raw.githubusercontent.com/K80-DEV/cairn/main/updates/manifest.json"  # F25: community update channel (owner may override in Settings)
+_F20_DEFAULT_MANIFEST = "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/manifest.json"  # Community update channel (owner may override in Settings)
                               # manifest; the private build ships empty ON PURPOSE
                               # (zero unasked outbound, per honesty page)
 _F20_STAGING = STATE / "update-staging"
@@ -64,7 +60,7 @@ _F20_BACKUPS = BASE / "backups"
 _F20_PINFILE = STATE / "update-pin.json"
 _F20_STATEFILE = STATE / "update-state.json"
 _F20_PENDING = STATE / "update-pending.json"
-_F20_JOURNAL = STATE / "update-journal.json"  # B14 (0.6w): in-flight swap journal, reconciled on boot
+_F20_JOURNAL = STATE / "update-journal.json"  # In-flight swap journal, reconciled on boot
 _F20_UA = "NOIR-Updater/1"
 _F20_VER_RE = _f20_re.compile(r"\d{1,4}(?:\.\d{1,4}){1,5}(?:[A-Za-z_-][A-Za-z0-9._-]{0,15})?\Z")
 _F20_SHA_RE = _f20_re.compile(r"[0-9a-f]{64}\Z")
@@ -105,7 +101,7 @@ def _f20_jwrite(path, obj):
 
 
 def _f20_fsync_dir(p):
-    """B14 (round-9): fsync the DIRECTORY after os.replace so the rename
+    """Fsync the DIRECTORY after os.replace so the rename
     itself is durable, not just the file's bytes. Best-effort: a filesystem
     that refuses a directory fsync must not fail an install."""
     try:
@@ -127,7 +123,7 @@ _F20_OWNER_CACHE = {"name": None, "ts": 0.0}
 _F20_OWNER_LOCK = _f20_th.Lock()
 _F20_MIGRATED = False
 def _f20_owner_name():
-    """F25: the updater belongs to whoever IS this instance's owner, not to the
+    """The updater belongs to whoever IS this instance's owner, not to the
     DAEMON_OWNER default baked into the file. Fresh community installs mint their
     owner via /setup under an arbitrary username; until an owner row exists we
     fall back to DAEMON_OWNER (today's pre-wizard behavior). 30s cache: this is
@@ -193,9 +189,9 @@ def _f20_guard(url, lan):
     """SSRF gate for the manifest/file base. https-only unless the owner
     opted into LAN dev mode (http+private then, link-local still refused -
     the 169.254 metadata door stays nailed shut in every mode). Default:
-    every DNS answer must be is_global (P1-C rule - catches CGNAT too,
+    every DNS answer must be is_global (catches CGNAT too,
     is_private misses it). DNS checked fail-closed. Documented residual:
-    DNS-rebinding TOCTOU - same as P1-I for chat bases; owner-run endpoint."""
+    DNS-rebinding TOCTOU - same as for chat bases; owner-run endpoint."""
     try:
         us = _f20_split(str(url).strip())
     except Exception:
@@ -228,13 +224,13 @@ def _f20_guard(url, lan):
 
 
 class _F20NoRedirect(_f20_url.HTTPRedirectHandler):
-    # P1-G doctrine: redirects are not followed, ever. The guard-checked URL
+    # Doctrine: redirects are not followed, ever. The guard-checked URL
     # is the only URL this block dials.
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         raise _f20_uerr.HTTPError(newurl, code, "redirects are refused", headers, fp)
 
 
-_F20_OPENER = _p1j_build_opener(_F20NoRedirect(), "lan_ok")  # P1-J/H09
+_F20_OPENER = _p1j_build_opener(_F20NoRedirect(), "lan_ok")
                                    # lan_ok = the floor _f20_guard already
                                    # enforces (reserved refused; posture is
                                    # the guard's job, the dial is ours)
@@ -282,7 +278,7 @@ def _f20_pub():
     raw = _f20_b64.b64decode(str(b64), validate=True)
     return _f20_VerifyKey.from_public_bytes(raw), src, raw
 def _f20_fp_hex(raw):
-    """T-V21 (round-10): the KEY FINGERPRINT is sha256 of the raw 32-byte
+    """The KEY FINGERPRINT is sha256 of the raw 32-byte
     public key, lowercase hex. This one line is the canonical definition -
     the ceremony and INSTALL.md must agree with THIS formula, not the other
     way round. Published out-of-band so first install is not trust-on-first-
@@ -305,7 +301,7 @@ def _f20_validate(man, murl, force=False):
     try:
         sigb = _f20_b64.b64decode(sig, validate=True)
         key, ksrc, _kraw = _f20_pub()
-        # CAUTION: cryptography's verify() is verify(SIGNATURE, DATA) - argument
+        # CAUTION: cryptography's verify is verify(SIGNATURE, DATA) - argument
         # order proven on NOIR (cryptography 43.0.0); flipping it fails closed
         # forever and looks like security working.
         key.verify(sigb, _f20_canon({k: v for k, v in man.items() if k != "sig"}))
@@ -375,7 +371,7 @@ def _f20_validate(man, murl, force=False):
         if nonce <= int(st.get("nonce", 0)) or rn <= int(st.get("rot_nonce", 0)):
             return "refused: rotation nonce does not advance (replay?)", None
     else:
-        # T-V21 (round-10): anti-rollback is nonce-first, version-second. EVERY
+        # Anti-rollback is nonce-first, version-second. EVERY
         # non-rotation manifest must strictly advance the recorded nonce - the
         # version floor alone cannot stop a replay of an old-but-above-floor
         # build signed by the same key. Runs for --force reinstalls too: the
@@ -484,7 +480,7 @@ def _f20_stage(force=False, man=None):
 
 
 def _f20_file_owner(path):
-    """AUDIT/B5: 'user:group' of a file as names (numeric ids when the name
+    """'user:group' of a file as names (numeric ids when the name
     service has no entry), for the rollback instructions. Never raises."""
     try:
         st = _f20_os.stat(path)
@@ -507,9 +503,9 @@ def _f20_snapshot(stamp, code=None):
     """Pre-update backup: code + sqlite backup-API DB snapshots + settings
     dump + SHA manifest. Databases are never auto-RESTORED from this - it is
     the human's safety net, and silent DB restore eats post-update chats.
-    B14 (round-9): a failed DB snapshot is now an ABORT, not a warning -
+    A failed DB snapshot is now an ABORT, not a warning -
     _f20_prepare refuses to swap without a complete pre-update backup.
-    V08 (round-8/9): secret settings are REDACTED from the settings.json
+    Secret settings are REDACTED from the settings.json
     dump (canonical EXPORT_SECRET classification; keys kept, values
     replaced; ROLLBACK.txt documents key recovery).
     Returns (dir, err)."""
@@ -537,10 +533,10 @@ def _f20_snapshot(stamp, code=None):
     if _errs:
         return d, "DB snapshot failed: " + ", ".join(_errs)
     try:
-        s = _f20_sqlite3.connect(str(DB_PATH))
+        s = _f20_sqlite3.connect(str(DB_PATH), timeout=DB_WAIT)
         rows = s.execute("SELECT username, key, value FROM settings").fetchall()
         s.close()
-        # V08 (round-8/9): this dump shipped secret settings PLAINTEXT at rest.
+        # This dump shipped secret settings PLAINTEXT at rest.
         # Redact with the canonical export-secret classification (the same
         # EXPORT_SECRET_PREFIXES/EXPORT_SECRET_NAMES the .cairn export/import
         # path uses - no parallel list). Keys stay visible so the human can
@@ -566,8 +562,8 @@ def _f20_snapshot(stamp, code=None):
         if f.is_file():
             lines.append(_f20_hashlib.sha256(f.read_bytes()).hexdigest() + "  " + f.name)
     (d / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-    # AUDIT/B5: this file is what a human reads when an update went wrong.
-    # It used to end in the literal text  systemctl restart ' + SERVICE_UNIT + '
+    # This file is what a human reads when an update went wrong.
+    # It used to end in the literal text systemctl restart ' + SERVICE_UNIT + '
     # (a rename sweep left the concatenation INSIDE the string) and told every
     # box to "chown mara:mara". Now: the real unit name, and the owner the
     # live file actually has right now (the snapshot runs before the swap).
@@ -578,19 +574,21 @@ def _f20_snapshot(stamp, code=None):
         "(the snapshot copy keeps the historical name marahome.py; it IS your pre-update "
         + SELF_NAME + ")\n"
         "\n"
-        "V08 (round-8/9): secret settings are REDACTED from settings.json in this\n"
+        "To put back a database by hand as well: stop NOIR, copy the file over the old one, and\n"
+        "delete the files next to it that end with -wal and -shm. Better: use Restore in the settings.\n"
+        "\n"
+        "Secret settings are REDACTED from settings.json in this\n"
         "snapshot (keys kept, values replaced). Key recovery: the DB copies beside\n"
         "settings.json still hold the live rows (safety net, never auto-restored) -\n"
         "e.g.  sqlite3 conversations.db 'SELECT * FROM settings'  - or re-enter via\n"
         "Settings. Vault-sealed secrets are unaffected (encrypted under\n"
-        "VAULT_KEY_PATH). Residual: live settings rows remain plaintext in the DB\n"
-        "until the vault migration lands.\n",
+        "VAULT_KEY_PATH). Settings in the database itself are not encrypted.\n",
         encoding="utf-8")
     return d, None
 
 
 def _f20_prune():
-    # 0.6t AA (audit round 7): snapshots carried full code + DB copies forever.
+    # 0.6t AA: snapshots carried full code + DB copies forever.
     # Keep the most recent pre-update-* dirs (5, or as many as the owner chose); older ones are pruned. Other
     # entries under backups/ are NEVER touched. Prune failure never fails an
     # update - the write you just made is the safety net, not this.
@@ -621,7 +619,7 @@ def _f20_smoke(staged_file):
                # live untouched) - such boxes upgrade manually per INSTALL.md.
                NOIR_HOME=_f20_os.path.join(root, "home"), NOIR_REGISTRY=_f20_os.path.join(root, "reg.db"),
                NOIR_PORT=str(port), NOIR_HOST="127.0.0.1", VAULT_KEY_PATH=keyf,
-               # AUDIT/F19: scratch isolation must hold for BOTH spellings. A
+               # Scratch isolation must hold for BOTH spellings. A
                # unit that still exports CAIRN_HOME=<live dir> leaves that
                # name in this env; a staged pre-0.8 build (CLI --force
                # reinstall) reads ONLY CAIRN_* and would smoke-boot against
@@ -720,7 +718,7 @@ def _f20_prepare(man, summ, force=False, asked=False, ready=None):
     _f20_clog("snapshot: capturing pre-update backup")
     snap, snap_err = _f20_snapshot(stamp)
     if snap_err:
-        # B14 (round-9): an incomplete pre-update backup is an ABORT now,
+        # An incomplete pre-update backup is an ABORT now,
         # not a warning - swapping without it leaves an advanced floor and
         # nothing to roll back to.
         _f20_clog("snapshot FAILED: " + snap_err + " - refusing to swap")
@@ -731,7 +729,7 @@ def _f20_prepare(man, summ, force=False, asked=False, ready=None):
         _f20_clog("the AI began to work again - the update waits, nothing was changed")
         _f20_shutil.rmtree(snap, ignore_errors=True)
         return _F20_BUSY, None
-    # B14 (round-9): the swap is atomic and the anti-rollback state advances
+    # The swap is atomic and the anti-rollback state advances
     # only AFTER it lands. Order: journal -> fsynced temp in the target dir
     # -> os.replace -> dir fsync -> state -> pending -> journal cleared. A
     # crash anywhere in there is reconciled on boot against the live SHA.

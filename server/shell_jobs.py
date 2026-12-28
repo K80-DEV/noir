@@ -1,11 +1,11 @@
 # Commands that go on in the background. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# U52 (patch69): DURABLE SHELL JOBS (Agora ShellToolProvider cluster parity).
+# DURABLE SHELL JOBS (Agora ShellToolProvider cluster parity).
 # NOIR's execute_shell was foreground-only, killed at <=120s - the agent
 # could not start anything that outlives a turn. Agora's answer is durable
 # Conch jobs; NOIR's analog is the same philosophy on one host: launch via
-# start_new_session (the F20 house idiom), stdout/err to state/shell-jobs,
+# start_new_session, stdout/err to state/shell-jobs,
 # meta.json on disk. Jobs survive the turn, the session, AND a daemon
 # restart (the process is its own session leader; a job orphaned by a daemon
 # death reports exit code honestly as "unknown" - never a lie).
@@ -14,7 +14,7 @@
 #      wait_for_job, stop_shell_job) MINUS the per-device "server" param -
 #      NOIR is one host. Owned deviation.
 #  (2) FOREGROUND TIMEOUT STILL KILLS (subprocess.run semantics unchanged,
-#      P1-I/B02 intact). Agora's durable-foreground ("never killed") would
+#      Intact). Agora's durable-foreground ("never killed") would
 #      orphan processes with no reaper on this box. background=true is the
 #      supported path for long work. Owned deviation.
 #  (3) Ownership: jobs belong to the launching username; only that
@@ -22,7 +22,7 @@
 #      by regex - path containment by construction.
 #  (4) User tier and share plane do NOT get these (they never join the
 #      tier frozenset or the share floor; share principals fail closed a
-#      second time inside each tool). Same belt-and-suspenders as U51.
+#      second time inside each tool). Same belt-and-suspenders as.
 #  (5) Caps: 16 live jobs box-wide, 64KB of output returned per read,
 #      finished job dirs swept after 7 days.
 # ---------------------------------------------------------------------------
@@ -61,7 +61,7 @@ def _sjob_save(m):
     except Exception:
         pass
 def _sjob_pstart(pid):
-    """AUDIT/F10: kernel start time of pid (clock ticks since boot; field 22
+    """Kernel start time of pid (clock ticks since boot; field 22
     of /proc/<pid>/stat, parsed after the ')' that ends the comm field so a
     hostile process name cannot shift it). None when unreadable. A (pid,
     start time) pair names ONE process for the life of the boot - a bare pid
@@ -72,7 +72,7 @@ def _sjob_pstart(pid):
     except (OSError, ValueError, TypeError, IndexError):
         return None
 def _sjob_pid_alive(pid, pstart=None):
-    # AUDIT/F10: jobs outlive the daemon by design, so after a restart the
+    # Jobs outlive the daemon by design, so after a restart the
     # recorded pid may belong to a stranger. kill(pid, 0) alone then reported
     # the dead job "running" forever (it also held one of the 16 live slots),
     # and stop_shell_job sent SIGTERM/SIGKILL to that stranger's process
@@ -96,7 +96,7 @@ def _sjob_is_zombie(pid):
     except (OSError, ValueError, TypeError, IndexError):
         return False
 def _sj_ledger(kind, actor, detail, trace, mark=None):
-    """NOIR ledger hook, job lane (T5, 2026-12-22). Fail-open: never raises
+    """NOIR ledger hook, job lane. Fail-open: never raises
     into the job path. job.checkpoint rows are fsync'd by ledger.record itself.
     Terminal-row convention: a job is covered by job.checkpoint (natural end)
     OR job.stop (user stop); started-without-either = open gap, visible."""
@@ -118,12 +118,12 @@ def _sjob_refresh(m):
         m["_st"] = "finished"
         return m
     _pid52 = m.get("pid")
-    if _sjob_pid_alive(_pid52, m.get("pstart")) and not _sjob_is_zombie(_pid52):  # AUDIT/F10
+    if _sjob_pid_alive(_pid52, m.get("pstart")) and not _sjob_is_zombie(_pid52):
         m["_st"] = "running"
         return m
     code = None
-    # AUDIT/F10: when the recorded start time no longer matches, the pid now
-    # belongs to a DIFFERENT process. Do not waitpid() it: if that stranger
+    # When the recorded start time no longer matches, the pid now
+    # belongs to a DIFFERENT process. Do not waitpid it: if that stranger
     # happens to be another child of this daemon (a later job that drew the
     # recycled pid), waitpid would answer 0 = "still running" and this dead
     # job would stay live - and stoppable - under someone else's pid.
@@ -215,7 +215,7 @@ def _sjob_start(cmd, wd, username):
             return "Error: could not start job: %.200s" % str(e)
         m = {"id": jid, "username": username or "-", "cmd": str(cmd)[:400],
              "workdir": wd or "", "pid": p.pid, "started": time.time(),
-             "pstart": _sjob_pstart(p.pid),   # AUDIT/F10: identity, not just a number
+             "pstart": _sjob_pstart(p.pid),   # Identity, not just a number
              "ended": None, "exit": None}
         _sjob_save(m)
         _sj_ledger("job.start", username or "-", {"pid": p.pid, "workdir": wd or ""}, jid)
@@ -328,7 +328,7 @@ def _tool_stop_shell_job(args: dict, username=None) -> str:
         if not _sjob_pid_alive(m["pid"], m.get("pstart")) or _sjob_is_zombie(m["pid"]):
             break
         time.sleep(0.1)
-    if _sjob_pid_alive(m["pid"], m.get("pstart")) and not _sjob_is_zombie(m["pid"]):  # AUDIT/F10
+    if _sjob_pid_alive(m["pid"], m.get("pstart")) and not _sjob_is_zombie(m["pid"]):
         try:
             os.killpg(int(m["pid"]), signal.SIGKILL)
         except (ProcessLookupError, PermissionError, OSError):

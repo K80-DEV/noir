@@ -1,13 +1,13 @@
 # Paths, limits, defaults and the log. A part of NOIR: noir.py says how the parts belong together.
 
 # ─── Paths ───────────────────────────────────────────────────────────────────
-# NOIR rename 2026-10-27: NOIR_* is the canonical env prefix. Legacy CAIRN_*
+# NOIR rename: NOIR_* is the canonical env prefix. Legacy CAIRN_*
 # names are still accepted (mirrored into NOIR_* at import) so units written
 # before the rename keep working untouched. Removal: post-0.8 release.
 for _legacy_k in list(os.environ):
     if _legacy_k.startswith("CAIRN_"):
         os.environ.setdefault("NOIR_" + _legacy_k[6:], os.environ[_legacy_k])
-# Mara compat 0.7f (C2), second half: bridge the OTHER direction too, so one
+# Compatibility 0.7f, second half: bridge the OTHER direction too, so one
 # unit file works whichever build is on disk. A pre-rename daemon (prod's
 # 97b648e1 build) reads CAIRN_* natively and knows NOIR_* by nothing; this
 # build reads NOIR_* natively. A drop-in written by an installer can therefore
@@ -27,9 +27,9 @@ for _compat_k in list(os.environ):
         os.environ.setdefault(_compat_old, _compat_v)
 
 BASE = Path(os.environ.get("NOIR_HOME", "/var/lib/cairn"))
-# R1 GREAT RENAME (0.7a) CLOSED at 0.7c: CAIRN_* env names are the ONLY
+# R1 GREAT RENAME CLOSED at 0.7c: CAIRN_* env names are the ONLY
 # spellings. The four HOME/REGISTRY/HOST/PORT fallbacks survived 0.7b on
-# purpose - they were the F20 smoke-harness upgrade contract (a pre-0.7b
+# purpose - they were the smoke-harness upgrade contract (a pre-0.7b
 # daemon's harness spoke MARA_* to staged files). The 0.7b harness dual-sets
 # CAIRN_*+MARA_*, so updates INTO this era always speak CAIRN_*; a hypothetical
 # pre-0.7b daemon staging a 0.7c+ file smoke-boots it against the DEFAULT
@@ -41,7 +41,7 @@ BASE = Path(os.environ.get("NOIR_HOME", "/var/lib/cairn"))
 # marahome.service) and renamed-era (cairn.py / cairn.service) boxes - the
 # live file's own name is the one thing that must never be hardcoded.
 SELF_NAME = os.path.basename(os.path.abspath(__file__))
-# Mara compat 0.7f (C3): the unit a human is told to restart must be the unit
+# Compatibility 0.7f: the unit a human is told to restart must be the unit
 # that actually exists. Deriving it from the filename is right on a stock
 # install and wrong on a box that kept the old unit name (ours: the file is
 # cairn.py, the unit is marahome.service, and every printed rollback line
@@ -51,7 +51,7 @@ SELF_NAME = os.path.basename(os.path.abspath(__file__))
 SERVICE_UNIT = (os.environ.get("NOIR_UNIT") or os.environ.get("CAIRN_UNIT")
                 or (SELF_NAME[:-3] if SELF_NAME.endswith(".py") else "marahome"))
 def _hdr_any(h, *names):
-    """Mara compat 0.7f (C1): read the first request header present from a list
+    """Compatibility 0.7f: read the first request header present from a list
     of spellings. The rename changed the custom headers (X-Cairn-Raw ->
     X-Noir-Raw and friends) and the audited build reads ONLY the new spelling,
     which silently breaks any external poster still sending the old one: a raw
@@ -65,7 +65,7 @@ def _hdr_any(h, *names):
             return _v
     return None
 def _default_registry_path():
-    # 0.7b: the mara-era default probe is gone - cairn-migrate (U16) moved the
+    # 0.7b: the mara-era default probe is gone - cairn-migrate moved the
     # river and this box proves it (/etc/mara no longer exists). One bank only.
     return "/var/lib/cairn/users.db"
 def _provision_script_path():
@@ -79,14 +79,15 @@ def _provision_script_path():
     return "/etc/cairn/cairn-provision.py"
 IDENTITY = BASE / "identity"
 MEMORY_DIR = IDENTITY / "memory"
-SKILLS_DIR = IDENTITY / "skills"  # B-15: per-principal instruction files (Agora-style skills)
+SKILLS_DIR = IDENTITY / "skills"  # Per-principal instruction files (Agora-style skills)
 STATE = BASE / "state"
 SECRETS = BASE / "secrets"
 LOGS = BASE / "logs"
 DB_PATH = STATE / "conversations.db"
-# P3.3 S2: daemon owner - backfill target + owner-scoped reads (/health, /v1, memory)
-# R1 (v0.6n, K80 ruling 2026-09-24 10:00): the instance owner is DERIVED, never baked
-# in. Order: env NOIR_OWNER (the MARA_OWNER fallback died at 0.7b) ->
+DB_WAIT = 30    # seconds to wait while somebody else writes, for example a large sync or import
+# P3.3 daemon owner - backfill target + owner-scoped reads (/health, /v1, memory)
+# The instance owner is DERIVED, never baked
+# in. Order: env NOIR_OWNER ->
 # registry owner row (the answer the first-boot wizard already collects) -> neutral
 # "owner" placeholder (pre-wizard only; the wizard promotes the real name on creation).
 # Shipped artifacts carry zero personal defaults.
@@ -106,31 +107,30 @@ def _r1_derive_owner():
         pass
     return "owner"
 DAEMON_OWNER = _r1_derive_owner()
-# R1fix scar (2026-09-24 10:32 CDT): the boot log line was moved below the logger
+# R1fix scar: the boot log line was moved below the logger
 # definition - `log` does not exist this early in the module and the original placement
 # killed the daemon at import with NameError. Boot-time test string is asserted below.
 KEY_PATH = SECRETS / "featherless.key"
 SYSTEM_PROMPT_PATH = IDENTITY / "system_prompt.md"
-# S4f3: system prompt editor (K80 10:30 spec; last-5 depth is her 13:07
+# System prompt editor (the owner spec; last-5 depth is her 13:07
 # call: "its not a lot of space :)")
 SYSTEM_PROMPT_PRISTINE = IDENTITY / "system_prompt.md.pristine"
 SP_HISTORY_DIR = IDENTITY / "system_prompt.history"
 SP_HISTORY_KEEP = 5
 SP_MAX_BYTES = 8 * 1024 * 1024   # OOM guard, not a design cap
-SP_WARN_CHARS = 100000
-# S4f3 security (K80 13:43): whose instance is this? /home/<slug>/mara-home
+# Security: whose instance is this? /home/<slug>/mara-home
 # -> <slug>. The principal is the registry row with that slug.
 INSTANCE_SLUG = os.path.basename(os.path.dirname(str(BASE)))
 STATIC_DIR = BASE / "static"
-AVATAR_DIR = BASE / "avatars"   # S4f10: per-user agent faces (raw bytes, no transcoding)
-AVATAR_MAX = 10 * 1048576        # S4f10: decoded image cap (owner raised 1 MB -> 10 MB, 2026-09-26)
-AVATAR_BODY_MAX = 14 * 1048576  # S4f10: request cap (10 MB base64 ~ 13.4 MB + JSON)
+AVATAR_DIR = BASE / "avatars"   # Per-user agent faces (raw bytes, no transcoding)
+AVATAR_MAX = 10 * 1048576        # Decoded image cap
+AVATAR_BODY_MAX = 14 * 1048576  # Request cap (10 MB base64 ~ 13.4 MB + JSON)
 AVATAR_EXTS = ("png", "jpg", "gif", "webp")
 AVATAR_TYPES = {"png": "image/png", "jpg": "image/jpeg", "gif": "image/gif", "webp": "image/webp"}
-DEFAULT_AVATAR = STATIC_DIR / "agent.png"  # S4f10: house default face - drop-in file
+DEFAULT_AVATAR = STATIC_DIR / "agent.png"  # House default face - drop-in file
 
 def _avatar_ext(raw: bytes):
-    # S4f10: magic-byte sniff - the bytes are the truth, the filename is a rumor.
+    # Magic-byte sniff - the bytes are the truth, the filename is a rumor.
     if raw[:8] == b"\x89PNG\r\n\x1a\n":
         return "png"
     if raw[:3] == b"\xff\xd8\xff":
@@ -143,12 +143,11 @@ def _avatar_ext(raw: bytes):
 UPLOADS_DIR = BASE / "uploads"
 
 # ─── Config Defaults ─────────────────────────────────────────────────────────
-FEATHERLESS_URL = "https://api.featherless.ai/v1/chat/completions"
 DEFAULT_MODEL = "Qwen/Qwen3.8-27B"
 DEFAULT_TEMPERATURE = 0.7
 DEFAULT_MAX_TOKENS = 16384
 
-# AUDIT/G9 - Mara behaviour change, K80 ruling 2026-11-11.
+# The agent behaviour change, by design.
 # The /v1 door used to put the owner's FULL effective system prompt - persona,
 # memory files, selected skills - in front of every call from an app that sent
 # none. That door exists so a third-party phone app can chat through your box.
@@ -158,7 +157,7 @@ DEFAULT_MAX_TOKENS = 16384
 # gets restored instead of the page getting a warning paragraph.
 # Opt-IN is explicit and root-scope only (the decision to let a token-holder
 # read your identity files is not one a setting written over HTTP should make):
-#   Environment=NOIR_V1_IDENTITY=full   in the service drop-in, then restart.
+#   Environment=NOIR_V1_IDENTITY=full in the service drop-in, then restart.
 # The legacy CAIRN_V1_IDENTITY spelling works too via the env bridge.
 # Token, model config, rate limiting and every other part of the door: unchanged.
 V1_MINIMAL_PROMPT = (
@@ -171,7 +170,7 @@ V1_MINIMAL_PROMPT = (
 
 
 def _v1_system_prompt() -> str:
-    """AUDIT/G9: what the /v1 door supplies when the caller sent no system
+    """What the /v1 door supplies when the caller sent no system
     message. Minimal unless the operator opted in at root scope. Split out into
     a function so a probe can prove the default without dialling a provider -
     a fix nobody can demonstrate is only a hypothesis."""
@@ -183,16 +182,16 @@ def _v1_system_prompt() -> str:
         _ident = ""
     return SYSTEM_PROMPT if _ident == "full" else V1_MINIMAL_PROMPT
 CONTEXT_BUDGET = 262144  # 256K
-# S4f2: version tag (K80 12:07/12:12; format locked 12:20).
-#   C.A.I.R.N.  v<version> // <series> // <build>
+# Version tag.
+#   C.A.I.R.N. v<version> // <series> // <build>
 # Basalt = the 0.X series (maintained through 1.0). Ghostlight is the
-# build name HELD for the whole Basalt run (K80 12:34 - one name keeps
+# build name HELD for the whole Basalt run (the owner - one name keeps
 # sanity; builds are distinguished by the version bump + build SHA).
-# FLINT is reserved for 1.0 itself (all caps, per S5a).
-VERSION = "0.8.7.8"  # from here on the server and the Android app share their version numbers
-BUILD_SERIES = "BASALT"    # 0.X series (S5a+K80 20:51Z: series name ALL CAPS too)
-BUILD_NAME = "GHOSTLIGHT"  # K80 rulings: S4f2 HELD for the whole Basalt run through 1.0;
-# S5a (2026-09-24 14:22 CDT) build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
+# FLINT is reserved for 1.0 itself.
+VERSION = "0.8.7.9"  # from here on the server and the Android app share their version numbers
+BUILD_SERIES = "BASALT"    # 0.X series
+BUILD_NAME = "GHOSTLIGHT"  # By design: HELD for the whole Basalt run through 1.0;
+# Build names ALL CAPS from v0.6q (0.6n-0.6p shipped artifacts keep
 # "Ghostlight" as published history - forward-only). Builds differ by version + sha only.
 NOIR_VERSION_LINE = "v%s // %s // %s" % (VERSION, BUILD_SERIES, BUILD_NAME)  # at the foot of the web pages
 def _daemon_build_sha():
@@ -222,7 +221,7 @@ def _close_stream_rec(conv_id):
     with _SSE_LOCK:
         old = _STREAMS.pop(conv_id, None)
     if old:
-        # P1-I/S05: listeners are dicts now; mark the recorder finished
+        # Listeners are dicts now; mark the recorder finished
         # BEFORE the sentinel so a re-attach that lands right now closes
         # cleanly instead of tailing a queue that never dies.
         old["full"] = True
@@ -231,14 +230,14 @@ def _close_stream_rec(conv_id):
                 entry["q"].put_nowait(None)
             except Exception:
                 pass
-COMPACTION_THRESHOLD = 0.80  # PATCH56/U39a marker
-# PATCH56/U39a (K80 ask): the old collar of 10 throttled real agent
-# turns. Ceiling now = the P1-H/U whole-turn fuse (200 tool calls);
+COMPACTION_THRESHOLD = 0.80  # Marker
+# The old collar of 10 throttled real agent
+# turns. Ceiling now = the whole-turn fuse (200 tool calls);
 # since each continuing iteration costs >=1 tool call, the loop stays
 # bounded regardless. Override via env NOIR_MAX_TOOL_ITERATIONS.
 def _env_int(name, default, lo=None, hi=None, strict=False):
-    # AUDIT/B13: a junk or out-of-range integer in the environment used to
-    # kill the daemon at import with a bare int() traceback (logging is not
+    # A junk or out-of-range integer in the environment used to
+    # kill the daemon at import with a bare int traceback (logging is not
     # even configured this early). Say what was wrong and use the default.
     # strict=True is for values where a silent default would be WORSE than
     # not starting (the port: nobody who typed a bad NOIR_PORT wants the
@@ -264,10 +263,10 @@ def _env_int(name, default, lo=None, hi=None, strict=False):
 MAX_TOOL_ITERATIONS = _env_int("NOIR_MAX_TOOL_ITERATIONS", 200, 1, 100000)
 HOST = os.environ.get("NOIR_HOST", "127.0.0.1")
 PORT = _env_int("NOIR_PORT", 8470, 1, 65535, strict=True)
-# P3.3 S3: daemon-level tools kill switch (lite instance runs NOIR_TOOLS=off
-# - chat only). 0.7b: the MARA_TOOLS spelling retired with the fallbacks.
+# P3.3 daemon-level tools kill switch (lite instance runs NOIR_TOOLS=off
+# chat only). 0.7b: the MARA_TOOLS spelling retired with the fallbacks.
 TOOLS_ENABLED = os.environ.get("NOIR_TOOLS", "on").strip().lower() != "off"
-# P3.3 S3p-v2: instance tier (env NOIR_TIER, from /etc/cairn/agents/<slug>.env;
+# P3.3 instance tier (env NOIR_TIER, from /etc/cairn/agents/<slug>.env;
 # the MARA_TIER fallback died at 0.7b).
 # owner/admin tier: full tools, user role must be admin|owner.
 # user tier: web_search + web_fetch only (filtered below, enforced at dispatch).
@@ -276,14 +275,14 @@ TOOLS_ENABLED = os.environ.get("NOIR_TOOLS", "on").strip().lower() != "off"
 TIER = os.environ.get("NOIR_TIER", "owner").strip().lower()
 TIER_TOOLS = {"owner": None, "admin": None, "user": frozenset(("web_search", "web_fetch", "memory", "recall",
                            "list_conversations", "read_conversation", "look_back", "read_more"))}
-# ─── Uploads & attachments (P3.2) ─────────────────────────────────────────────
+# ─── Uploads & attachments ─────────────────────────────────────────────
 # A file is sent as it is and goes straight to disk. Older pages and scripts send base64 in JSON,
 # which has to fit into memory and stays at 15 MB.
 UPLOAD_BODY_MAX = 24 * 1024 * 1024    # hard JSON body cap (15 MB decodes to ~20 MB b64)
 SHARE_UPLOAD_MAX = 15 * 1024 * 1024   # guests of a share
 SHARE_UPLOAD_QUOTA = 256 * 1024 * 1024
 UPLOAD_KEEP_FREE = 1024 * 1024 * 1024  # an upload never fills the disk further than this
-# V15 (0.6w): the per-file cap above never bounded the SUM of files -
+# The per-file cap above never bounded the SUM of files -
 # repeated 15 MB uploads grew disk without limit. Aggregate quotas, in
 # bytes, env-overridable for tests and small disks; 0 disables a tier.
 def _env_bytes(name, default):
@@ -296,11 +295,11 @@ UPLOAD_MAX_BYTES = _env_bytes("NOIR_UPLOAD_MAX_BYTES", 512 * 1024 * 1024)
 FULL_VIDEO_MAX = _env_bytes("NOIR_FULL_VIDEO_MAX_BYTES", 100 * 1024 * 1024)   # travels inside the request to the model
 USER_UPLOAD_QUOTA = _env_bytes("NOIR_USER_UPLOAD_QUOTA_BYTES", 5 * 1024 * 1024 * 1024)
 GLOBAL_UPLOAD_QUOTA = _env_bytes("NOIR_GLOBAL_UPLOAD_QUOTA_BYTES", 20 * 1024 * 1024 * 1024)
-UPLOAD_PENDING_SECS = 600   # V15: reserve expires if the file write never lands
+UPLOAD_PENDING_SECS = 600   # Reserve expires if the file write never lands
 _QUOTA_GLOBAL = "*"         # sentinel user_quota row: instance-wide used_bytes
 TEXT_INLINE_MAX = 64 * 1024           # text files larger than this become tool pointers
 MAX_ATTACH_PER_MSG = 8
-# patch33 (K80 W1 2026-10-06): video frame ingest extracts frames CLIENT-side
+# video frame ingest extracts frames CLIENT-side
 # and ships them as ordinary image uploads - one message can legitimately
 # carry a 24-64 frame set. Chat-send ceiling ONLY: agent reply file sinks
 # (send_file paths) deliberately keep MAX_ATTACH_PER_MSG = 8.
@@ -314,11 +313,8 @@ TEXT_SUFFIX = {".txt", ".md", ".markdown", ".py", ".sh", ".bash", ".js", ".ts", 
                ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".log", ".csv",
                ".sql", ".xml", ".env"}
 
-# ─── Compaction (P2) ─────────────────────────────────────────────────────────
-# Verbatim port of the Agora `contextCompactPrompt` (captured from
-# Agora_export_2026-09-15.agora settings.json, key contextCompactPrompt,
-# 5520 chars, 2026-09-15). Ported verbatim on purpose — this is the prompt
-# that shapes Mara's continuity handoffs; paraphrasing it changes behavior.
+# ─── Compaction ─────────────────────────────────────────────────────────
+# What a model gets that sums up the older part of a chat. The user can write another one.
 COMPACT_PROMPT = """You are NOIR's conversation-state compactor for a continuing assistant-user relationship.
 
 Create a compact, accurate, standalone continuity handoff for the future instance of the same assistant. The handoff must let it continue the substantive conversation naturally, preserve the user's intent and preferences, and avoid pretending it knows or completed anything not supported by the transcript.
@@ -395,13 +391,13 @@ Then include only relevant sections from this list. Omit empty sections.
 ## Critical references
 ## Notes for the next instance
 
-"Notes for the next instance" is optional: a few short, dated caveats for the next instance (work in flight, pending verdicts, time-of-day or user-state notes such as "user is groggy, keep replies light").
+"Notes for the next instance" is optional: a few short, dated caveats for the next instance (work in flight, or something the user is waiting for).
 
 Be concise but preserve enough context that the next assistant can continue naturally without asking for information already established. Prefer durable facts over unnecessary chronology. Preserve nuance where certainty, provenance, consent, or safety matters."""
 
 COMPACT_KEEP_RECENT = 12
 COMPACT_MAX_TOKENS = 30000
-# PATCH46/U29 (K80 2026-10-07, Agora exam): contextCompactRetainCount rides
+# ContextCompactRetainCount rides
 # the settings-import map as "compact_keep_recent". The fold honors it when
 # set; the house default 12 stays for every box that never imported one.
 # Fence 1..200: a 0 or junk value would fold nothing or eat the window.
@@ -418,7 +414,7 @@ for d in [STATE, SECRETS, LOGS, IDENTITY, MEMORY_DIR, SKILLS_DIR, UPLOADS_DIR, A
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-    # F4: marahome.log dev file retired from boot - stderr -> journal is the
+    # marahome.log dev file retired from boot - stderr -> journal is the
     # unconditional death rattle; the file reopens (same path, same format)
     # only while an account runs Verbose logs (see _logs_file_gate).
     handlers=[

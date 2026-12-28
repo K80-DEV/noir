@@ -498,33 +498,35 @@ def main():
         _f20_trial_boot()
         _f20_trial_watch()   # before anything that could hang
         _f22_boot()
+    _ha_heal(DB_PATH)
+    _ha_heal(REGISTRY_PATH)
     init_db()
     init_registry()
-    if "--update-check" in sys.argv[1:]:        # F20 CLI parity
+    if "--update-check" in sys.argv[1:]:        # CLI parity
         sys.exit(_f20_cli_check())
     if "--update-install" in sys.argv[1:]:
         sys.exit(_f20_cli_install(force=("--force" in sys.argv[1:])))
     if "--reset-second-step" in sys.argv[1:]:
         sys.exit(_si_cli(sys.argv[1:]))
-    if "--reset-password" in sys.argv[1:]:  # T-B15 (R9 B15): locked-out recovery
+    if "--reset-password" in sys.argv[1:]:  # Locked-out recovery
         sys.exit(_cli_reset_password(sys.argv[1:]))
-    _p1i_file_mode_sweep()   # P1-I/S09/S20: state 0700, DBs 0600, uploads 0600
+    _p1i_file_mode_sweep()   # State 0700, DBs 0600, uploads 0600
     _mobile_gc()
-    _export_tmp_sweep()      # V20/T-B21: reap export temps from crashed builds
-    _f26_seed_tier_files()   # F26: seed lore-free Tier-1 base where absent (no-op on NOIR)
-    _sp_history_migrate()    # T-A1 (0.6w): archive pre-buckets flat history entries (once)
+    _export_tmp_sweep()      # Reap export temps from crashed builds
+    _f26_seed_tier_files()   # Seed lore-free Tier-1 base where absent (no-op on NOIR)
+    _sp_history_migrate()    # Archive pre-buckets flat history entries (once)
     reload_identity()
     _ha_boot()              # two servers: who is active? Before any task can start
     _ha_install_gate()
-    _p1c_install_dispatch_safety()  # P1-C/F9: no handler bug may leave a client dangling
+    _p1c_install_dispatch_safety()  # No handler bug may leave a client dangling
     _gr_start()
     _mt_start()
     _vw_clean()
-    _f18_start()  # F18 scheduler (daemon thread, never kills boot)
-    _f20_init()     # F20 updater dirs (0700)
-    _f20_boot_reconcile()  # B14 (0.6w): finish/discard an interrupted swap BEFORE any welcome stamp
+    _f18_start()  # Scheduler (daemon thread, never kills boot)
+    _f20_init()     # Updater dirs (0700)
+    _f20_boot_reconcile()  # Finish/discard an interrupted swap BEFORE any welcome stamp
     _f20_all_start()
-    _f20_boot_note()  # F20: stamp post-update boot; welcome gate reads the marker
+    _f20_boot_note()  # Stamp post-update boot; welcome gate reads the marker
 
     def _sighup(_s, _f):
         reload_identity()
@@ -532,7 +534,7 @@ def main():
     signal.signal(signal.SIGHUP, _sighup)
 
     def _sigterm(_s, _f):
-        # AUDIT/B12: `systemctl stop` sends SIGTERM, which had no handler - the
+        # `systemctl stop` sends SIGTERM, which had no handler - the
         # process was simply killed: no "Shutting down" line, no daemon.shutdown
         # event, listener never closed. Route it through the same clean exit
         # Ctrl-C already takes (handlers run on the main thread, which is the
@@ -540,21 +542,21 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, _sigterm)
 
-    _f19_setup_token_init()  # R9-B4/N1: one-time claim token when HOST is not loopback
+    _f19_setup_token_init()  # One-time claim token when HOST is not loopback
     try:
         server = _BoundedHTTPServer((HOST, PORT), MaraHandler)
     except OSError as _b13_e:
-        # AUDIT/B13: "address already in use" (a second copy, or a stale one
+        # "address already in use" (a second copy, or a stale one
         # still holding the port) used to end in a bare socketserver traceback.
         log.error("cannot listen on %s:%d - %s. Is another NOIR already running on this port? "
                   "(NOIR_PORT / NOIR_HOST choose the address)", HOST, PORT, _b13_e)
         raise SystemExit(1)
-    # H08 (audit 2026-09-24, K80 "no half-backed fixes") supersedes the F29 R4
+    # Supersedes the R4
     # "never fatal" stance: recoverable-plain was only ever recoverable by
     # someone reaching the box the way they MEANT to - over TLS. A non-loopback
     # bind with a broken or missing cert now refuses to serve at all instead of
     # silently downgrading a formerly-HTTPS address to plaintext. Loopback
-    # keeps the maintenance-door degrade. Wiring lives in _tls_wire().
+    # keeps the maintenance-door degrade. Wiring lives in _tls_wire.
     _tls_wire(server)
     _f22_booted()
     log.info("noir daemon v%s // %s // %s (sha %s) listening on %s:%d (pid %d)",
@@ -577,6 +579,8 @@ def main():
         log_event(DAEMON_OWNER, "daemon.shutdown", pid=os.getpid())
         server.shutdown()
         try:
-            server.server_close()   # AUDIT/B12: release the listening socket
+            server.server_close()   # Release the listening socket
+            with contextlib.suppress(sqlite3.Error), contextlib.closing(sqlite3.connect(DB_PATH, timeout=2)) as db:
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)")     # after a normal stop, the file alone is complete
         except Exception:
             pass

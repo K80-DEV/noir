@@ -1,9 +1,8 @@
 # Sync with the app. A part of NOIR: noir.py says how the parts belong together.
 
-MANIFEST_WEB = """{"id": "/mara/", "name": "NOIR", "short_name": "NOIR", "description": "Your agent's home - chat, memory, and the whole house's tools.", "start_url": "/mara/", "scope": "/mara/", "display": "standalone", "orientation": "any", "background_color": "#05070d", "theme_color": "#05070d", "icons": [{"src": "/mara/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, {"src": "/mara/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"}]}"""
+MANIFEST_WEB = """{"id": "/noir/", "name": "NOIR", "short_name": "NOIR", "description": "Your own AI: chats, memory and tools on your server.", "start_url": "/noir/", "scope": "/noir/", "display": "standalone", "orientation": "any", "background_color": "#05070d", "theme_color": "#05070d", "icons": [{"src": "/noir/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}, {"src": "/noir/static/color.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"}]}"""
 
-SERVICE_WORKER = """/* Mara PWA service worker — app-shell cache, API never cached.
-   Mara | Auth: K80 | 2026-09-15 (P3.1) */
+SERVICE_WORKER = """/* Service worker: keeps the page itself, never an answer of the API. */
 const CACHE = 'cairn-shell-v1';
 const SHELL = ['./', 'settings', 'static/color.png', 'manifest.webmanifest'];
 
@@ -27,7 +26,7 @@ self.addEventListener('fetch', (e) => {
   if (p.indexOf('/api/') !== -1 || p.indexOf('/v1/') !== -1 || p.indexOf('/health') !== -1) return;
   e.respondWith(
     fetch(e.request).then((resp) => {
-      /* AUDIT/F14: cache GOOD same-origin answers only. The old put() also
+      /* cache GOOD same-origin answers only. The old put() also
          stored 404/500 pages and login redirects, then served them back as
          the "offline" copy of that URL. */
       if (resp && resp.ok && resp.type === 'basic') {
@@ -41,30 +40,31 @@ self.addEventListener('fetch', (e) => {
   );
 });"""
 
-# H16 (audit 2026-09-24, K80 "no half-backed fixes"): stock
+# Stock
 # ThreadingHTTPServer is thread-per-connection with NO admission control -
 # any client that can reach the port can park as many workers as it likes,
 # each held for the full socket timeout. The semaphore below is the budget
 # the server never had: over budget gets an immediate 503 + close, never a
 # queued thread. Env NOIR_MAX_WORKERS (default 64) is the whole knob; the
 # reverse-proxy guidance in /help/tls still applies (limits there help too).
+import ssl as _mb_ssl  # noqa: E402
 import threading as _h16_th
-MAX_WORKERS = max(4, _env_int("NOIR_MAX_WORKERS", 64, 1, 100000))  # AUDIT/B13
-_TLS_HANDSHAKE_TIMEOUT = 15.0  # T-A3: bound on one server-side TLS handshake
-HEADER_TIMEOUT_S = 15.0  # R9/B9/V12: request line + headers must arrive inside
-                         # this. The long P1-B/H16 guard starts only once a
-                         # full request exists (MaraHandler.parse_request),
+MAX_WORKERS = max(4, _env_int("NOIR_MAX_WORKERS", 64, 1, 100000))
+_TLS_HANDSHAKE_TIMEOUT = 15.0  # Bound on one server-side TLS handshake
+HEADER_TIMEOUT_S = 15.0  # Request line + headers must arrive inside
+                         # this. The long guard starts only once a
+                         # full request exists,
                          # and the header deadline re-arms for EVERY request
                          # on a keep-alive connection (handle_one_request).
-PER_IP_MAX = max(4, MAX_WORKERS // 4)  # R9/B9: per-address live-socket cap.
+PER_IP_MAX = max(4, MAX_WORKERS // 4)  # Per-address live-socket cap.
                          # Enforced only when NOIR faces clients directly
                          # (TLS mode != proxy): behind a reverse proxy every
                          # client shares the proxy's address and the proxy
                          # owns slowloris defence - /help/tls guidance stands.
-_ip_live = {}            # R9/B9: accepted sockets currently held, per peer IP
+_ip_live = {}            # Accepted sockets currently held, per peer IP
 _ip_lock = _h16_th.Lock()
 def _ip_key(ip):
-    # R10-02: an IPv6 host owns a whole /64 - count it as one peer.
+    # An IPv6 host owns a whole /64 - count it as one peer.
     try:
         a = _nc_ip.ip_address(ip)
         if a.version == 6 and a.ipv4_mapped is None:
@@ -72,7 +72,7 @@ def _ip_key(ip):
     except ValueError:
         pass
     return ip
-_DEADLINES = {}          # R10-02: socket -> monotonic wall-clock deadline
+_DEADLINES = {}          # Socket -> monotonic wall-clock deadline
 _DEADLINE_LOCK = _h16_th.Lock()
 def _deadline_arm(sock, seconds):
     with _DEADLINE_LOCK:
@@ -81,7 +81,7 @@ def _deadline_disarm(sock):
     with _DEADLINE_LOCK:
         _DEADLINES.pop(sock, None)
 def _deadline_reaper():
-    # R10-02 (R9 B9/V12 residual): settimeout() is an IDLE timeout per recv, so
+    # Settimeout is an IDLE timeout per recv, so
     # one byte every 14 s held a worker forever. This is the real deadline: a
     # socket still inside its header/body window when the clock runs out is
     # shut down, which wakes the blocked recv with EOF and frees the worker.
@@ -117,14 +117,14 @@ def _ip_release(ip):
             _ip_live[ip] = n
 
 class _BoundedHTTPServer(ThreadingHTTPServer):
-    daemon_threads = True  # the historical main() posture now lives with the class
-    _tls_ctx = None  # T-A3: set by _tls_wire; None => plaintext server
+    daemon_threads = True  # the historical main posture now lives with the class
+    _tls_ctx = None  # Set by _tls_wire; None => plaintext server
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
         self._worker_sem = _h16_th.BoundedSemaphore(MAX_WORKERS)
     def _refuse(self, request):
-        # R9/B9: admission refusal (extracted from process_request, same bytes).
-        # T-A3: on a TLS server the peer is still waiting for a ServerHello;
+        # Admission refusal (extracted from process_request, same bytes).
+        # On a TLS server the peer is still waiting for a ServerHello;
         # raw HTTP bytes would be garbage, so the honest 503 is plaintext-only.
         if self._tls_ctx is None:
             try:
@@ -136,7 +136,7 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
     def process_request(self, request, client_address):
         if not self._worker_sem.acquire(blocking=False):
             return self._refuse(request)
-        # R9/B9: per-IP cap AFTER the global slot; an IP refusal hands its
+        # Per-IP cap AFTER the global slot; an IP refusal hands its
         # global slot straight back. Skipped in proxy mode, where every
         # client shares the proxy's address and the proxy owns slowloris
         # defence (/help/tls guidance unchanged).
@@ -148,17 +148,17 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
     def _worker(self, request, client_address):
         try:
             if self._tls_ctx is not None:
-                # T-A3: the TLS handshake happens HERE - per accepted
-                # connection, inside a bounded worker - never inside accept().
+                # The TLS handshake happens HERE - per accepted
+                # connection, inside a bounded worker - never inside accept.
                 # The listener stays a plain socket, so an idle or stalled TCP
-                # connection can burn at most ONE worker slot (H16 semaphore)
+                # connection can burn at most ONE worker slot
                 # and only until the handshake timeout below fires.
                 request = self._tls_ctx.wrap_socket(
                     request, server_side=True, do_handshake_on_connect=False)
                 request.settimeout(_TLS_HANDSHAKE_TIMEOUT)
-                # R11-02: settimeout is a per-recv IDLE timeout; a ClientHello
+                # Settimeout is a per-recv IDLE timeout; a ClientHello
                 # dribbled one byte at a time resets it forever and pins this
-                # worker. The R10-02 reaper is the real wall clock - arm it
+                # worker. The reaper is the real wall clock - arm it
                 # around the handshake too (it shuts the socket down, which
                 # unblocks do_handshake's recv).
                 _deadline_arm(request, _TLS_HANDSHAKE_TIMEOUT)
@@ -167,11 +167,14 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
                 finally:
                     _deadline_disarm(request)
             self.finish_request(request, client_address)
+        except (_mb_ssl.SSLError, ConnectionError, TimeoutError):
+            # A scanner, a browser that does not trust the certificate, or a connection that broke off.
+            log.debug("connection from %s ended early", client_address[0])
         except Exception:
             self.handle_error(request, client_address)
         finally:
             self.shutdown_request(request)
-            if _TLS_RUNTIME != "proxy":  # R9/B9: mirror of the admission
+            if _TLS_RUNTIME != "proxy":  # Mirror of the admission
                 _ip_release(client_address[0])  # gate; _TLS_RUNTIME is fixed
                                                 # for the life of the process
             self._worker_sem.release()
@@ -368,7 +371,7 @@ def _mobile_missing(pieces, username, names):
 def _mobile_gc(username=None, grace=86400.0):
     """Delete pieces that no saved chat uses. The grace period protects running transfers."""
     try:
-        with contextlib.closing(_mobile_pieces_db()) as pieces, contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        with contextlib.closing(_mobile_pieces_db()) as pieces, contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
             owners = [username] if username else [r[0] for r in pieces.execute("SELECT DISTINCT username FROM pieces")]
             for owner in owners:
                 live = set()
@@ -472,11 +475,11 @@ def _mobile_archive_state(db, username, cid, generation=None):
 
 
 # mobile_sync_archives.projection, as JSON:
-#   marks    the message rows that the saved archive describes, in order
-#   sources  for each row, the digest of the Android message it was made from, or null
-#   synced   the revision that the saved archive describes
+#   marks the message rows that the saved archive describes, in order
+#   sources for each row, the digest of the Android message it was made from, or null
+#   synced the revision that the saved archive describes
 #   accepted the revision created by the last upload; merged tells if it added web changes
-#   known    for each revision a phone may hold: [row count, title, last visible message ID]
+#   known for each revision a phone may hold: [row count, title, last visible message ID]
 def _mobile_saved(db, cid):
     row = db.execute("SELECT projection, payload FROM mobile_sync_archives WHERE conv_id=?", (cid,)).fetchone()
     if row is None:
@@ -692,7 +695,7 @@ def _mobile_download(username, cid, native):
     """Bring the saved archive up to date with the web chat. Returns (revision, members)."""
     if cid in _STREAMS:
         raise _MobileSyncError(409, "wait for the NOIR response to finish before syncing")
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         db.execute("BEGIN")
         state = _mobile_archive_state(db, username, cid)
         if state is None:
@@ -724,7 +727,7 @@ def _mobile_download(username, cid, native):
              if marks[:value[0]] == info["marks"][:value[0]]}
     known[revision] = [len(marks), row[0], tail]
     info.update(marks=marks, sources=sources, synced=revision, known=known)
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         db.execute("BEGIN IMMEDIATE")
         latest = _mobile_archive_state(db, username, cid)
         if latest is None or latest[0] != revision:
@@ -744,7 +747,7 @@ def _mobile_commit(username, cid, members, base, operation):
         archive.db.commit()
         version = _mobile_check_archive(archive)
         title, tail = _mobile_graph(archive, cid)
-        with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
             db.execute("BEGIN")
             state = _mobile_archive_state(db, username, cid)
             info, saved = _mobile_saved(db, cid)
@@ -868,7 +871,7 @@ def _mobile_archive_handler(handler, username, path, query, write):
                 handler._json(200, _mobile_commit(username, cid, _mobile_members(body.get("members")),
                                                   None if base == "new" else base, operation))
         elif query.get("peek") == "1":
-            with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+            with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
                 db.execute("BEGIN")
                 state = _mobile_archive_state(db, username, cid)
             if state is None:
@@ -892,20 +895,26 @@ _MOBILE_LIBRARY_CAP = 24 * 1024 * 1024
 _MOBILE_LIBRARY_SETTINGS = {"compaction_prompt": COMPACT_PROMPT_CAP}
 
 
-def _mobile_library_snapshot(db, username, directory):
-    descriptions = _mem_meta_read(directory)
-    entries = {}
-    total = 0
+def _mobile_files(directory, find, kind, cap, total_cap):
+    """The files of a library as entries. [find] gives the only path that a name may have."""
+    entries, total, descriptions = {}, 0, _mem_meta_read(directory)
     for path in directory.glob("*.md"):
-        if (path.is_symlink() or not path.is_file() or chr(92) in path.name
-                or _memory_file_path(path.name, username) != path):
+        if path.is_symlink() or not path.is_file() or chr(92) in path.name or find(path.name) != path:
             continue
         data = path.read_bytes()
         total += len(data)
-        if total > MEMORY_TOTAL_CAP or len(data) > MEMORY_FILE_CAP or len(entries) >= 2048:
-            raise _MobileSyncError(413, "memory library exceeds sync limits")
-        entries["memory:" + path.name] = {"text": data.decode("utf-8"),
-                                          "label": descriptions.get(path.name, "")}
+        if total > total_cap or len(data) > cap or len(entries) >= 2048:
+            raise _MobileSyncError(413, "%s library exceeds sync limits" % kind)
+        entries[kind + ":" + path.name] = {"text": data.decode("utf-8"), "label": descriptions.get(path.name, "")}
+    return entries
+
+
+def _mobile_library_snapshot(db, username, directory, skills=None):
+    """[skills] is the folder with the skills if the app asks for them. An older app would take an entry that it does not know for
+    one that the user deleted on the phone."""
+    entries = _mobile_files(directory, lambda name: _memory_file_path(name, username), "memory", MEMORY_FILE_CAP, MEMORY_TOTAL_CAP)
+    if skills is not None:
+        entries.update(_mobile_files(skills, lambda name: _skill_file_path(name, username), "skill", SKILL_FILE_CAP, SKILL_TOTAL_CAP))
     for pid, name, body in db.execute("SELECT id,name,body FROM prompts WHERE username=?", (username,)):
         entries["prompt:" + pid] = {"label": name, "text": body}
     for key, value in db.execute("SELECT key,value FROM settings WHERE username=?", (username,)):
@@ -915,15 +924,17 @@ def _mobile_library_snapshot(db, username, directory):
     return revision, entries
 
 
-def _mobile_library_validate(username, changes, current):
+def _mobile_library_validate(username, changes, current, skills=None):
     updated = current.copy()
     for key, value in changes.items():
         kind, _, name = key.partition(":")
         if (kind == "memory" and (chr(92) in name or any(ord(c) < 32 for c in name)
                                    or _memory_file_path(name, username) is None)
+                or kind == "skill" and (skills is None or chr(92) in name or any(ord(c) < 32 for c in name)
+                                        or _skill_file_path(name, username) is None)
                 or kind == "prompt" and not _valid_conv_id(name)
                 or kind == "setting" and name not in _MOBILE_LIBRARY_SETTINGS
-                or kind not in ("memory", "prompt", "setting")):
+                or kind not in ("memory", "skill", "prompt", "setting")):
             raise _MobileSyncError(400, "invalid library entry identity")
         if value is None:
             updated.pop(key, None)
@@ -935,6 +946,9 @@ def _mobile_library_validate(username, changes, current):
         if kind == "memory":
             if len(label) > DESC_MAX or len(body.encode()) > MEMORY_FILE_CAP:
                 raise _MobileSyncError(413, "memory text or description exceeds the sync limit")
+        elif kind == "skill":
+            if len(label) > DESC_MAX or len(body.encode()) > SKILL_FILE_CAP:
+                raise _MobileSyncError(413, "the skill %s is too long for NOIR" % name)
         elif kind == "setting":
             if label or not body.strip() or len(body.encode()) > _MOBILE_LIBRARY_SETTINGS[name]:
                 raise _MobileSyncError(400, "invalid portable setting")
@@ -947,6 +961,9 @@ def _mobile_library_validate(username, changes, current):
     memory = [v for k, v in updated.items() if k.startswith("memory:")]
     if len(memory) > 2048 or sum(len(v["text"].encode()) for v in memory) > MEMORY_TOTAL_CAP:
         raise _MobileSyncError(413, "account memory exceeds the sync limit")
+    skill_texts = [v["text"] for k, v in updated.items() if k.startswith("skill:")]
+    if len(skill_texts) > 2048 or sum(len(t.encode()) for t in skill_texts) > SKILL_TOTAL_CAP:
+        raise _MobileSyncError(413, "the skills exceed the sync limit")
 
 
 def _mobile_write_memory_file(path, data):
@@ -960,10 +977,11 @@ def _mobile_write_memory_file(path, data):
             staged.unlink(missing_ok=True)
 
 
-def _mobile_library_apply(db, username, directory, changes):
+def _mobile_library_apply(db, username, directory, changes, skills=None):
     originals = {}
-    descriptions = _mem_meta_read(directory)
-    meta = directory / "memory_meta.json"
+    folders = {"memory": directory, "skill": skills}
+    descriptions = {kind: _mem_meta_read(folder) for kind, folder in folders.items() if folder is not None}
+    touched = {}    # kind -> {file name: whether it is new, None if it is gone}
     now = time.time()
 
     def write(path, data):
@@ -994,19 +1012,26 @@ def _mobile_library_apply(db, username, directory, changes):
                                " ON CONFLICT(id) DO UPDATE SET name=excluded.name,body=excluded.body,updated=excluded.updated",
                                (name, username, value["label"], value["text"], now, now))
                 continue
-            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-            path = directory / name
+            folder = folders[kind]
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path = folder / name
             if path.is_symlink():
-                raise _MobileSyncError(409, "a memory name is already in use")
+                raise _MobileSyncError(409, "a %s name is already in use" % kind)
+            touched.setdefault(kind, {})[name] = None if value is None else not path.exists()
             write(path, value["text"].encode() if value is not None else None)
             if value is not None and value["label"]:
-                descriptions[name] = value["label"]
+                descriptions[kind][name] = value["label"]
             else:
-                descriptions.pop(name, None)
-        if originals:
+                descriptions[kind].pop(name, None)
+        for kind in touched:
+            meta = folders[kind] / "memory_meta.json"
             if meta.is_symlink():
-                raise _MobileSyncError(409, "the memory catalog cannot be updated")
-            write(meta, json.dumps(descriptions, sort_keys=True).encode())
+                raise _MobileSyncError(409, "the %s catalog cannot be updated" % kind)
+            write(meta, json.dumps(descriptions[kind], sort_keys=True).encode())
+        chosen = _skills_selected(username) if "skill" in touched else None
+        if chosen is not None:      # a new skill is on, as if it was saved here
+            write(_skills_sel_path(username), json.dumps({"selected": sorted(
+                {n for n in chosen if touched["skill"].get(n, False) is not None} | {n for n, new in touched["skill"].items() if new})}).encode())
         db.commit()
     except Exception:
         for path, data in reversed(list(originals.items())):
@@ -1017,28 +1042,29 @@ def _mobile_library_apply(db, username, directory, changes):
         raise
 
 
-def _mobile_library_handler(handler, username, write):
+def _mobile_library_handler(handler, username, write, with_skills=False):
     body = handler._json_object_body(_MOBILE_LIBRARY_CAP) if write else None
     if write and body is None:
         return
     directory = _user_memory_dir(username)
+    skills = _user_skills_dir(username) if with_skills else None
     try:
-        if directory is None or directory.is_symlink():
+        if directory is None or directory.is_symlink() or with_skills and (skills is None or skills.is_symlink()):
             raise _MobileSyncError(403, "memory namespace is unavailable")
-        with _MEMORY_LOCK, sqlite3.connect(DB_PATH) as db:
+        with _MEMORY_LOCK, _SKILLS_LOCK, sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            revision, entries = _mobile_library_snapshot(db, username, directory)
+            revision, entries = _mobile_library_snapshot(db, username, directory, skills)
             if write:
                 if body.get("base") != revision:
                     raise _MobileSyncError(409, "the NOIR account library changed; retry sync")
                 changes = body.get("changes")
                 if not isinstance(changes, dict) or len(changes) > 4096:
                     raise _MobileSyncError(400, "invalid library changes")
-                _mobile_library_validate(username, changes, entries)
-                _mobile_library_apply(db, username, directory, changes)
+                _mobile_library_validate(username, changes, entries, skills)
+                _mobile_library_apply(db, username, directory, changes, skills)
         if write:
             _sp_clear_principal(username)
-        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries})
+        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries, "skills": with_skills})
     except _MobileSyncError as err:
         handler._json(err.status, {"error": str(err)})
     except (UnicodeError, OSError):

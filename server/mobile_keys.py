@@ -1,13 +1,13 @@
 # Keys and push messages for the app. A part of NOIR: noir.py says how the parts belong together.
 
-# --- API keys and connections for the app --------------------------------------
+# API keys and connections for the app --------------------------------------
 # The website never shows a saved key. The app needs them to work without NOIR, so here they do
 # leave the server, but only to the account they belong to and only in a session in which the user
 # entered the password for exactly this. A stolen browser session is not enough. Google and
 # Microsoft are not included: their access belongs to one app registration and one device.
 _MOBILE_SECRETS_CAP = 256 * 1024
 _MOBILE_SECRET_MODELS = ("featherless", "openai", "openrouter", "gemini", "anthropic", "groq", "mistral", "together",
-                         "chutes")
+                         "chutes", "deepseek", "qwen", "opencode")
 _MOBILE_SECRET_SEARCH = ("brave", "serper", "tavily")
 
 
@@ -24,6 +24,15 @@ def _mobile_secrets_read(username):
             value = get_setting("%s_key_%s" % (prefix, name), "", username) or ""
             if value:
                 entries[prefix + ":" + name] = value
+    custom = _mobile_custom_address(username)
+    if custom:
+        entries["provider:custom"] = json.dumps({"key": get_setting("model_key_custom", "", username) or "", "url": custom},
+                                                sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    for server in _mcp_servers_for(username):
+        if server.get("url"):       # a command runs only on this machine
+            entries["mcp:" + server["name"]] = json.dumps(
+                {"headers": server["headers"], "url": server["url"], **({"transport": "sse"} if server.get("transport") == "sse" else {})},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     master = _vault_master_key()
     try:
         connections = [c for c in _cx_list(username) if c["ready"] and not _cx_signs_in(c["service"])]
@@ -34,7 +43,7 @@ def _mobile_secrets_read(username):
         name, secret = c["id"], ""
         if c["has_secret"]:
             entry = _cx_vault_name(name)
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 row = db.execute("SELECT blob FROM vault WHERE username=? AND name=?", (username, entry)).fetchone()
             try:
                 secret = vault_decrypt(master, username, entry, row[0]).decode("utf-8")
@@ -47,6 +56,74 @@ def _mobile_secrets_read(username):
     return entries, locked
 
 
+def _mobile_custom_address(username):
+    """The address of the custom provider. The same setting holds that of Ollama while Ollama is chosen."""
+    raw = (get_setting("model_custom", "", username) or "").strip()
+    if not raw or get_setting("model_provider", "", username) == "ollama":
+        return ""
+    if not raw.startswith("{"):
+        return raw
+    try:
+        return str(json.loads(raw).get("base_url") or "").strip()
+    except (ValueError, AttributeError):
+        return ""
+
+
+def _mobile_store_custom(username, value):
+    try:
+        fields = json.loads(value)
+        url, key = fields["url"], fields["key"]
+        parts = urllib.parse.urlsplit(url)
+        bad = parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None or not re.fullmatch(r"[\x21-\x7e]{1,2000}", url)
+        if bad or key and not re.fullmatch(r"[\x21-\x7e]+", key):
+            return "not a valid value"
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "not a valid value"
+    if get_setting("model_provider", "", username) == "ollama":
+        return "the address on NOIR belongs to Ollama"
+    old = (get_setting("model_custom", "", username) or "").strip()
+    if old.startswith("{"):
+        try:
+            url = json.dumps(dict(json.loads(old), base_url=url))
+        except (ValueError, TypeError):
+            pass
+    set_setting("model_custom", url, username)
+    set_setting("model_key_custom", key, username)
+    return None
+
+
+def _mobile_store_mcp(username, name, value):
+    """Only a server with an address. A phone can never make this machine run a program."""
+    with _reg_db() as db:
+        row = db.execute("SELECT role FROM users WHERE username=? AND status='active'", (username,)).fetchone()
+    if row is None or row[0] not in ("owner", "admin"):
+        return "only the owner and admins can use MCP servers on NOIR"
+    try:
+        fields = json.loads(value)
+        if not isinstance(fields, dict) or set(fields) - {"url", "headers", "transport"} or not fields.get("url"):
+            return "not a valid value"
+    except ValueError:
+        return "not a valid value"
+    servers, problem = _mcp_valid_servers(get_setting("mcp_servers", "", username))
+    if servers is None:
+        return "the MCP servers on NOIR cannot be read: " + problem
+    old = next((s for s in servers if s["name"] == name), None)
+    if old and not old.get("url"):
+        return "NOIR has a program with this name"
+    if not fields.get("transport") and old and old.get("transport") == "http":
+        fields["transport"] = "http"
+    new = dict(fields, name=name)
+    servers, problem = _mcp_valid_servers([new if s is old else s for s in servers] if old else servers + [new])
+    if servers is None:
+        return problem
+    text = json.dumps(servers)
+    if len(text) > MCP_SETTING_CAP:
+        return "there are too many MCP servers"
+    set_setting("mcp_servers", text, username)
+    _MCP_TOOL_CACHE.pop(username, None)
+    return None
+
+
 def _mobile_secrets_store(username, name, value):
     """Save one entry. Returns why it was refused, or None. The reason never contains the value."""
     if not isinstance(value, str) or not value or len(value) > 12000:
@@ -57,6 +134,10 @@ def _mobile_secrets_store(username, name, value):
             return "not a valid key"
         set_setting("%s_key_%s" % (group, item), value, username)
         return None
+    if name == "provider:custom":
+        return _mobile_store_custom(username, value)
+    if group == "mcp":
+        return _mobile_store_mcp(username, item, value)
     if group != "connect" or not re.fullmatch(r"[a-z0-9]+(_[2-9])?", item) or _cx_signs_in(item.split("_")[0]):
         return "NOIR does not know this service"
     try:
@@ -145,7 +226,7 @@ def _mobile_secrets_handler(handler, user, action, write):
     handler._json(200, {"refused": refused})
 
 
-# --- Push notifications for the app (UnifiedPush / Web Push) -------------------
+# Push notifications for the app (UnifiedPush / Web Push) -------------------
 # The phone gets its messages from a push provider that the user picked, so the app
 # needs no connection of its own. The provider sees that a message comes, never what is
 # in it: it is encrypted for that phone (RFC 8291) and padded to one size. A message
@@ -395,9 +476,9 @@ def _push_command(aid, item):
 def _push_long(username, conv_id, status, text):
     """Tells the user's own phones that a long task is done or waits."""
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT title FROM conversations WHERE id=?", (conv_id,)).fetchone()
-        message = {"type": "long_task", "status": status, "chat": conv_id, "title": str(row[0] if row else "")[:200], "text": (text or "")[:600]}
+        message = {"type": "long_task", "status": status, "chat": conv_id, "title": str(row[0] if row else "")[:200], "text": face_marks(text or "", True)[:600]}
         for device in _push_devices():
             if device["username"] == username:
                 Thread(target=_push_deliver, args=(device, message, time.time() + 3600), daemon=True).start()
@@ -556,7 +637,7 @@ def _mobile_sync_handler(handler, path, write=False):
     if path == _MOBILE_SYNC_PATH + "/secrets" or path.startswith(_MOBILE_SYNC_PATH + "/secrets/"):
         return _mobile_secrets_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/secrets"):].lstrip("/"), write)
     if path == _MOBILE_SYNC_PATH + "/library":
-        return _mobile_library_handler(handler, username, write)
+        return _mobile_library_handler(handler, username, write, query.get("skills") == "1")
     if path == _MOBILE_SYNC_PATH + "/push" or path.startswith(_MOBILE_SYNC_PATH + "/push/"):
         try:
             result = _mobile_push_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/push"):].lstrip("/"), write)
@@ -568,7 +649,7 @@ def _mobile_sync_handler(handler, path, write=False):
     if path == _MOBILE_SYNC_PATH + "/tasks" or path.startswith(_MOBILE_SYNC_PATH + "/tasks/"):
         return _mobile_tasks_handler(handler, path[len(_MOBILE_SYNC_PATH + "/tasks"):].lstrip("/"), query, write)
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             if path == _MOBILE_SYNC_PATH + "/conversations" and not write:
                 after = query.get("after", "")
                 if after and not _valid_conv_id(after):

@@ -1,7 +1,7 @@
 # Titles of chats, and the log for the owner. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# F16 auto-titles (K80 canon 08:28 CDT 2026-09-22; parity-doc shortlist item).
+# Auto-titles (by design CDT; parity-doc shortlist item).
 # Conversations are BORN with the first 50 chars of the first message as
 # title - that snippet is the floor and the fallback. The upgrade is ONE
 # provider call after the FIRST assistant reply only, on the user's own BYOK
@@ -9,11 +9,10 @@
 # Silent-failure contract: every path out of _f16_title is either a clean
 # title or "" - the snippet survives any provider hiccup, and the turn itself
 # is never at risk (callers wrap too; belt AND suspenders). Threading scar:
-# the daemon core owns `from threading import ...` selectively, so F16 owns
+# the daemon core owns `from threading import ...` selectively, so owns
 # its own import.
 # ---------------------------------------------------------------------------
 import re as _f16_re
-import urllib.request as _f16_url
 from threading import Thread as _f16_Thread
 
 F16_MAX_TOKENS = 64  # NOTHINK-20261022: was 24 - Flash-Next spent all 24 on
@@ -37,9 +36,9 @@ def _f16_clean(raw):
     return s[:F16_MAXLEN].strip(_F16_TRIM)
 
 
-# U12 (patch20, K80 ask 2026-10-05): title prompt customization (Agora
+# Title prompt customization (Agora
 # TitleGen parity). Blank = house default below; clearing the setting is the
-# reset (same shape as S4f9 compaction). Output still passes through
+# reset. Output still passes through
 # _f16_clean, so a wild prompt can only produce a wild title, not a crash.
 F16_TITLE_PROMPT_DEFAULT = ("Write a title for this conversation: 2-6 words, "
                             "no quotes, no trailing punctuation, no preamble. "
@@ -52,7 +51,7 @@ def title_prompt_for(username):
     return (p or "")[:2000] or F16_TITLE_PROMPT_DEFAULT
 def _f16_title(cfg, user_text, asst_text):
     """One capped completion -> clean title, or "" (never raises).
-    cfg is the user's own model_config(); keys never leave this call."""
+    cfg is the user's own model_config; keys never leave this call."""
     try:
         payload = {
             "model": cfg["model"],
@@ -64,22 +63,22 @@ def _f16_title(cfg, user_text, asst_text):
                  "content": title_prompt_for(cfg.get("username"))},
                 {"role": "user",
                  "content": ("USER: " + str(user_text or "")[:500]
-                             + "\nASSISTANT: " + str(asst_text or "")[:500])},
+                             + "\nASSISTANT: " + face_marks(str(asst_text or ""), True)[:500])},
             ],
         }
         payload["side_job"] = True
         if not cfg.get("native"):
             payload["reasoning_effort"] = "none"
         req = build_model_request(cfg, payload)
-        with _provider_urlopen(cfg, req, timeout=F16_TIMEOUT) as resp:  # P1-C/F2
-            result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "title-gen"))  # P1-H/W
+        with _provider_urlopen(cfg, req, timeout=F16_TIMEOUT) as resp:
+            result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "title-gen"))
         _usage_note(cfg, cfg["model"], result.get("usage"))
         if cfg.get("native"):
             result = _anthropic_to_oai(result)
         return _f16_clean((result.get("choices") or [{}])[0]
                           .get("message", {}).get("content") or "")
     except Exception as e:
-        log.info("F16 title-gen skipped: %s", type(e).__name__)
+        log.info("title-gen skipped: %s", type(e).__name__)
         return ""
 
 
@@ -89,22 +88,20 @@ def _f16_gen(cfg, conv_id, user_text, asst_text, box):
     try:
         t = _f16_title(cfg, user_text, asst_text)
         if not t:
-            # FALLBACK-20261022 (K80 GO): empty completion must never mean
+            # FALLBACK-20261022: empty completion must never mean
             # "New chat" forever. Snippet of the user's own first message,
             # same cleaner/limit as model output; still empty -> give up.
             t = _f16_clean(user_text)
         if not t:
             return
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("UPDATE conversations SET title=? WHERE id=?", (t, conv_id))
             db.commit()
         box["title"] = t
     except Exception as e:
-        log.info("F16 gen failed: %s", type(e).__name__)
-# F16-END
+        log.info("gen failed: %s", type(e).__name__)
 
-# LOGS-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
-# F4 — instance logs (K80 canon 03:46-03:49 CDT 2026-09-22): OPT-IN ONLY,
+# Instance logs: OPT-IN ONLY,
 # metadata-only, self-only, off=purge, two levels (basic/verbose), sharing =
 # the download button. Death rattle (stderr -> journal) stays unconditional:
 # this block is the *user-facing* event log, not the daemon's own diagnostics.
@@ -113,11 +110,11 @@ def _f16_gen(cfg, conv_id, user_text, asst_text, box):
 # mechanical ceiling (no free-text field can exceed 120 chars).
 # Block owns its import: the daemon core uses `from threading import
 # Event` but never imports the module name itself (caught by byte-identical
-# boot test F4-B, 2026-09-22).
+# boot test F4-B).
 import threading
 
 LOG_RETENTION_S = {"1h": 3600, "6h": 21600, "12h": 43200, "24h": 86400, "48h": 172800}
-# code: (tier, severity, meaning, fields)  — tier gates recording, severity is display
+# code: (tier, severity, meaning, fields) — tier gates recording, severity is display
 LOG_CATALOG = {
     "daemon.boot":        ("basic", "info",    "Daemon started (build identity)", "version, series, build_name, build_sha, pid"),
     "daemon.shutdown":    ("basic", "info",    "Daemon shutdown requested", "pid"),
@@ -205,18 +202,18 @@ def log_event(username, code, **meta):
         if not ent:
             log.warning("log_event: code %r is not in LOG_CATALOG - dropped (register it where the catalog is extended)", code)
             return
-        # ── NOIR ledger (SPEC.md T3, Site A, 2026-12-22) ───────────────────
+        # ── NOIR ledger ───────────────────
         # Mirror cataloged events into the append-only movement ledger,
         # regardless of the user's log level: the ledger is the record that
         # survives; log_event is the noise filter. kind = catalog code (the
-        # closed catalog IS the kind taxonomy). Fail-open: record() never raises.
+        # closed catalog IS the kind taxonomy). Fail-open: record never raises.
         try:
             import sys as _sys
             _ldir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ledger")
             if _ldir not in _sys.path:
                 _sys.path.insert(0, _ldir)
             import ledger as _ledger
-            if code not in ("tool.call.ok", "tool.call.error"):  # Site B owns the tool lane (T4)
+            if code not in ("tool.call.ok", "tool.call.error"):  # Site B owns the tool lane
                 _ledger.record(username or "system", code, frm="noir-daemon",
                                to="ledger", detail=dict(meta),
                                trace=meta.get("trace"))
@@ -228,7 +225,7 @@ def log_event(username, code, **meta):
         if lvl == "off" or (ent[0] == "verbose" and lvl != "verbose"):
             return
         now = time.time()
-        with _logs_lock, sqlite3.connect(DB_PATH) as db:
+        with _logs_lock, sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _logs_ensure_table(db)
             db.execute("INSERT INTO events (username, ts, level, code, meta) VALUES (?,?,?,?,?)",
                        (username, now, ent[1], code, _logs_meta_json(meta)))
@@ -247,7 +244,7 @@ def log_event(username, code, **meta):
 
 def _logs_purge(username):
     try:
-        with _logs_lock, sqlite3.connect(DB_PATH) as db:
+        with _logs_lock, sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _logs_ensure_table(db)
             cur = db.execute("DELETE FROM events WHERE username=?", (username,))
             db.commit()
@@ -258,7 +255,7 @@ def _logs_purge(username):
 
 def _logs_stats(username):
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _logs_ensure_table(db)
             r = db.execute("SELECT COUNT(*), COALESCE(SUM(LENGTH(meta)),0) FROM events WHERE username=?",
                            (username,)).fetchone()
@@ -276,7 +273,7 @@ def _logs_status_dict(username):
 
 def _logs_tail(username, limit=100, after=0):
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _logs_ensure_table(db)
             rows = db.execute(
                 "SELECT id, ts, level, code, meta FROM events WHERE username=? AND id>?"
@@ -303,14 +300,12 @@ def _logs_user_exists(username):
 
 
 def _logs_file_gate():
-    """F4 fate of marahome.log (Mara's lean, shipped reversible): the always-on
-    dev file is retired. stderr -> journal is the unconditional death rattle;
-    state/marahome.log is (re)opened only while at least one account runs
-    Verbose. Root reads the journal either way - documented honest limit."""
+    """Messages always go to the journal of the system. state/marahome.log is written too, but only
+    while at least one account has verbose logs on."""
     global _logs_file_handler
     try:
         want = False
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute(
                 "SELECT COUNT(*) FROM settings WHERE key='logs_level'"
                 " AND lower(value)='verbose'").fetchone()
@@ -376,7 +371,7 @@ def _logs_route_download(h):
         return
     ev = _logs_tail(u["username"], 50000, 0)   # newest 50k, then chronological below
     ev.reverse()
-    lines = [json.dumps({"_header": "marahome-event-export-v1", "username": u["username"],
+    lines = [json.dumps({"_header": "noir-event-export-v1", "username": u["username"],
                          "exported": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())})]
     lines += [json.dumps({"id": e["id"], "ts": e["ts"], "iso": e["iso"], "level": e["level"],
                           "code": e["code"], "meta": e["meta"]}) for e in ev]
@@ -386,7 +381,7 @@ def _logs_route_download(h):
         time.strftime("%Y%m%d-%H%M%S"))
     h.send_response(200)
     h.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-    h.send_header("Content-Disposition", 'attachment; filename="%s"' % _cd_filename(fname))  # P1-E/J
+    h.send_header("Content-Disposition", 'attachment; filename="%s"' % _cd_filename(fname))
     h.send_header("Content-Length", str(len(body)))
     h.end_headers()
     h.wfile.write(body)
@@ -397,14 +392,9 @@ def _logs_route_purge(h):
     if not u:
         return
     h._json(200, {"purged": _logs_purge(u["username"])})
-# LOGS-END
 
-# HELP-BEGIN  (F13 Help Center - K80 ruling: "a proper help page... with fukk
-# explanation of how everything works, functions, security, privacy". Written
-# as TRANSLATION from documents we already write (vault datasheet 20260922,
-# f4-f12 canon decisions, F4 catalog), not invention. Static, session-gated,
-# no user input ever touches these pages. Every sensitive feature gets its
-# "what's stored / who can see it / what changes that" card.)
+# The help. Its pages never contain input of a user. Every sensitive feature says what is stored,
+# who can see it and what changes that.
 HELP_INDEX = [
     ("start",       "First steps",            "a short tour: chats, models, tools and what to set up first"),
     ("models",      "Models, context and spending", "choosing models, context limits for each of them, long chats and a limit for what they may cost"),

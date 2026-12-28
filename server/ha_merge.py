@@ -1,6 +1,6 @@
 # Two servers: taking changes in and merging. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Different versions ---
+# Different versions ---
 # During an update the two servers have different databases for a while.
 #  * New columns and tables: the older server leaves out what it does not know. When it gets them, the
 #    other one notes those tables again (_ha_op_schema), so they are copied once more, complete.
@@ -87,7 +87,7 @@ def _ha_tell_schema(known=None, after=None):
     _ha.settling = dict.fromkeys(_HA_DBS)
 
 
-# --- Taking changes in ---
+# Taking changes in ---
 
 def _ha_store(db, table, info, key, row, force):
     """Writes one row as the other server has it. With force, a row in its way (a name that must be unique) goes."""
@@ -200,7 +200,7 @@ def _ha_apply(name, part, lead):
         reload_identity()
 
 
-# --- When both servers changed the same thing ---
+# When both servers changed the same thing ---
 
 _HA_LABEL = {"settings": "Setting", "prompts": "Saved prompt", "vault": "Secret", "tasks": "Scheduled task"}
 _HA_NOISE = ("last_fire", "last_result", "last_ts", "last_fire_utc", "lease_until", "lease_token", "last_model", "updated_at")
@@ -360,7 +360,7 @@ def _ha_choose(note, username, owner, swap):
     reload_identity()
 
 
-# --- Merging after both servers were active, or after one failed before it had sent everything ---
+# Merging after both servers were active, or after one failed before it had sent everything ---
 
 def _ha_digest():
     """Which chats were changed here: {chat: [still there, [new messages]]}."""

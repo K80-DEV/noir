@@ -1,18 +1,18 @@
 # MCP servers. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# U14 (patch22): MCP client integration - Model Context Protocol servers on
+# MCP client integration - Model Context Protocol servers on
 # the stdio transport (newline-delimited JSON-RPC 2.0), npx/uvx style.
-# K80 GO 2026-10-05: per-user server definitions, owner/admin gated.
+# By design: per-user server definitions, owner/admin gated.
 #
 # Trust story, plainly: an MCP server is a program this box RUNS with NOIR's
 # own permissions. Defining one is a deliberate act, fenced twice on purpose
-# - the settings save checks the role and _mcp_servers_for() re-checks it on
-# every call (the F17 media-tool double-check pattern). Share principals
+# the settings save checks the role and _mcp_servers_for re-checks it on
+# every call. Share principals
 # never get MCP tools: the share branch of effective_tool_names returns long
-# before the union, and _share_safe_set() would drop the names anyway.
+# before the union, and _share_safe_set would drop the names anyway.
 #
-# Silent-fail contract (mirrors F16): a dead, slow, silent, or rude server
+# Silent-fail contract: a dead, slow, silent, or rude server
 # produces a clean error string or an empty tool list - never a wedged turn,
 # never an orphan process (watchdog kill), never a stack trace to the user.
 # A server can also be a "url": another program that already runs somewhere,
@@ -210,7 +210,7 @@ class _McpPipe:
             proc.kill()
         except Exception:
             pass
-        # patch22b (smoke-test finding): kill() alone leaves the child
+        # patch22b (smoke-test finding): kill alone leaves the child
         # unreaped and the pipes open. In a script that is invisible; in
         # a daemon running for weeks it is a zombie + fd leak, one pair
         # per MCP call. Reap and close, quietly.
@@ -414,7 +414,7 @@ class _McpHttp:
                     pass
 def _mcp_session(defn, call_timeout, work):
     """Start or reach defn, run the MCP initialize handshake, hand
-    (server, deadline) to work(), and ALWAYS close it - plus a watchdog
+    (server, deadline) to work, and ALWAYS close it - plus a watchdog
     timer, because a silent server must never hold a turn open.
     Success -> (value, ""); any failure -> (None, clean error string)."""
     server = None
@@ -549,11 +549,11 @@ def _mcp_execute(name, args, username, conv_id=None, files_sink=None):
         txt = (chr(10).join(bits)).strip()
         if res.get("isError"):
             return "MCP tool reported failure: " + (txt[:300] or "no detail")
-        # U49/PATCH66 (Agora parity): image content blocks were silently
+        # (same as in the app): image content blocks were silently
         # dropped before. Third-party server = hostile input: length-bound
         # BEFORE decoding, real magic sniff with no png-fallback (unknown
         # types refused outright, matching Agora's unknown-media-type
-        # stance), then delivery through the proven F17 contract which
+        # stance), then delivery through the proven contract which
         # carries the conv-owner guard + owner-only file + attach row.
         for b in imgs:
             data = str(b.get("data") or "")
@@ -586,7 +586,7 @@ def _mcp_execute(name, args, username, conv_id=None, files_sink=None):
 def execute_tool(name: str, args: dict, username=None, conv_id=None, files_sink=None) -> str:
     """Execute a tool and return the result as a string.
 
-    NOIR ledger Site B wrapper (T4, 2026-12-22): records tool.call on entry and
+    NOIR ledger Site B wrapper: records tool.call on entry and
     tool.result + observation mark on return; fail-open (a broken ledger must not
     take down a tool call). The original dispatcher is untouched below as
     _execute_tool_impl. Mark semantics v0: verified=True means the dispatcher

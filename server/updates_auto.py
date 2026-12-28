@@ -1,6 +1,6 @@
 # Updates without a click. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Updates without a click ---------------------------------------------------
+# Updates without a click ---------------------------------------------------
 # Two lists: the one the owner configured, and "security.json" beside it with the latest security
 # update only. That way a security fix never brings a normal version along that still has to wait.
 _F20_AUTO = STATE / "update-auto.json"      # last look, last failure, last version that was tried
@@ -102,7 +102,7 @@ def _f20_auto_drop(man):
     _f20_jwrite(_F20_SEEN, [m for m in (seen if isinstance(seen, list) else []) if m != man])
 
 
-_f20_posts = {}           # number -> time.monotonic() of the requests that change something and are not done
+_f20_posts = {}           # number -> time.monotonic of the requests that change something and are not done
 _f20_post_no = itertools.count()
 _f20_wants = _f20_th.Event()  # set while an update waits: a long task older than a day makes room between two steps
 _f20_hold = _f20_th.Event()   # set for the last seconds before a restart: nothing new begins
@@ -142,7 +142,7 @@ def _f20_waits_for():
 
 
 def _f20_ready():
-    """The last look before the swap. If it is True, nothing new begins until the restart or _f20_hold.clear()."""
+    """The last look before the swap. If it is True, nothing new begins until the restart or _f20_hold.clear."""
     _f20_hold.set()
     end = _f20_time.monotonic() + _F20_LONG_POST + 1
     while _f20_posts and _f20_time.monotonic() < end:

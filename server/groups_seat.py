@@ -1,6 +1,6 @@
 # Group chats: the seat of a user. A part of NOIR: noir.py says how the parts belong together.
 
-# --- The client side: one seat of a user of this server in a group ---
+# The client side: one seat of a user of this server in a group ---
 
 class _GrLink:
     """The way to a host. A group on this server needs no network."""
@@ -372,7 +372,7 @@ class _GrSeat:
             return no % "This is not available in the shared chat."
         if turn.get("refused"):
             return no % ("%s did not allow an earlier request." % self.name)
-        for hidden in ("_call", "_follow", "confirm"):
+        for hidden in ("_call", "_follow", "_inside", "confirm"):
             args.pop(hidden, None)
         shown, once = "\n".join("%s: %s" % (k, v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)) for k, v in args.items()), kind == "secrets"
         if name in _cx_tool_names(self.username):

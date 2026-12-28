@@ -2,19 +2,19 @@
 
 # ─── Settings ────────────────────────────────────────────────────────────────
 def get_setting(key, default=None, username=None):
-    # P3.3 S2: settings are per-user. username=None means "no user context"
+    # P3.3 settings are per-user. username=None means "no user context"
     # (daemon-internal reads that must not pick up any user's row).
     if username is None:
         return default
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT value FROM settings WHERE username=? AND key=?", (username, key)).fetchone()
             return row[0] if row else default
     except Exception:
         return default
 
 def set_setting(key, value, username):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.execute("INSERT OR REPLACE INTO settings (username, key, value) VALUES (?,?,?)", (username, key, str(value)))
         db.commit()
 
@@ -76,7 +76,14 @@ def _noir_names_migrate(db):
 
 
 def init_db():
-    with sqlite3.connect(DB_PATH) as db:
+    # Write-ahead log: reading goes on while somebody writes. The setting stays in the file. The database of the
+    # accounts keeps the old way, because servers of different system users can share it.
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
+        try:
+            db.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError as failure:
+            log.warning("the database stays in its old mode: %s", failure)
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS conversations (
             id TEXT PRIMARY KEY,
@@ -195,7 +202,7 @@ def init_db():
         if "compacted_at" not in cols:
             if _add_col(db, "messages", "compacted_at", "REAL"):
                 log.info("DB migration: added messages.compacted_at")
-        # U40 (patch57, K80 2026-10-08): msg_vec was born with
+        # msg_vec was born with
         # message_id INTEGER PRIMARY KEY but messages.id is TEXT (UUID).
         # SQLite treats INTEGER PK as rowid alias (implicit NOT NULL), so
         # every UUID embed insert coerced to NULL and failed -> semantic
@@ -217,7 +224,7 @@ def init_db():
                     ts REAL NOT NULL
                 )""")
             db.execute("CREATE INDEX IF NOT EXISTS msg_vec_user ON msg_vec(username, model)")
-            log.info("DB migration: msg_vec rebuilt with TEXT message_id (U40)")
+            log.info("DB migration: msg_vec rebuilt with TEXT message_id")
         # One-time P3.2 migration: attachment metadata column (older DBs lack it)
         if "attachments" not in cols:
             if _add_col(db, "messages", "attachments", "TEXT"):
@@ -230,8 +237,8 @@ def init_db():
         if "stopped" not in cols:
             if _add_col(db, "messages", "stopped", "INTEGER DEFAULT 0"):
                 log.info("DB migration: added messages.stopped")
-        # One-time U42 migration: chronological turn blocks (K80 ruling
-        # 2026-10-08: NOIR keeps every Agora feature). JSON list of blocks -
+        # One-time migration: chronological turn blocks (by design
+        # NOIR keeps every Agora feature). JSON list of blocks -
         # {"k":"t"/"r","x":...} text/think, {"k":"x","i":n} tool_log index.
         # NULL = legacy shape; the renderer falls back to the old layout.
         if "blocks" not in cols:
@@ -251,29 +258,29 @@ def init_db():
             if _add_col(db, "conversations", "user_id", "TEXT"):
                 log.info("DB migration: added conversations.user_id")
         db.execute("UPDATE conversations SET user_id=? WHERE user_id IS NULL", (DAEMON_OWNER,))
-        # F21 (K80 2026-09-23): per-chat model override. JSON object
+        # Per-chat model override. JSON object
         # {"provider": id?, "model": id?} - NEVER a key. NULL = user settings rule.
         if "model_override" not in ccols:
             if _add_col(db, "conversations", "model_override", "TEXT"):
-                log.info("DB migration: added conversations.model_override (F21)")
-        # C03 (0.6v): per-visit guest identity stamp for share conversations.
-        # NULL = legacy (pre-C03) or non-guest thread. Consent model lives in
-        # Handler._guest_can_conv; here we only grow the column. (K80 2026-09-25)
+                log.info("DB migration: added conversations.model_override")
+        # Per-visit guest identity stamp for share conversations.
+        # NULL = legacy or non-guest thread. Consent model lives in
+        # Handler._guest_can_conv; here we only grow the column.
         if "guest_id" not in ccols:
             if _add_col(db, "conversations", "guest_id", "TEXT"):
                 log.info("DB migration: added conversations.guest_id (C03)")
-        # U3 (patch15, K80 2026-10-04 "everything else needs to be there"):
+        # U3, the owner "everything else needs to be there"):
         # per-conversation system notes (header menu -> System prompt).
         # Projection-time only, appended to the system prompt by
         # build_api_messages. NULL/'' = prompt byte-identical to pre-U3.
         if "sys_extra" not in ccols:
             if _add_col(db, "conversations", "sys_extra", "TEXT"):
                 log.info("DB migration: added conversations.sys_extra (U3)")
-        # V14 (0.6w): the guest-scoped list filters (user_id, guest_id) then
+        # The guest-scoped list filters (user_id, guest_id) then
         # orders by updated_at - give that plan an index instead of a scan.
-        # (Coordinates with T-E1's planned conversations(user_id, updated_at).)
+        # (Coordinates planned conversations(user_id, updated_at).)
         db.execute("CREATE INDEX IF NOT EXISTS idx_conversations_user_guest ON conversations (user_id, guest_id, updated_at)")
-        # V15 (0.6w): uploader identity + pending lifecycle on attachments.
+        # Uploader identity + pending lifecycle on attachments.
         # user_id/guest_id record WHO uploaded (per-visit for share guests);
         # pending_until marks a reservation whose file write never finalized
         # (boot hygiene expires those and recomputes quota from disk truth).
@@ -297,7 +304,7 @@ def init_db():
             db.execute("DROP TABLE settings")
             db.execute("ALTER TABLE settings_new RENAME TO settings")
             log.info("DB migration: settings table is now per-user (rows moved to %s)", DAEMON_OWNER)
-        # S4f6: FTS5 full-text index over messages (external content table).
+        # FTS5 full-text index over messages (external content table).
         # Triggers keep it in sync on every message insert/delete, so app
         # code can never desync it. Compaction only MARKS rows
         # (compacted_at) and never deletes them, so compacted history
@@ -320,7 +327,7 @@ def init_db():
                          db.execute("SELECT COUNT(*) FROM messages").fetchone()[0])
             except Exception as e:
                 log.error("S4f6: FTS5 index creation failed - recall degrades to clean errors: %s", e)
-        _v15_upload_hygiene(db)   # V15: expire unfinished upload reservations, recompute quota
+        _v15_upload_hygiene(db)   # Expire unfinished upload reservations, recompute quota
         _noir_names_migrate(db)
         db.commit()
 

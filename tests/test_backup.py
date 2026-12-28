@@ -51,7 +51,7 @@ class BackupTest(unittest.TestCase):
             noir._f22_auto_run()
         return noir._f22_auto_load()
 
-    # --- the plan ---------------------------------------------------------------
+    # the plan ---------------------------------------------------------------
     def test_plan_and_due_times(self):
         noir = self.noir
         noir.set_setting("timezone", "America/Chicago", noir.DAEMON_OWNER)
@@ -103,7 +103,7 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(json.loads(noir.F22_AUTO.read_text())["key"], json.loads(saved)["key"])
         self.assertFalse(self.post("/api/backup/auto", {"enabled": False})[1]["enabled"])
 
-    # --- making them --------------------------------------------------------------
+    # making them --------------------------------------------------------------
     def test_automatic_backups_open_with_the_password_and_old_ones_go(self):
         noir, files = self.noir, self.fill()
         self.post("/api/backup/auto", self.plan())
@@ -183,7 +183,7 @@ class BackupTest(unittest.TestCase):
         self.run_now()
         self.assertNotIn(good, [x["name"] for x in noir._f22_auto_list(noir._f22_auto_load())])
 
-    # --- undoing a restore ----------------------------------------------------------
+    # undoing a restore ----------------------------------------------------------
     def snapshot(self):
         noir = self.noir
         content = {}

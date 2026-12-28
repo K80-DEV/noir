@@ -101,7 +101,7 @@ def _mt_hearing(service, model):
     return "text", 1
 
 
-# --- Storage ---
+# Storage ---
 
 def _mt_tables(db):
     db.execute("CREATE TABLE IF NOT EXISTS meetings (id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL, started REAL NOT NULL,"
@@ -230,7 +230,7 @@ def _mt_check_options(options, body):
     return new
 
 
-# --- Voices ---
+# Voices ---
 # The same numbers as in the app. Measured with ten speakers in English and Chinese.
 
 _MT_SAME, _MT_PROBABLY, _MT_BEFORE = 0.65, 0.5, 0.6
@@ -361,7 +361,7 @@ def _mt_remember(username, name, one, heard, voice_id=None):
     return voice_id
 
 
-# --- Who said what ---
+# Who said what ---
 
 _MT_PAUSE = 1500
 
@@ -417,7 +417,7 @@ def _mt_join(turns, longest=60000):
     return out
 
 
-# --- Names and words ---
+# Names and words ---
 
 _MT_NAME = r"([^\W\d_a-zß-öø-ÿ][^\W\d_]*(?:['’-][^\W\d_]+)*(?: [^\W\d_a-zß-öø-ÿ][^\W\d_]*(?:['’-][^\W\d_]+)*)?)"
 _MT_SURE = [re.compile(r"(?i:(?<![^\W\d_])(?:%s)),? %s" % (p, _MT_NAME)) for p in (

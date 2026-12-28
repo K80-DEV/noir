@@ -3,7 +3,7 @@
 # ── Anthropic native adapter (the only non-conformist) ──────────────────────
 
 def _anthropic_parts(parts):
-    """AUDIT/B4: OpenAI multimodal content parts -> Anthropic content blocks.
+    """OpenAI multimodal content parts -> Anthropic content blocks.
     expand_attachment_parts builds OpenAI-shaped parts ({"type": "image_url",
     "image_url": {"url": "data:<mime>;base64,..."}}) and the adapter used to
     forward that list untouched. The Messages API has no "image_url" block
@@ -71,14 +71,14 @@ def _anthropic_body(payload):
             continue
         msgs.append({"role": "user" if role == "user" else "assistant",
                      "content": (content if isinstance(content, str)
-                                 else _anthropic_parts(content) if isinstance(content, list)  # AUDIT/B4
+                                 else _anthropic_parts(content) if isinstance(content, list)
                                  else str(content or ""))})
     while msgs and msgs[0]["role"] != "user":
         msgs.pop(0)
     body = {"model": payload.get("model", ""), "messages": msgs,
             "stream": bool(payload.get("stream"))}
-    # S4f2: max_tokens omitted when unconfigured (provider default applies)
-    # — ONE exception: Anthropic's API contract REQUIRES max_tokens (there
+    # max_tokens omitted when unconfigured (provider default applies)
+    # ONE exception: Anthropic's API contract REQUIRES max_tokens (there
     # is no provider default to defer to), so the house default stands in.
     # Forced by the wire, documented here; everything else stays optional.
     if payload.get("max_tokens") is not None:
@@ -103,7 +103,7 @@ def _anthropic_body(payload):
         body["temperature"] = payload["temperature"]
     if payload.get("top_p") is not None:
         body["top_p"] = float(payload["top_p"])
-    # S4f2: custom params pass through best-effort (K80 call #4: the API
+    # Custom params pass through best-effort (the owner call #4: the API
     # 400s what it does not know; the reset button is the recovery path).
     for k, v in (payload.get("extra_params") or {}).items():
         if k not in RESERVED_MODEL_KEYS:
@@ -166,8 +166,8 @@ def iter_anthropic_chunks(lines):
     tool_use blocks are mapped to stable OAI tool-call indexes."""
     event = None
     block_tools = {}  # anthropic content-block index -> oai tool-call index
-    _p1g_bt = [0]  # P1-G/T: provider-chosen block indexes are not a trust boundary
-    _b11_text = False  # AUDIT/B11: has any answer text been yielded yet?
+    _p1g_bt = [0]  # Provider-chosen block indexes are not a trust boundary
+    _b11_text = False  # Has any answer text been yielded yet?
     for raw in lines:
         line = raw.decode("utf-8", errors="replace").rstrip("\n")
         if line.startswith("event:"):
@@ -188,7 +188,7 @@ def iter_anthropic_chunks(lines):
             if cb.get("type") == "tool_use":
                 _p1g_bt[0] += 1
                 if _p1g_bt[0] > 64:
-                    raise RuntimeError("provider stream exceeded 64 tool_use blocks (P1-G/T)")
+                    raise RuntimeError("provider stream exceeded 64 tool_use blocks")
                 idx = len(block_tools)
                 block_tools[d.get("index")] = idx
                 yield {"choices": [{"delta": {"tool_calls": [{
@@ -213,7 +213,7 @@ def iter_anthropic_chunks(lines):
         elif event == "message_stop":
             break
         elif event == "error":
-            # AUDIT/B11: Anthropic reports mid-stream failures (overloaded_error,
+            # Anthropic reports mid-stream failures (overloaded_error,
             # api_error...) as an SSE "error" event. It used to be ignored: the
             # stream simply ended and a cut-off answer was saved as if it were
             # complete (or an empty turn was logged as "empty completion").

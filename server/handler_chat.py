@@ -13,13 +13,13 @@ class _ChatRoutes:
         if not title:
             self._json(400, {"error": "a chat needs a name"})
             return
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             done = _valid_conv_id(cid) and db.execute("UPDATE conversations SET title=? WHERE id=? AND user_id=?",
                                                       (title, cid, u["username"])).rowcount
         self._json(200 if done else 404, {"title": title} if done else {"error": "not found"})
 
     def _handle_conv_delete(self, cid):
-        # S4f6: delete one conversation - the caller's own only (foreign
+        # Delete one conversation - the caller's own only (foreign
         # or missing id -> 404, same shape as every other scoped route).
         # Cascades messages/compactions/attachments rows + the
         # uploads/{cid}/ dir. The FTS index loses its rows via the
@@ -28,17 +28,17 @@ class _ChatRoutes:
         if not u:
             return
         if not _valid_conv_id(cid):
-            # P1-C/F0: the old guard let ".." through all three of its tests.
+            # The old guard let ".." through all three of its tests.
             # Shape gate first; the containment belt below is the second lock.
             self._json(404, {"error": "not found"})
             return
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.row_factory = sqlite3.Row
             row = db.execute(
                 "SELECT id, title, user_id, guest_id FROM conversations WHERE id=?",
                 (cid,)).fetchone()
-            # C03 (0.6v): guests delete only their own visit's threads.
-            # R9/B6 (K80 ruling): owners may manage threads belonging to their
+            # Guests delete only their own visit's threads.
+            # Owners may manage threads belonging to their
             # OWN shares; guests destroy only threads stamped with their own
             # visit - visibility and join stay open in the group room.
             if not row:
@@ -59,7 +59,7 @@ class _ChatRoutes:
                 return
             _d = (UPLOADS_DIR / cid).resolve()
             if _d.parent != UPLOADS_DIR.resolve():
-                # P1-D/N3 (round-3 audit): the P1-C belt sat AFTER the DB
+                # The belt sat AFTER the DB
                 # deletes - if it ever fired, the rows were already gone and
                 # the caller got a friendly 404 as if nothing happened. Belt
                 # before burn: containment is proven before anything dies.
@@ -68,7 +68,7 @@ class _ChatRoutes:
                 return
             n = db.execute(
                 "SELECT COUNT(*) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]
-            # V15: refund the quota this conversation was holding, attributed
+            # Refund the quota this conversation was holding, attributed
             # per uploader row (legacy rows fall back to the conversation's
             # owner via the claim; global sentinel always moves).
             _rel = db.execute(
@@ -79,7 +79,7 @@ class _ChatRoutes:
                 _quota_release(db, _up, _sz)
             db.execute("DELETE FROM compactions WHERE conv_id=?", (cid,))
             try:
-                # AUDIT/F18: embedding rows for a deleted chat were never
+                # Embedding rows for a deleted chat were never
                 # removed (unreachable through recall's JOIN, but they kept
                 # growing the cache table forever).
                 db.execute("DELETE FROM msg_vec WHERE conv_id=?", (cid,))
@@ -91,10 +91,10 @@ class _ChatRoutes:
             db.commit()
         if synced:
             _mobile_gc(u["username"], grace=0)   # A deleted chat leaves no synced copy behind.
-        d = _d  # containment already proven before the deletes (P1-D/N3)
+        d = _d  # containment already proven before the deletes
         if d.exists():
             shutil.rmtree(d, ignore_errors=True)
-        # P1-A/L7: title dropped from the line - chat content is content,
+        # Title dropped from the line - chat content is content,
         # and the honesty page says we don't log it. id + count still make
         # the audit trail useful.
         log.info("Conversation deleted by %s: %s (%d messages)",
@@ -106,19 +106,19 @@ class _ChatRoutes:
         if not u:
             return
         uname = u["username"]
-        # S06 (0.6q): share principals - revocation and the guest nozzle
+        # Share principals - revocation and the guest nozzle
         # re-checked at request time; True means a response was sent.
         if _is_share_principal(uname) and _share_gate(self, u):
             return
-        # P3.3 S3p-v2: tier (instance config) x role (registry) -> tools.
+        # P3.3 tier (instance config) x role (registry) -> tools.
         # owner/admin tier: full tools, role must be admin|owner.
         # user tier (or unknown tier - fails closed): web-only set.
-        # SEC4 (K80 13:43): the owner instance holds the owner's data
+        # SEC4: the owner instance holds the owner's data
         # (identity, keys); tools there require the owner role itself.
-        # P1-A/C1: the decision now lives in allow_tools_for() so the
+        # The decision now lives in allow_tools_for so the
         # scheduler obeys the same fence. Semantics unchanged, on purpose.
         allow_tools = allow_tools_for(u)
-        # S4f8: the effective set = tier base minus the principal's disabled
+        # The effective set = tier base minus the principal's disabled
         # tools (remove-only, never grants). Computed once per request; the
         # offered payload, the dispatch guard, and the prompt tool reference
         # all use it.
@@ -126,8 +126,8 @@ class _ChatRoutes:
         body = self._json_object_body()
         if body is None:
             return
-        # T-V23 (C9): non-object bodies are answered 400 by the helper.
-        # P1-I/S03 (round-8 #1): claim-or-mint is ONE atomic decision. A
+        # Non-object bodies are answered 400 by the helper.
+        # Claim-or-mint is ONE atomic decision. A
         # non-string id used to raise inside fullmatch (500 on the wire); it
         # now coerces to "" so the server MINTS a fresh conversation. The
         # legacy sentinel "new" mints too - no two clients can ever share it.
@@ -136,7 +136,7 @@ class _ChatRoutes:
             cid_in = "" if cid_in is None else str(cid_in)
         message = body.get("message", "")
         att_ids = body.get("attachments") or []
-        # R9-B3: type-gate the body BEFORE the recorder is born. A numeric
+        # Type-gate the body BEFORE the recorder is born. A numeric
         # message used to sail past the truthiness checks, die at
         # message[:50], and strand the recorder -> 409 forever.
         if not isinstance(message, str):
@@ -145,7 +145,7 @@ class _ChatRoutes:
         if not isinstance(att_ids, list):
             self._json(400, {"error": "attachments must be a list"})
             return
-        # iter6 (K80 2026-10-04): composer quick-settings hints from the
+        # composer quick-settings hints from the
         # client. RESTRICT-ONLY by construction: they can only SUBTRACT
         # from the server-computed eff_tools ceiling (never a union, so a
         # hostile client cannot grant itself anything). True/absent only -
@@ -160,10 +160,10 @@ class _ChatRoutes:
         if not message and not att_ids:
             self._json(400, {"error": "message or attachments required"})
             return
-        # C03 (0.6v): stamp every conversation with the guest that minted it;
+        # Stamp every conversation with the guest that minted it;
         # enforce the stamp while the share's history box is off. Group-room
         # shares (history on) stamp for the record but never enforce - guests
-        # join each other's threads BY CONSENT (K80 ruling 2026-09-25).
+        # join each other's threads BY CONSENT.
         _g03 = None
         _g03_enf = False
         if _is_share_principal(uname):
@@ -178,7 +178,7 @@ class _ChatRoutes:
             return
         if verdict == "denied":
             # P3.3 S2 posture kept: foreign conversations are invisible.
-            # C03 (0.6v): a guest whose session rotated (disable->enable,
+            # A guest whose session rotated (disable->enable,
             # expiry, logout-all) carries a stale localStorage conversation
             # that now belongs to a sealed earlier visit. The kind answer is
             # a brand-new thread, not a dead page - the old thread stays
@@ -192,34 +192,34 @@ class _ChatRoutes:
             else:
                 self._json(404, {"error": "not found"})
                 return
-        # P1-I/S05: admission + registration are one lock-step decision; the
+        # Admission + registration are one lock-step decision; the
         # recorder is born in _STREAMS here or the caller gets its 409 now.
         rec = _p1i_reserve_stream(conv_id, uname)
         if rec is None:
             # P3.6d single-flight: one generation per conversation at a time
             self._json(409, {"error": "generation in flight for this conversation"})
             return
-        # P26: per-connection write lock + heartbeat stop flag. Born BEFORE
-        # the big try so the R9-B3 finally can silence the pinger on every
+        # Per-connection write lock + heartbeat stop flag. Born BEFORE
+        # the big try so the finally can silence the pinger on every
         # possible exit path (including the pre-SSE 400/503 returns).
         _p26_wlock = Lock()
         _p26_stop = Event()
         try:
-            # P3.2: resolve attachment ids for this conversation (unknown/foreign
+            # Resolve attachment ids for this conversation (unknown/foreign
             # ids are ignored; the all-unknown case is rejected below)
             atts = []
             if att_ids:
                 if not isinstance(att_ids, list) or len(att_ids) > MAX_ATTACH_PER_MSG_CHAT:
-                    # F21/P1-J: release the reserved recorder on EVERY early exit
+                    # Release the reserved recorder on EVERY early exit
                     # (house pattern = context-build failure below). Pre-fix, an
                     # early 400/503 after _p1i_reserve_stream left the recorder in
                     # _STREAMS and the conversation 409'd forever (prod bug found
-                    # by the F21 503 harness - reachable since 0.6e with any
+                    # by the 503 harness - reachable since 0.6e with any
                     # no-key 503).
                     _close_stream_rec(conv_id)
                     self._json(400, {"error": "attachments must be a list of at most " + str(MAX_ATTACH_PER_MSG_CHAT) + " ids"})
                     return
-                with sqlite3.connect(DB_PATH) as db:
+                with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                     for aid in att_ids:
                         if not isinstance(aid, str):
                             continue
@@ -231,29 +231,29 @@ class _ChatRoutes:
                                          "mime": row[3], "size": row[4], "kind": row[5],
                                          **({"full_video": True} if row[6] == "video" else {})})
             if not atts and not message:
-                _close_stream_rec(conv_id)  # F21/P1-J
+                _close_stream_rec(conv_id)
                 self._json(400, {"error": "attachments not found for this conversation"})
                 return
-            # S4e: BYOK — per-user provider + write-only key from settings.
+            # BYOK — per-user provider + write-only key from settings.
             # No key = clean 503 with a pointer to Settings (the chat page turns
             # this into an error card; /v1 below keeps OAI-style JSON).
-            # F21: per-chat override beats user defaults (provider and/or model
+            # Per-chat override beats user defaults (provider and/or model
             # id). Keys still resolve from THIS user's write-only settings rows.
             model_cfg, model_err = model_config(uname, override=_f21_conv_override(conv_id))
             if model_cfg is None:
-                _close_stream_rec(conv_id)  # F21/P1-J: 503 must not strand the conversation
+                _close_stream_rec(conv_id)  # 503 must not strand the conversation
                 self._json(503, {"error": model_err, "settings": True})
                 return
 
             # Ensure conversation exists
             now = time.time()
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.execute("INSERT OR IGNORE INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
                            (conv_id, message[:50], now, now, uname))
-                # AUDIT/B16: the INSERT above has been a no-op since P1-I/S03 -
+                # The INSERT above has been a no-op -
                 # _p1i_claim_conv already created the row, titled "(upload)",
                 # before we get here. So the "snippet title the conversation
-                # was BORN with" (F16's documented floor and fallback) never
+                # was BORN with" never
                 # existed: with auto-title off, on a provider that cannot
                 # title, or when the first reply is stopped or fails, the chat
                 # stayed "(upload)" forever (same for "(model override)").
@@ -264,7 +264,7 @@ class _ChatRoutes:
                     db.execute("UPDATE conversations SET title=? WHERE id=? AND title IN ('(upload)', '(model override)')"
                                " AND NOT EXISTS (SELECT 1 FROM messages WHERE conv_id=?)",
                                (_b16_snip, conv_id, conv_id))
-                # Store user message (P3.2: raw typed text; attachment metadata in
+                # Store user message (raw typed text; attachment metadata in
                 # the attachments column — the files on disk are the source of truth)
                 content_stored = message if message else "(attachment)"
                 att_meta = json.dumps(atts) if atts else None
@@ -273,7 +273,7 @@ class _ChatRoutes:
                 # Load history
                 db.row_factory = sqlite3.Row
                 history = db.execute(
-                    "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # F28/C1 + U37a2
+                    "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # + U37a2
                     (conv_id,)
                 ).fetchall()
                 db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
@@ -285,12 +285,12 @@ class _ChatRoutes:
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
 
-            # P1-I/S05: `rec` was BORN registered at claim time above; a dead
+            # `rec` was BORN registered at claim time above; a dead
             # primary client no longer matters - /api/stream/{conv_id} re-attaches.
             def send_event(event_type, data):
-                # H12: the recorder appends moved INSIDE _p1i_dispatch's critical
+                # The recorder appends moved INSIDE _p1i_dispatch's critical
                 # section - record and fan-out are now one atomic act. Socket
-                # writes stay OUTSIDE the lock (P1-I/S05 invariant: a stalled
+                # writes stay OUTSIDE the lock (a stalled
                 # client must never hold the global stream lock hostage).
                 _p1i_dispatch(rec, (event_type, data))
                 try:
@@ -298,15 +298,15 @@ class _ChatRoutes:
                         self.wfile.write(f"event: {event_type}\ndata: {json.dumps(data)}\n\n".encode())
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass  # client gone — work continues (P3.6d)
+                    pass  # client gone — work continues
 
-            # P26: heartbeat starts AFTER send_event exists and BEFORE the
+            # Heartbeat starts AFTER send_event exists and BEFORE the
             # first model byte is even requested - the silence it defends is
             # the pre-first-token window. Shares _p26_wlock with send_event.
             Thread(target=_p26_pinger, args=(self.wfile, _p26_wlock, _p26_stop),
                    daemon=True).start()
             send_event("status", {"phase": "waking up"})
-            # V13 (0.6w): announce the claimed conversation id on the wire BEFORE
+            # Announce the claimed conversation id on the wire BEFORE
             # any model work - the guest page adopts it (localStorage) on this
             # event and on done, so a rotated/stale session recovers its new
             # thread even when generation later errors. Fires only when the
@@ -317,11 +317,11 @@ class _ChatRoutes:
             if conv_id != cid_in:
                 send_event("conversation", {"conversation_id": conv_id})
 
-            # Build messages for API (P2: real compaction at 80% of budget,
+            # Build messages for API (real compaction at 80% of budget,
             # verbatim Agora prompt; falls back to safe trim if the model call fails)
             _f4_t0 = time.time()
             _f4_failed = False
-            # AUDIT/B7: the kill switch is registered BEFORE the context
+            # The kill switch is registered BEFORE the context
             # build. A compaction fold can run for minutes inside
             # build_api_messages; /api/stop found no event during it and
             # answered {"stopped": false} - the press was simply lost. Now it
@@ -343,10 +343,10 @@ class _ChatRoutes:
                 _close_stream_rec(conv_id)
                 return
 
-            # Run agent loop (P3.6c kill switch: /api/stop sets this event)
-            turn_files = []  # F15: files the agent delivers into chat this turn
+            # Run agent loop
+            turn_files = []  # Files the agent delivers into chat this turn
             try:
-                # iter6: Thinking OFF = no reasoning reaches the stream,
+                # Thinking OFF = no reasoning reaches the stream,
                 # the recorder, or the DB for THIS turn. The model may
                 # still think internally (providers decide); we just
                 # never show or keep it. Tool offers already narrowed via
@@ -377,10 +377,10 @@ class _ChatRoutes:
             # P3.6e: the cancel event doubles as the "this answer was cut off" flag
             stopped_flag = 1 if (cancel is not None and cancel.is_set()) else 0
             # Store assistant reply (skip empty so history stays clean)
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 if assistant_text:
                     _answer = str(uuid.uuid4())
-                    # U42: persist chronological blocks. Storing text/think in
+                    # Persist chronological blocks. Storing text/think in
                     # the blocks themselves (not offsets) dodges Python/JS
                     # index-encoding drift on emoji. Only tool-bearing turns
                     # need it - a pure-text turn has exactly one layout.
@@ -414,7 +414,7 @@ class _ChatRoutes:
 
             _lg_early(conv_id, uname)
             est = messages_token_count(messages)
-            # F16: first-exchange auto-title. The snippet title the conversation
+            # First-exchange auto-title. The snippet title the conversation
             # was BORN with is the floor and the fallback; one capped completion
             # on the user's own model (model_cfg, resolved at the top of this
             # handler) may upgrade it. Runs in a thread with a short join so a
@@ -424,7 +424,7 @@ class _ChatRoutes:
             if (assistant_text and not stopped_flag and model_cfg
                     and get_setting("title_gen", "on", uname) != "off"):
                 try:
-                    with sqlite3.connect(DB_PATH) as _f16_db:
+                    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as _f16_db:
                         _f16_n = _f16_db.execute(
                             "SELECT COUNT(*) FROM messages WHERE conv_id=? AND role='assistant'",
                             (conv_id,)).fetchone()[0]
@@ -444,7 +444,7 @@ class _ChatRoutes:
                         _f16_thread.join(F16_JOIN)
                         _f16_new = _f16_box.get("title", "")
                 except Exception as _f16_e:
-                    log.info("F16 skipped for conv %s: %s", conv_id, type(_f16_e).__name__)
+                    log.info("skipped for conv %s: %s", conv_id, type(_f16_e).__name__)
             # F4 turn events: done / stopped / empty-completion (14:51 ghost now
             # a published WARNING). Metadata only: durations, counts, sizes.
             _f4_ms = int((time.time() - _f4_t0) * 1000)
@@ -472,8 +472,8 @@ class _ChatRoutes:
             send_event("done", _done)
             _close_stream_rec(conv_id)
         finally:
-            _p26_stop.set()  # P26: silence the heartbeat on EVERY exit
-            # R9-B3: generation runs INLINE here (no thread takes
+            _p26_stop.set()  # Silence the heartbeat on EVERY exit
+            # Generation runs INLINE here (no thread takes
             # ownership), so the recorder must be dead at every exit
             # from this handler. _close_stream_rec is an idempotent
             # pop: a no-op after the guarded 400/503 closes and the
@@ -490,19 +490,19 @@ class _ChatRoutes:
             self._json(404, {"error": "invalid conversation_id"})
             return
         if username is not None and not self._conv_owner(conv_id, username):
-            # P1-H/N3: the route already checked _conv_owner; re-check as
+            # The route already checked _conv_owner; re-check as
             # defence in depth, same posture as _f17_deliver's internal
             # ownership guard. One call site today is exactly when a second
             # one gets added without the gate.
             self._json(404, {"error": "not found"})
             return
-        # H12 (round-8 audit, 2026-09-25): lookup, capacity check, listener
+        # Lookup, capacity check, listener
         # registration and the replay snapshot are ONE critical section - the
         # same lock _p1i_dispatch holds while it records and fans out. The
         # old shape replayed, registered, then replayed AGAIN (whole prefix
         # twice on the wire), answered "too many viewers" with a _json AFTER
         # SSE headers (a malformed frame, not a refusal), and drained with
-        # get_nowait() (queue.Empty threw on the first quiet millisecond of
+        # get_nowait (queue.Empty threw on the first quiet millisecond of
         # an alive generation). Register-then-snapshot under the dispatcher's
         # own lock means every event is in the snapshot OR in the queue:
         # never both, never neither. No seq bookkeeping is needed anymore.
@@ -512,7 +512,7 @@ class _ChatRoutes:
                 self._json(200, {"active": False})
                 return
             if len(rec["listeners"]) >= 4:
-                # refusal BEFORE any SSE byte (S05's cap, honest delivery)
+                # refusal BEFORE any SSE byte
                 self._json(503, {"error": "too many viewers on this conversation"})
                 return
             q = Queue(maxsize=256)
@@ -521,7 +521,7 @@ class _ChatRoutes:
             snap = {"content": "".join(rec["content"]),
                     "reasoning": "".join(rec["reasoning"]),
                     "tools": [dict(t) for t in rec["tools"]],
-                    "blocks": [dict(b) for b in rec.get("blocks", [])],  # U42
+                    "blocks": [dict(b) for b in rec.get("blocks", [])],
                     "full": rec["full"]}
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -534,7 +534,7 @@ class _ChatRoutes:
         try:
             _u42bl = snap.get("blocks") or []
             if _u42bl:
-                # U42: replay in the ORDER it happened, not content-then-tools.
+                # Replay in the ORDER it happened, not content-then-tools.
                 for _u42b in _u42bl:
                     if _u42b.get("k") == "t" and _u42b.get("x"):
                         emit("message", {"content": _u42b["x"]})
@@ -597,21 +597,21 @@ class _ChatRoutes:
         except Exception:
             body = {}
         if not isinstance(body, dict):
-            # T-V23 (C9 family sweep): the {} fallback covers parse
+            # The {} fallback covers parse
             # failures; a VALID JSON list still has no .get - answer 400.
             self._json(400, {"error": "JSON body must be an object"})
             return
         cid = body.get("conversation_id", "")
         if not _valid_conv_id(cid):
-            # P1-C/N1: an empty cid used to skip the ownership check entirely
+            # An empty cid used to skip the ownership check entirely
             # and answer as if it meant something. It means nothing. 400.
             self._json(400, {"error": "conversation_id required"})
             return
-        # R9/B6 (K80 ruling): stop is a destructive op. Same fence as delete -
+        # Stop is a destructive op. Same fence as delete -
         # guests stop only their own visit's runs; the sharer/owner reaches
         # their own shares' threads through their own sessions. The old
         # _conv_owner 404 shape is preserved for everything it refused.
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _b6c = db.execute("SELECT user_id, guest_id FROM conversations WHERE id=?", (cid,)).fetchone()
         if not _b6c or (
                 _b6c[0] != u["username"]
@@ -633,7 +633,7 @@ class _ChatRoutes:
             self._json(200, {"stopped": False})
 
     def _handle_stop_video(self, username, att_id):
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT a.conv_id FROM attachments a JOIN conversations c ON c.id=a.conv_id"
                              " WHERE a.id=? AND a.source='video' AND c.user_id=?", (att_id, username)).fetchone()
@@ -652,7 +652,7 @@ class _ChatRoutes:
 
     def _handle_upload(self):
         """The file is the body and X-Noir-Upload describes it (JSON, percent-encoded), or
-        everything is one JSON object with the file as base64 (P3.2)."""
+        everything is one JSON object with the file as base64."""
         u = self._need_user()
         if not u:
             return
@@ -682,7 +682,7 @@ class _ChatRoutes:
                 return
             body = self._json_object_body(UPLOAD_BODY_MAX)
             if body is None:
-                # P1-C/F1: _read_body already ANSWERED (400/413) and returned
+                # _read_body already ANSWERED (400/413) and returned
                 # None. json.loads(None) used to raise, the except fired, and a
                 # SECOND full response hit the same keep-alive connection. The
                 # helper keeps that guard: None always means "already answered".
@@ -719,17 +719,17 @@ class _ChatRoutes:
         if not _valid_conv_id(conv_id):
             self._upload_refuse(source, 400, "invalid conversation_id")
             return
-        # P3.3 S2 + V03 (0.6w): ownership AND guest gating now live in the
+        # P3.3 ownership AND guest gating now live in the
         # claim below. Upload used to read user_id alone, which let one share
         # guest plant an upload inside another guest's conversation while the
         # share's history box was off (the read/stream/chat paths all checked
         # the guest stamp; this path did not).
         uname = u["username"]
-        # T-V23 (C9 tail): a numeric name used to crash .replace() inside
-        # _safe_upload_name. str() first; the sanitizer still has the last word.
+        # A numeric name used to crash .replace inside
+        # _safe_upload_name. str first; the sanitizer still has the last word.
         name = _safe_upload_name(str(body.get("name") or ""))
-        folder34 = _safe_att_folder(body.get("folder"))  # patch34 (W2)
-        # P1-C/F4 (round-2 audit): the client-declared type is a rumor. SVG
+        folder34 = _safe_att_folder(body.get("folder"))
+        # The client-declared type is a rumor. SVG
         # is a script carrier and html/xhtml can be snorted; none of them get
         # to be stored as an inlineable image/* type. The serve path decides
         # inline-ness from magic bytes regardless - this just stops storing
@@ -739,17 +739,17 @@ class _ChatRoutes:
             mime = "application/octet-stream"
         cdir = UPLOADS_DIR / conv_id
         if cdir.resolve().parent != UPLOADS_DIR.resolve():
-            # P1-C/F0 belt: containment BEFORE mkdir/chmod. With the old id
+            # Belt: containment BEFORE mkdir/chmod. With the old id
             # shape, ".." made this "create in the install base, chmod 755
             # the install base, plant attacker bytes there". The hand-stamped
             # chmod is gone entirely - uploads never needed world-readable.
             self._upload_refuse(source, 400, "invalid conversation_id")
             return
-        # V03 (0.6w): claim the target BEFORE any file write, through the
-        # same claim-or-mint choke point chat uses (P1-I/S03). Foreign-owner
+        # Claim the target BEFORE any file write, through the
+        # same claim-or-mint choke point chat uses. Foreign-owner
         # and cross-guest (history box off) land here and die exactly like
         # they already died in chat/read/stream. Mirrors the chat handler's
-        # C03 posture: stamp every share thread with its visit, enforce the
+        # Posture: stamp every share thread with its visit, enforce the
         # stamp only while the history box is off.
         _g03 = None
         _g03_enf = False
@@ -784,12 +784,12 @@ class _ChatRoutes:
         att_id = str(uuid.uuid4())
         stored_name = uuid.uuid4().hex[:8] + "_" + name
         _now = time.time()
-        # V15: quota reservation + pending attachment row are ONE txn, and
+        # Quota reservation + pending attachment row are ONE txn, and
         # it commits BEFORE any bytes touch disk. An attacker can no longer
         # drop the file first and leave accounting (or the orphan reaper) to
         # sort it out afterwards. If accounting fails, nothing exists.
         try:
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.execute("BEGIN IMMEDIATE")
                 _quota_reserve(db, uname, size)
                 db.execute(
@@ -812,7 +812,7 @@ class _ChatRoutes:
             # zombie attachment. Undo both, but only while the row is still
             # pending - if finalize already won the race, the row is real.
             try:
-                with sqlite3.connect(DB_PATH) as db:
+                with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                     db.execute("BEGIN IMMEDIATE")
                     cur = db.execute(
                         "DELETE FROM attachments WHERE id=? AND pending_until IS NOT NULL",
@@ -823,8 +823,8 @@ class _ChatRoutes:
             except sqlite3.Error:
                 log.exception("V03 undo failed for attachment %s", att_id)
         try:
-            # V15: the staging file is mode 0600 from creation (no plaintext
-            # window), then renamed into place atomically. The P1-I/S09 stamp
+            # The staging file is mode 0600 from creation (no plaintext
+            # window), then renamed into place atomically. The stamp
             # stays as belt-and-braces for the umask.
             cdir.mkdir(parents=True, exist_ok=True)
             fpath = cdir / stored_name
@@ -849,7 +849,7 @@ class _ChatRoutes:
             self._upload_refuse(source, 500, "could not store upload")
             return
         try:
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.execute("UPDATE attachments SET pending_until=NULL WHERE id=?",
                            (att_id,))
                 db.commit()
@@ -867,8 +867,8 @@ class _ChatRoutes:
                          "mime": mime, "size": size, "kind": kind})
 
     def _handle_avatar_get(self):
-        # S4f10: the face of this agent for this user. Session-gated (the
-        # landing page keeps the house emblem - K80 09:51). Serves the user's
+        # The face of this agent for this user. Session-gated (the
+        # landing page keeps the house emblem - the owner). Serves the user's
         # custom face if set, else the house default (static/agent.png), else
         # the brand logo. No user param - self only, structurally.
         u = self._need_user()
@@ -893,8 +893,8 @@ class _ChatRoutes:
         self.wfile.write(body)
 
     def _handle_avatar_post(self):
-        # S4f10: base64-JSON upload, 1 MB decoded cap, magic-byte check.
-        # No transcoding - the bytes are stored as-is (K80 10:51).
+        # base64-JSON upload, 1 MB decoded cap, magic-byte check.
+        # No transcoding - the bytes are stored as-is.
         u = self._need_user()
         if not u:
             return
@@ -947,7 +947,7 @@ class _ChatRoutes:
         self._json(200, {"ok": True, "ext": ext, "bytes": len(raw)})
 
     def _handle_avatar_reset(self):
-        # S4f10: back to the house default face. Idempotent.
+        # Back to the house default face. Idempotent.
         u = self._need_user()
         if not u:
             return
@@ -963,11 +963,11 @@ class _ChatRoutes:
         self._json(200, {"ok": True, "removed": removed})
 
     def _handle_cairnfiles(self):
-        # patch34 (K80 W2 2026-10-06): NOIR Files — the per-chat file space
+        # NOIR Files — the per-chat file space
         # behind the "Chat files" attach drawer. Ops: list / mkdir / rmdir /
         # delete. folder is a LOGICAL column on attachments; disk layout stays
         # flat (uploads/<conv>/<stored_name>) so serve, quota, orphan prune,
-        # and F22 export keep working exactly as built. Ownership is
+        # and export keep working exactly as built. Ownership is
         # _conv_owner — the same posture as attachment-get, guest isolation
         # included. NOTE (by design): delete removes the bytes for real — an
         # older message that referenced this attachment loses its preview.
@@ -994,7 +994,7 @@ class _ChatRoutes:
             return
         op = str(body.get("op") or "list")
         if op == "list":
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 rows = db.execute(
                     "SELECT id, name, folder, mime, size, kind, ts FROM attachments"
                     " WHERE conv_id=? ORDER BY ts DESC LIMIT 500", (cid_in,)).fetchall()
@@ -1021,7 +1021,7 @@ class _ChatRoutes:
             if not fold:
                 self._json(400, {"error": "folder name required"})
                 return
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.execute("INSERT OR IGNORE INTO conv_folders (conv_id, folder, user_id, ts)"
                            " VALUES (?,?,?,?)", (cid_in, fold, u["username"], time.time()))
                 db.commit()
@@ -1031,7 +1031,7 @@ class _ChatRoutes:
             if not fold:
                 self._json(400, {"error": "folder name required"})
                 return
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 for r in db.execute("SELECT DISTINCT folder FROM attachments WHERE conv_id=?",
                                     (cid_in,)).fetchall():
                     v = r[0] or ""
@@ -1048,7 +1048,7 @@ class _ChatRoutes:
             if not isinstance(aid_in, str) or not aid_in:
                 self._json(400, {"error": "id required"})
                 return
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 row = db.execute(
                     "SELECT conv_id, stored_name, CASE WHEN source='sync' THEN 0 ELSE size END, user_id"
                     " FROM attachments WHERE id=? AND conv_id=?", (aid_in, cid_in)).fetchone()
@@ -1076,8 +1076,8 @@ class _ChatRoutes:
         self._json(400, {"error": "unknown op"})
 
     def _handle_attachment_get(self, att_id, username):
-        """P3.2: serve an attachment (GUI thumbnails, downloads). DB-lookup only — no raw paths."""
-        with sqlite3.connect(DB_PATH) as db:
+        """Serve an attachment (GUI thumbnails, downloads). DB-lookup only — no raw paths."""
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute(
                 "SELECT conv_id, name, stored_name, mime FROM attachments WHERE id=?",
                 (att_id,)).fetchone()
@@ -1091,12 +1091,12 @@ class _ChatRoutes:
         if not fpath.is_file():
             self._json(404, {"error": "file missing on disk"})
             return
-        # V20/T-B21 (0.6x): streamed. This used to read_bytes() the whole
+        # streamed. This used to read_bytes the whole
         # file into RAM. Now opened once with O_RDONLY|O_NOFOLLOW (a
         # symlinked stored_name is a 404, same posture as upload
         # hardening), Content-Length from fstat (never the DB row - sizes
         # drift), magic sniffed from the first 32 bytes, then rewound and
-        # served in 64KB chunks. P1-C/F4 still rules: inline is earned by
+        # served in 64KB chunks. still rules: inline is earned by
         # MAGIC BYTES, raster only - everything else downloads as a dumb
         # octet-stream file. nosniff can only enforce the declared type;
         # here WE pick the type from the bytes.
@@ -1116,7 +1116,7 @@ class _ChatRoutes:
                 self.send_header("Content-Type", _sniff_mime or "application/octet-stream")
                 self.send_header("Content-Length", str(_size))
                 disp = "inline" if _sniff_mime else "attachment"
-                self.send_header("Content-Disposition", '%s; filename="%s"' % (disp, _cd_filename(row[1])))  # P1-E/J: THE live sink (name is data-derived)
+                self.send_header("Content-Disposition", '%s; filename="%s"' % (disp, _cd_filename(row[1])))  # THE live sink (name is data-derived)
                 self.end_headers()
                 _f.seek(0)
                 while True:
@@ -1133,9 +1133,9 @@ class _ChatRoutes:
                 except OSError:
                     pass
 
-    # ─── S4f7: full account export + archive import ───────────────────────────
+    # ───: full account export + archive import ───────────────────────────
     def _handle_export_all(self):
-        """S4f7: GET /api/export/all - every conversation of the calling user as
+        """GET /api/export/all - every conversation of the calling user as
         one .cairn archive (Agora-v4 compatible). API keys are never included."""
         u = self._need_user()
         if not u:
@@ -1151,7 +1151,7 @@ class _ChatRoutes:
             self.send_response(200)
             self.send_header("Content-Type", "application/zip")
             self.send_header("Content-Length", str(size))
-            self.send_header("Content-Disposition", 'attachment; filename="%s"' % _cd_filename(fname))  # P1-E/J
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % _cd_filename(fname))
             self.end_headers()
             with open(tmp, "rb") as f:
                 shutil.copyfileobj(f, self.wfile)
@@ -1164,7 +1164,7 @@ class _ChatRoutes:
             Path(tmp).unlink(missing_ok=True)
 
     def _read_raw_import(self, cap):
-        """PATCH28/U19: stream a raw POST body to a 0600 temp file in the state
+        """Stream a raw POST body to a 0600 temp file in the state
         dir. Returns the path on success; returns None AFTER answering
         (413/400/500). Nothing is buffered whole in RAM - that is the whole
         point of this door. Chunked reads ride the handler socket timeout per
@@ -1178,8 +1178,8 @@ class _ChatRoutes:
             self._json(413, {"error": "raw archive must be between 4 B and %d MB" % (cap // 1048576)})
             return None
         _fd, _p = _p28_tf.mkstemp(prefix="import-raw-", dir=str(Path(DB_PATH).parent))
-        # AUDIT/F3: same wall-clock budget _read_body gives every other body
-        # (R10-02: 30 s + a 64 KiB/s floor). The per-recv idle timeout alone
+        # Same wall-clock budget _read_body gives every other body
+        # The per-recv idle timeout alone
         # let one byte every few minutes hold this worker and its temp file.
         _deadline_arm(self.connection, 30.0 + length / 65536.0)
         try:
@@ -1194,7 +1194,7 @@ class _ChatRoutes:
             _deadline_disarm(self.connection)
             if _left != 0:
                 os.unlink(_p)
-                # AUDIT/F3: a short body almost always means the client hung
+                # A short body almost always means the client hung
                 # up, and answering a dead socket raised BrokenPipe INTO the
                 # except below - which logged a traceback, tried to answer
                 # again, and raised a second one out of do_POST. A closed tab
@@ -1220,14 +1220,14 @@ class _ChatRoutes:
                 pass
             return None
     def _handle_import(self):
-        """S4f7: POST /api/import {name, data(b64), restore} - detect and import a
+        """POST /api/import {name, data(b64), restore} - detect and import a
         Noir/Agora (.cairn/.agora), ChatGPT, Claude, Kai, or Kate archive into the caller's
         own account. restore (memory + system prompt + settings) writes instance
         identity state: this instance's principal (DAEMON_OWNER) only."""
         u = self._need_user()
         if not u:
             return
-        # PATCH28/U19: two transport doors, one importer. The JSON door (the
+        # Two transport doors, one importer. The JSON door (the
         # long-standing default: base64 inside a JSON POST) is behaviorally
         # UNTOUCHED. The raw door (client streams the file bytes as the body
         # with header X-Noir-Raw: 1) lands in a 0600 temp file and the ZIP
@@ -1237,7 +1237,7 @@ class _ChatRoutes:
         body = None
         raw = None
         raw_path = None
-        # AUDIT/F3: the raw door's ceilings (4 GB on the wire, 1 GB per member,
+        # The raw door's ceilings (4 GB on the wire, 1 GB per member,
         # 3 GB declared) were sized for the OWNER's own 634 MB archive, but the
         # door stood open at those sizes to every signed-in account - and the
         # importer reads conversations.json whole. One resident could park
@@ -1259,7 +1259,7 @@ class _ChatRoutes:
                 return
             body = self._json_object_body(IMPORT_BODY_MAX)
             if body is None:
-                # P1-C/F1: the helper already answered (400/413) - early return.
+                # The helper already answered (400/413) - early return.
                 return
             data = body.get("data")
             if not isinstance(data, str) or not data:
@@ -1275,18 +1275,18 @@ class _ChatRoutes:
                 return
         restore = bool((body or {}).get("restore")) or _hdr_any(self.headers, "X-Noir-Restore", "X-Cairn-Restore") == "1"
         if restore and u["username"] != DAEMON_OWNER:
-            self._json(403, {"error": "restore (memory + system prompt + settings) is for this instance's principal only"})
+            self._json(403, {"error": "Only the owner can restore memories, the system prompt and settings"})
             return
-        # P1-D/B2 (round-3 audit): identity (memory + system prompt) split
+        # Identity (memory + system prompt) split
         # from settings restore - its own flag, its own principal gate.
-        # U21 (patch36): secrets import is its OWN door — opt-in, principal-only.
+        # Secrets import is its OWN door — opt-in, principal-only.
         import_secrets = bool((body or {}).get("import_secrets")) or _hdr_any(self.headers, "X-Noir-Import-Secrets", "X-Cairn-Import-Secrets") == "1"
         if import_secrets and u["username"] != DAEMON_OWNER:
-            self._json(403, {"error": "secrets import is for this instance's principal only"})
+            self._json(403, {"error": "Only the owner can import passwords and keys"})
             return
         restore_identity = bool((body or {}).get("restore_identity")) or _hdr_any(self.headers, "X-Noir-Restore-Identity", "X-Cairn-Restore-Identity") == "1"
         if restore_identity and u["username"] != DAEMON_OWNER:
-            self._json(403, {"error": "identity restore (memory + system prompt) is for this instance's principal only"})
+            self._json(403, {"error": "Only the owner can restore memories and the system prompt"})
             return
         fmt = None
         zf = None
@@ -1315,7 +1315,7 @@ class _ChatRoutes:
                 if len(names) != len(set(names)):
                     self._json(400, {"error": "archive contains duplicate member names"})
                     return
-                # P1-B (audit): expansion caps. They trust the ZIP's declared
+                # Expansion caps. They trust the ZIP's declared
                 # sizes - which is the point: a bomb must DECLARE its intent
                 # before a single byte inflates. Real streaming deflate bombs
                 # that lie about size get cut off by the 64 MB decoded cap.
@@ -1324,7 +1324,7 @@ class _ChatRoutes:
                     self._json(400, {"error": "archive has too many members"})
                     return
                 _zc_m, _zc_t = ((IMPORT_RAW_MEMBER_MAX, IMPORT_RAW_TOTAL_MAX)
-                                if (raw_path is not None and _raw_big)  # AUDIT/F3
+                                if (raw_path is not None and _raw_big)
                                 else (64 * 1024 * 1024, 400 * 1024 * 1024))
                 if (sum(i.file_size for i in _zi) > _zc_t
                         or any(i.file_size > _zc_m for i in _zi)):
@@ -1407,12 +1407,12 @@ class _ChatRoutes:
                         version=v, native_records=native_records,
                     )
                 except QuotaExceeded as qe:
-                    # A5/V10 (round-9): import output now rides the V15 quota
+                    # Import output now rides the quota
                     # ledger; a refusal is the same 507 the upload path gives.
                     self._json(507, {"error": str(qe)})
                     return
                 except ValueError as ve:
-                    # P1-F/P: a parsed-but-malformed archive (duplicate top-level
+                    # A parsed-but-malformed archive (duplicate top-level
                     # keys, unreadable members) is a client error, not a 500.
                     log.info("Import rejected for %s: %s", u["username"], str(ve)[:200])
                     self._json(400, {"error": "malformed archive: %s" % str(ve)[:200]})
@@ -1467,16 +1467,16 @@ class _ChatRoutes:
         if not (base.startswith("/api/conversations/") and base.endswith("/export")):
             self._json(400, {"error": "bad path"}); return
         conv_id = base[len("/api/conversations/"):-len("/export")]
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.row_factory = sqlite3.Row
             c = db.execute("SELECT id, title, created_at, updated_at, user_id, guest_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
-            # C03 (0.6v): defense-in-depth - role=guest cannot reach export
+            # Defense-in-depth - role=guest cannot reach export
             # today (_share_path_allowed), but this fence will not rely on that.
             if not c or c["user_id"] != username or not self._guest_can_conv(username, c["guest_id"]):
                 self._json(404, {"error": "conversation not found"}); return
             rows = db.execute("SELECT role, content, ts, attachments FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND content IS NOT NULL AND content != '' ORDER BY ts, rowid", (conv_id,)).fetchall()  # U37a2
         if fmt == "json":
-            # P1-I/B05 (round-9 audit): sqlite3.Row refuses item assignment,
+            # sqlite3.Row refuses item assignment,
             # and the old except-pass SWALLOWED that TypeError - exported
             # "attachments" rode out as a raw string where every JSON reader
             # expects an array. Convert to dict FIRST, then parse honestly.
@@ -1489,7 +1489,7 @@ class _ChatRoutes:
                     except Exception:
                         pass
                 msgs_exp.append(d)
-            # V25 (0.6w): guest_id is internal visit linkage - the JSON export
+            # guest_id is internal visit linkage - the JSON export
             # is a response too, so the conversation row is stripped to public
             # columns before it leaves. The auth check above still reads
             # c["guest_id"] from the untouched row.
@@ -1498,10 +1498,10 @@ class _ChatRoutes:
             out = json.dumps({"conversation": _c_pub, "messages": msgs_exp}, indent=2)
             ct = "application/json"; ext = "json"
         else:
-            _who_a = _registry_agent_name(username) or "Assistant"  # dynbrand: exports carry the agent's real name
+            _who_a = _registry_agent_name(username) or "Assistant"  # exports carry the agent's real name
             lines = ["# " + (c["title"] or _who_a + " conversation"), "", "Exported " + time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()), ""]
             for r in rows:
-                who = _who_a if r["role"] == "assistant" else "You"  # P3.3: per-user display names
+                who = _who_a if r["role"] == "assistant" else "You"  # Per-user display names
                 lines.append("## " + who); lines.append(""); lines.append(r["content"])
                 atts_exp = []
                 if r["attachments"]:
@@ -1519,13 +1519,13 @@ class _ChatRoutes:
         self.send_response(200)
         self.send_header("Content-Type", ct)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Disposition", 'attachment; filename="' + _cd_filename("cairn-" + conv_id[:8] + "." + ext) + '"')  # P1-E/J
+        self.send_header("Content-Disposition", 'attachment; filename="' + _cd_filename("cairn-" + conv_id[:8] + "." + ext) + '"')
         self.end_headers()
         self.wfile.write(body)
 
     def _v1_authorized(self):
         """Use the same owner credentials and rate limit for the OpenAI-compatible routes."""
-        # P1-A/H1 (pass-1 F-1 + both external audits; K80 ruling 2026-09-22):
+        # (pass-1 F-1 + both external audits; by design):
         # this door had no lock. Now either the daemon owner's own session
         # passes, or Authorization: Bearer <v1_token> matching the owner's
         # write-only v1_token setting. The token IS owner-level access BY
@@ -1553,7 +1553,7 @@ class _ChatRoutes:
                                                str(_vbear).encode("utf-8", "ignore")))):
             if not _vsess:
                 _rate_allow(_vbucket, 10, 10)
-            # P1-C/F9 (round-2 audit): compare_digest raises TypeError on
+            # compare_digest raises TypeError on
             # non-ASCII str and headers decode as latin-1 - an ANON bearer
             # header with one smart quote used to kill the handler thread
             # with no response at all. Compare bytes; bytes have no opinions.
@@ -1576,7 +1576,7 @@ class _ChatRoutes:
             self._json(400, {"error": {"message": "messages must be a list of objects",
                                        "type": "invalid_request_error"}})
             return
-        # S4e: /v1 has no user context - resolve the daemon owner's config.
+        # /v1 has no user context - resolve the daemon owner's config.
         # No key = OAI-style 503 so phone apps can show their own error card.
         model_cfg, model_err = model_config(DAEMON_OWNER)
         if model_cfg is None:
@@ -1585,7 +1585,7 @@ class _ChatRoutes:
             return
 
         # Prepend a system prompt if the caller sent none.
-        # AUDIT/G9 (Mara behaviour change, K80 ruling 2026-11-11): MINIMAL by
+        # MINIMAL by
         # default - V1_MINIMAL_PROMPT. The owner's full prompt (persona, memory
         # files, selected skills) reaches this door only when the operator opted
         # in at root scope with NOIR_V1_IDENTITY=full, because that choice means
@@ -1597,7 +1597,7 @@ class _ChatRoutes:
         # P3.3 S2: /v1 has no user context - fall back to the daemon owner's row.
         model = get_setting("model", DEFAULT_MODEL, DAEMON_OWNER)
         try:
-            # P1-C/F9 (round-2 audit): mirror the max_tokens clamp below; a
+            # Mirror the max_tokens clamp below; a
             # string temperature is a 400 now, not a dead handler thread.
             temperature = max(0.0, min(2.0, float(body.get(
                 "temperature", get_setting("temperature", DEFAULT_TEMPERATURE, DAEMON_OWNER)))))
@@ -1609,7 +1609,7 @@ class _ChatRoutes:
             max_tokens = int(body.get("max_tokens", get_setting("max_tokens", DEFAULT_MAX_TOKENS, DAEMON_OWNER)))
         except (TypeError, ValueError):
             max_tokens = int(DEFAULT_MAX_TOKENS)
-        max_tokens = max(1, min(max_tokens, 2000000))  # P1-A: clamp caller absurdity
+        max_tokens = max(1, min(max_tokens, 2000000))  # Clamp caller absurdity
         stream = body.get("stream", False)
 
         payload = {
@@ -1619,7 +1619,7 @@ class _ChatRoutes:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
-        # S4e: the provider layer builds the request (native Anthropic gets
+        # The provider layer builds the request (native Anthropic gets
         # its own body + headers).
         try:
             req = build_model_request(model_cfg, payload)
@@ -1634,7 +1634,7 @@ class _ChatRoutes:
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             try:
-                with _provider_urlopen(model_cfg, req, timeout=120) as resp:  # P1-C/F2
+                with _provider_urlopen(model_cfg, req, timeout=120) as resp:
                     if model_cfg["native"]:
                         for chunk in iter_anthropic_chunks(resp):
                             told = _usage_read(chunk.get("usage"), told)
@@ -1668,8 +1668,8 @@ class _ChatRoutes:
                     pass
         else:
             try:
-                with _provider_urlopen(model_cfg, req, timeout=120) as resp:  # P1-C/F2
-                    result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "openai-compat"))  # P1-H/W
+                with _provider_urlopen(model_cfg, req, timeout=120) as resp:
+                    result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "openai-compat"))
                     _usage_note(model_cfg, model, result.get("usage") if isinstance(result, dict) else None)
                     if model_cfg["native"]:
                         result = _anthropic_to_oai(result)

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="neon"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<base href="/mara/">
+<base href="/noir/">
 <title>NOIR // Translator</title>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
 @@HELP_CSS@@<style>
@@ -39,7 +39,7 @@ async function call(p,b,raw){const r=await fetch('api/translator/'+p,b===undefin
 const lang=s=>s==='a'?$('a').value:$('b').value||found;
 function paint(){$('talk').classList.toggle('face',get('face','')==='1');$('flip').classList.toggle('on',get('face','')==='1');$('loud').classList.toggle('on',get('loud','1')==='1');$('flip').setAttribute('aria-pressed',get('face','')==='1');$('loud').setAttribute('aria-pressed',get('loud','1')==='1')}
 $('flip').onclick=()=>{put('face',get('face','')==='1'?'':'1');paint()};$('loud').onclick=()=>{put('loud',get('loud','1')==='1'?'0':'1');paint();if(get('loud')==='0')hush()};
-// --- Listening: 16 kHz, cut at pauses, with what came just before the first loud moment
+// Listening: 16 kHz, cut at pauses, with what came just before the first loud moment
 async function mic(){if(M)return M;if(!navigator.mediaDevices)throw Error('Browsers only allow the microphone on pages with HTTPS or on localhost.');const id=get('mic','');let stream;
  const want=d=>({audio:Object.assign({channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true},d?{deviceId:{exact:d}}:{})});
  try{stream=await navigator.mediaDevices.getUserMedia(want(id)).catch(e=>{if(!id||e.name==='NotAllowedError')throw e;return navigator.mediaDevices.getUserMedia(want(''))})}catch(e){throw Error(e.name==='NotAllowedError'?'The browser does not let this page use the microphone.':'The microphone cannot be used: '+e.message)}
@@ -63,7 +63,7 @@ async function say(text,side){state('Translating…');fail('');const d=await(awa
  if(!$('b').value&&d.from==='b'&&d.language&&d.language!==$('a').value&&V.languages[d.language]){found=d.language;$('b').options[0].textContent='Automatic: '+V.languages[found]}
  said.push([d.from.toUpperCase(),text]);const to=d.from==='a'?'b':'a';add(to,d.text,text,false);add(d.from,text,'',true);state(M&&M.auto?'Listening':'');if(get('loud','1')==='1')await aloud(d.text,lang(to))}
 function add(half,text,small,mine){const p=el('p','t'+(mine?' mine':''),text);if(small)p.append(el('small','',small));const l=lang(half);if(l)p.lang=l;p.dir='auto';if(!mine&&text){p.tabIndex=0;p.role='button';p.title='Say it again';p.onclick=()=>aloud(text,l).catch(fail)}const g=$('l'+half);g.append(p);g.scrollTop=g.scrollHeight}
-// --- Speaking
+// Speaking
 const player=new Audio();let ends=null;
 function hush(){player.pause();if(window.speechSynthesis)speechSynthesis.cancel();if(ends)ends()}
 async function aloud(text,l){if(!text)return;hush();speaking++;state('Speaking…');try{
@@ -75,7 +75,7 @@ $('go').onclick=async()=>{fail('');if(M&&M.auto){if(M.now)cut(M,'');off();return
 for(const s of ['a','b']){const b=$('p'+s),down=async e=>{e.preventDefault();fail('');b.setPointerCapture&&e.pointerId!==undefined&&b.setPointerCapture(e.pointerId);b.dataset.on=1;b.classList.add('on');hush();try{const m=await mic();if(!b.dataset.on)return;m.now=null;m.hold=s;state('Speak now')}catch(x){fail(x);up()}},
  up=()=>{if(!b.dataset.on)return;delete b.dataset.on;b.classList.remove('on');const m=M;if(!m)return;setTimeout(()=>{if(m.hold===s){m.hold='';cut(m,s)}if(!m.auto&&!m.hold)off()},250)};
  b.onpointerdown=down;b.onpointerup=b.onpointercancel=up;b.onkeydown=e=>{if((e.key===' '||e.key==='Enter')&&!e.repeat)down(e)};b.onkeyup=e=>{if(e.key===' '||e.key==='Enter')up()};b.title='Hold it while speaking';$(s).onchange=()=>{put(s,$(s).value);found='';if($('b').options[0])$('b').options[0].textContent='Automatic'}}
-// --- Options
+// Options
 const field=(t,i,h)=>{const l=el('label','f',t);i.id='f'+Math.random().toString(36).slice(2);l.htmlFor=i.id;const d=el('div');d.append(l,i);if(h)d.append(el('p','hint',h));return d};
 const pick=(list,v,run)=>{const s=el('select');for(const [i,t,no] of list){const o=new Option(t,i);o.disabled=!!no;s.append(o)}s.value=v;if(s.selectedIndex<0&&v){s.append(new Option(v,v));s.value=v}s.onchange=()=>run(s.value);return s};
 const text=(v,run,h)=>{const i=el('input');i.type='text';i.value=v;i.placeholder=h||'';i.onchange=()=>run(i.value.trim());return i};

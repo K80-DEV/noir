@@ -2,13 +2,13 @@
 
 # ─── Agent Loop (with tool calling, live streaming, visible reasoning) ───────
 _SSE_LOCK = Lock()
-# P26: SSE comment heartbeat (2026-10-05). First-token silence on a cold
+# SSE comment heartbeat. First-token silence on a cold
 # provider (local prefill = up to minutes of dead air) let mobile/browser
 # clients abandon /api/chat before any data arrived. Comment lines are
-# invisible to every SSE parser in the house (client recon 2026-10-05: a
+# invisible to every SSE parser in the house (client recon: a
 # line starting with ':' falls through the dispatcher untouched) and to any
 # spec-compliant EventSource. Comments are connection bytes ONLY: never
-# recorded, never replayed on re-attach. H12 honored: the pinger touches no
+# recorded, never replayed on re-attach. honored: the pinger touches no
 # global lock - only its own connection's write lock.
 SSE_PING_SECONDS = 12.0
 
@@ -78,7 +78,7 @@ def _shorten_tool_results(messages, keep=6):
     return changed
 
 
-# --- What the model gets to see -------------------------------------------------
+# What the model gets to see -------------------------------------------------
 # Every character costs reading time, and on a server at home it is the user who waits. So a long result is cut in the
 # middle and the rest stays within reach, and what comes back wrong from the model is repaired or explained instead of refused.
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
@@ -380,7 +380,7 @@ def _steps_load(conv_id, ids, cfg, username, room):
     once: if one went with every answer, the beginning of the chat would change each time and be read again."""
     if not _steps_wanted(username, conv_id, cfg):
         return {}
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         rows = dict(db.execute("SELECT message_id, steps FROM turn_steps WHERE conv_id=? AND service=?", (conv_id, _steps_service(cfg))).fetchall())
     keep, size = collections.OrderedDict(), 0
     for mid in ids:
@@ -413,15 +413,15 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
     everything that is already done. own_params=False leaves out the extra parameters written for the usual model.
     gate replaces the usual questions before a tool runs (group chats have their own).
     """
-    # F21: model_cfg["model"] is the single source of truth (it carries the
-    # per-chat override). Before F21 it always equalled the settings row, so
+    # model_cfg["model"] is the single source of truth (it carries the
+    # per-chat override). Before it always equalled the settings row, so
     # re-reading settings here was harmless redundancy; now it would silently
     # discard the override. Fallback keeps the old behavior for any caller
     # whose cfg lacks the key.
     model = (model_cfg or {}).get("model") or get_setting("model", DEFAULT_MODEL, username)
-    # S4f2: params are per-user and OPTIONAL. Blank/missing = omitted from
-    # the request = the provider's own default (K80 reset semantics,
-    # 2026-09-17: "reset should make the value completely blank").
+    # Params are per-user and OPTIONAL. Blank/missing = omitted from
+    # the request = the provider's own default (the owner reset semantics,
+    # "reset should make the value completely blank").
     temperature = max_tokens = top_p = None
     _t = get_setting("temperature", "", username)
     if _t not in (None, ""):
@@ -454,8 +454,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
     started = time.time()
     approval_turn = {}
     first_token = {"done": False}
-    _loop_done = {"v": False}   # AUDIT/B7: set ONLY by the finally below
-    _agent_tid = _p1b_threading.get_ident()   # AUDIT/B7: whose provider socket Stop may shut
+    _loop_done = {"v": False}   # Set ONLY by the finally below
+    _agent_tid = _p1b_threading.get_ident()   # Whose provider socket Stop may shut
 
     def send_heartbeat(_n=0):
         """'Still alive' pings while waiting on the first token (long prefill
@@ -463,7 +463,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         P3.6c: also the kill-switch watchdog — if stop is requested while the
         main thread is blocked in a provider read, close the upstream socket
         so the blocked read unwinds.
-        AUDIT/B7: the watchdog half used to die with the status half at the
+        The watchdog half used to die with the status half at the
         FIRST token of the FIRST iteration. Every later provider wait (the
         prefill after a tool round - minutes on a local model) then had no
         watchdog at all: Stop set the event and nothing happened until the
@@ -471,7 +471,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         lives for the whole loop and polls once a second; the "thinking"
         status events keep their old contract exactly (every 5 s, only until
         the first token). And it now interrupts for real: see _P1J_LIVE -
-        the old resp.close() blocked behind the very read it was aimed at."""
+        the old resp.close blocked behind the very read it was aimed at."""
         _tick = 0
         while not _loop_done["v"]:
             time.sleep(1)
@@ -499,7 +499,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         reasoning_acc = []
         backups = tool_log is not None
         tool_log = tool_log if backups else []
-        # patch16 (K80 2026-10-04): thinking-timeline parity. _rsep marks a
+        # thinking-timeline parity. _rsep marks a
         # reasoning-session boundary in the stored column (appended after each
         # tool round); tseq numbers tool_log entries with the session that
         # preceded them. The client splits on _rsep to render one thinking
@@ -511,7 +511,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         seen = {}             # (tool, arguments) -> what came out and how often
         own_server = bool(username) and _sv_plan(model_cfg, username)["on"]
         resp_ref = {}
-        # P1-G/T (round-5 audit Finding T): provider-stream byte budgets.
+        # Provider-stream byte budgets.
         # timeout=300 is a PER-READ socket timeout, not a total - a provider
         # that drips stays connected forever while the accumulators grow. A
         # hostile or broken stream must fail the turn with a message, never
@@ -519,11 +519,11 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         _p1g_c = [0, 0]  # content bytes, reasoning bytes (the BYTE budgets
                          # stay cumulative across the turn on purpose: 10 MB
                          # total is as pathological as 10 MB in one stream)
-        _p1g_turn = [0]  # P1-H/U: whole-turn tool-call ceiling counter
+        _p1g_turn = [0]  # Whole-turn tool-call ceiling counter
 
         def _next_line(response, cancelled):
             """One streamed line at a time. If the kill-switch watchdog closed
-            the socket while we were blocked in prefill, next() raises — that
+            the socket while we were blocked in prefill, next raises — that
             exception only counts as a stop, never as a real failure."""
             try:
                 return next(response)
@@ -536,15 +536,15 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         for iteration in range(MAX_TOOL_ITERATIONS):
             if cancel is not None and cancel.is_set():
                 break
-            # CTXGUARD-20261022 (K80 16:53 CDT, full autonomy; ported into the
-            # audited lineage 2026-11-11 by Mara - this fix lived only on the
+            # CTXGUARD-20261022 (the owner CDT, full autonomy; ported into the
+            # audited lineage by the agent - this fix lived only on the
             # prod lineage and the audited build would have regressed it): the
             # per-turn compaction trigger in build_api_messages only sees
             # TURN-START history, and history replays as content only. Inside
             # THIS loop every tool result rides every following request (up to
             # 50,000 chars each, MAX_TOOL_ITERATIONS deep) and nothing guarded
             # it: an agent turn could walk past the model window and die on a
-            # raw provider error (K80: "it would completely break on the local
+            # raw provider error (the owner: "it would completely break on the local
             # agent once it hits limit" - correct, evidence-confirmed).
             # Graceful exit mirrors the max-iterations pattern: visible
             # message + persisted scar text; never a silent truncate.
@@ -573,7 +573,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     return ((final_text + "\n\n" if final_text else "")
                             + "[Context budget reached during tool work - stopped before overflow. "
                               "Say 'continue' to pick this back up.]"), "".join(reasoning_acc), tool_log
-            # Build API request (S4f2: params present only when configured;
+            # Build API request (params present only when configured;
             # extra_params is consumed by the provider layer, never sent raw).
             payload = {
                 "model": model,
@@ -593,18 +593,18 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                      "unset" if top_p is None else top_p,
                      "unset" if max_tokens is None else max_tokens,
                      json.dumps(extra_params)[:200] if extra_params else "none")
-            # P3.3 S2: agent power = owner power. Non-admins get chat, no tools.
-            # P3.3 S3p-v2: the instance tier filters what is offered (user tier =
+            # P3.3 agent power = owner power. Non-admins get chat, no tools.
+            # P3.3 the instance tier filters what is offered (user tier =
             # web_search + web_fetch only); the dispatch guard enforces the same set.
             if allow_tools and iteration < MAX_TOOL_ITERATIONS - 1:
                 offered = [t for t in TOOLS if tool_names is None or t["function"]["name"] in tool_names]
                 if tool_names is not None and SHARE_ASK_NAME in tool_names:
-                    # S06r: the ask pseudo-tool rides OUTSIDE the TOOLS tier
+                    # The ask pseudo-tool rides OUTSIDE the TOOLS tier
                     # universe on purpose - it grants nothing and belongs to no
                     # real principal. It is only ever in tool_names for a live,
                     # present share clone (see _share_effective_tools).
                     offered = offered + [SHARE_ASK_SCHEMA]
-                # U14 (patch22): this principal's MCP tools ride the same
+                # This principal's MCP tools ride the same
                 # offered payload. tool_names already contains them (see
                 # effective_tool_names) so the dispatch guard agrees; the
                 # defs are re-validated at call time either way.
@@ -617,7 +617,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     if "mcp_call_tool" in defs:
                         defs.update((t["function"]["name"], t["function"]["parameters"]) for t in _mcp_defs(username))
 
-            # S4e: the provider layer builds the request (URL + auth + native
+            # The provider layer builds the request (URL + auth + native
             # body conversion). The shared file key is not consulted.
             use = None
             if warm:        # the same request, only without an answer, so that the own server has read everything
@@ -630,16 +630,16 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
             full_content = []
             thought_from = len(reasoning_acc)
             tool_calls_acc = {}  # index → {id, name, arguments}
-            _p1g_argb = {}  # P1-G/T: per-tool-call argument bytes
-            _p1g_tc = [0]   # P1-H/U: per-STREAM distinct tool-call count
-            _p1g_tsent = {}  # iter4: last preview length emitted per tool-call idx (tool_args stream)
+            _p1g_argb = {}  # Per-tool-call argument bytes
+            _p1g_tc = [0]   # Per-STREAM distinct tool-call count
+            _p1g_tsent = {}  # last preview length emitted per tool-call idx (tool_args stream)
             finish_reason = None
             ended = False
 
             try:
-                _b7_resp = _open_model(model_cfg, payload)  # P1-C/F2
+                _b7_resp = _open_model(model_cfg, payload)
             except Exception:
-                # AUDIT/B7: Stop pressed before the provider sent a single
+                # Stop pressed before the provider sent a single
                 # header - the watchdog shut the socket and the open failed.
                 # That is the stop the person asked for, not "Chat failed".
                 if cancel is not None and cancel.is_set():
@@ -652,7 +652,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 raise
             with _b7_resp as resp:
                 resp_ref["r"] = resp
-                # S4e: both wire formats feed the one proven OAI-shaped chunk
+                # Both wire formats feed the one proven OAI-shaped chunk
                 # loop below (Anthropic SSE is converted to OAI chunks on the
                 # way in, so the delta handling never branches).
                 def _s4e_lines():
@@ -676,7 +676,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     if reasoning:
                         _p1g_c[1] += len(reasoning.encode("utf-8", "ignore"))
                         if _p1g_c[1] > 10485760:
-                            raise RuntimeError("provider response exceeded the 10 MB reasoning byte budget (P1-G/T)")
+                            raise RuntimeError("provider response exceeded the 10 MB reasoning byte budget")
                         _mark_first()
                         reasoning_acc.append(reasoning)
                         send_event("reasoning", {"content": reasoning})
@@ -685,7 +685,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     if delta.get("content"):
                         _p1g_c[0] += len(delta["content"].encode("utf-8", "ignore"))
                         if _p1g_c[0] > 10485760:
-                            raise RuntimeError("provider response exceeded the 10 MB content byte budget (P1-G/T)")
+                            raise RuntimeError("provider response exceeded the 10 MB content byte budget")
                         _mark_first()
                         piece = delta["content"]
                         if hold is not None:
@@ -707,10 +707,10 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                             if idx not in tool_calls_acc:
                                 _p1g_tc[0] += 1
                                 if _p1g_tc[0] > 64:
-                                    raise RuntimeError("provider stream exceeded 64 distinct tool-call indexes (P1-G/T)")
-                                _p1g_turn[0] += 1  # P1-H/U: separate, explicit
+                                    raise RuntimeError("provider stream exceeded 64 distinct tool-call indexes")
+                                _p1g_turn[0] += 1  # Separate, explicit
                                 if _p1g_turn[0] > 200:
-                                    raise RuntimeError("turn exceeded 200 tool calls across all iterations (P1-H/U)")
+                                    raise RuntimeError("turn exceeded 200 tool calls across all iterations")
                                 tool_calls_acc[idx] = {"id": "", "name": "", "arguments": ""}
                                 _p1g_argb[idx] = 0
                             if tc.get("id"):
@@ -720,9 +720,9 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                             if tc.get("function", {}).get("arguments"):
                                 _p1g_argb[idx] = _p1g_argb.get(idx, 0) + len(tc["function"]["arguments"].encode("utf-8", "ignore"))
                                 if _p1g_argb[idx] > 2097152:
-                                    raise RuntimeError("provider tool-call arguments exceeded the 2 MB byte budget (P1-G/T)")
+                                    raise RuntimeError("provider tool-call arguments exceeded the 2 MB byte budget")
                                 tool_calls_acc[idx]["arguments"] += tc["function"]["arguments"]
-                                # iter4 (Agora parity): stream an arg preview while args grow.
+                                # iter4 (same as in the app): stream an arg preview while args grow.
                                 # Same allow_tools gate as final execution; preview is capped
                                 # exactly like the final tool_call payload so no extra bytes leak.
                                 if allow_tools and tool_calls_acc[idx]["name"]:
@@ -741,8 +741,8 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                 raise ConnectionError("the answer broke off")
 
             hold = None
-            # Check if model wants to call tools (P3.3 S2: never for non-admins)
-            # T-C4: some providers end a tool turn with "stop"/None; only a
+            # Check if model wants to call tools
+            # Some providers end a tool turn with "stop"/None; only a
             # truncated or filtered turn is NOT a tool turn.
             if allow_tools and tool_calls_acc and finish_reason not in ("length", "content_filter"):
                 # Execute each tool call
@@ -767,11 +767,11 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     if cancel is not None and cancel.is_set():
                         send_event("stopped", {})
                         return "".join(full_content), "".join(reasoning_acc), tool_log
-                    # R10-06: names that were never in this turn's set (model
+                    # Names that were never in this turn's set (model
                     # hallucination, a disabled tool) get the ordinary DENIED
                     # result below - they are not revocations and must not end
                     # the turn or write a false "revoked-mid-turn" audit row.
-                    # B19/H07: revocation is enforced LIVE at every side-effecting
+                    # Revocation is enforced LIVE at every side-effecting
                     # dispatch - the turn-start set above is only a snapshot. A
                     # break, role change, share disable, presence timeout or
                     # grant removal landing mid-turn stops the turn HERE, before
@@ -782,9 +782,9 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                                   iteration=iteration, reason="revoked-mid-turn")
                         first_token["done"] = True
                         hb.join(timeout=0)
-                        send_event("error", {"message": "Access revoked mid-turn - this tool call was refused and the turn was ended."})
+                        send_event("error", {"message": "The access was taken away during this answer. The tool was not used, and the answer ended."})
                         return "".join(full_content), "".join(reasoning_acc), tool_log
-                    # P3.3 S3p-v2: dispatch guard - the tier filter is enforced here,
+                    # P3.3 dispatch guard - the tier filter is enforced here,
                     # not just in the offered payload (defense in depth).
                     if tool_names is not None and tc["name"] not in tool_names:
                         result = _tool_unknown(tc["name"], tool_names)
@@ -799,7 +799,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     log.info("  Tool: %s", tc["name"])
                     _f4_t0 = time.time()
                     _f24_pre = len(files_sink) if files_sink is not None else 0
-                    # T-C4/R10-07: malformed argument JSON is the MODEL's
+                    # Malformed argument JSON is the MODEL's
                     # mistake - answer it as a tool error it can correct,
                     # never abort the whole turn with the parser's text.
                     _r10_args = tc["args"]
@@ -856,7 +856,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     tool_log.append({"name": tc["name"], "arguments": tc["arguments"][:4000], "result": result[:cap], "s": tseq})
                     # Notify client of tool result
                     _f24_payload = {"name": tc["name"], "result": result[:cap]}
-                    # PATCH60/U43 (Agora parity): per-call file attribution for
+                    # (same as in the app): per-call file attribution for
                     # ANY tool that grew the turn's files_sink (F24 covered
                     # send_file only; generated media arrived via `done` and its
                     # tool sheet never knew). The same dict rides the persisted
@@ -883,7 +883,7 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
 
                 final_text = "".join(full_content)
-                # patch16: this round ended in tool calls; close its thinking
+                # this round ended in tool calls; close its thinking
                 # session so the stored column carries the boundary. Skip when
                 # no reasoning exists at all (thinking off / none streamed).
                 if reasoning_acc:
@@ -928,13 +928,13 @@ def agent_loop(messages: list, model_cfg: dict, send_event, cancel=None, usernam
         send_event("error", {"message": "Max tool iterations reached"})
         return "[Max tool iterations reached]", "".join(reasoning_acc), tool_log
     finally:
-        # R9-B2: the heartbeat thread must retire on EVERY escape path.
-        # Exceptions from the provider call, network, the P1-G byte
+        # The heartbeat thread must retire on EVERY escape path.
+        # Exceptions from the provider call, network, the byte
         # budgets, or tool-arg json.loads used to escape BEFORE the
         # terminal teardown sites ran, leaking a 5-second-ping thread
         # per failed turn (~1,440/day for a failing scheduled task).
         # This finally is idempotent with the terminal sites' own
         # teardown (done flag + join(timeout=0), same contract).
         first_token["done"] = True
-        _loop_done["v"] = True   # AUDIT/B7: retires the watchdog (<= 1 s)
+        _loop_done["v"] = True   # Retires the watchdog (<= 1 s)
         hb.join(timeout=0)

@@ -8,7 +8,7 @@ class _GetRoutes:
         if path.startswith(_MOBILE_SYNC_PATH + "/"):
             _mobile_sync_handler(self, path)
             return
-        # S06 (0.6q): share pages. /shares = management (any signed-in
+        # Share pages. /shares = management (any signed-in
         # principal; the API scopes rows), /share/<id> = the guest door.
         if path == "/shares":
             if not self._auth_user():
@@ -44,13 +44,13 @@ class _GetRoutes:
             _share_route_get(self, path)
             return
         if path == "/setup":
-            # F19 first-boot wizard: served while NO ACTIVE OWNER exists
+            # First-boot wizard: served while NO ACTIVE OWNER exists
             # (R9-B4: a pending signup must never weld the front door shut).
             # Non-loopback first boot also requires the one-time journal token
-            # (N1) so the first stranger on the wire cannot claim the box.
+            # so the first stranger on the wire cannot claim the box.
             if _f19_no_owner():
                 if not _f19_setup_token_ok(_f19_token_from_req(self), self):
-                    self._json(403, {"error": "setup token required - open /setup on the machine itself, or use the one-time token from the daemon journal / state/setup-token (open /setup?t=<token>)"})
+                    self._json(403, {"error": "The setup token is missing. Open /setup on the server itself, or open /setup?t=<token> with the one-time token from the log of the server (also in state/setup-token)"})
                     return
                 h_page = _f19_setup_page()
                 if h_page is None:
@@ -64,9 +64,9 @@ class _GetRoutes:
                     self._redirect_login()
             return
         if path == "" or path == "/":
-            # P3.3 S2: the house has a locked door now - no session, no room.
+            # P3.3 the house has a locked door now - no session, no room.
             if not self._auth_user():
-                # F19/R9-B4: nobody lives here yet = no ACTIVE OWNER (a
+                # Nobody lives here yet = no ACTIVE OWNER (a
                 # pending signup never moves the front door).
                 if _f19_no_owner():
                     self.send_response(302)
@@ -104,18 +104,18 @@ class _GetRoutes:
                 return
             self._html(200, WEB_UI_SETTINGS.replace("__NOIR_VER__", NOIR_VERSION_LINE))
         elif path.split("?")[0] == "/help" or path.split("?")[0].startswith("/help/"):
-            # F13 Help Center. SCAR: path keeps its query string (rstrip("/")
+            # Help Center. SCAR: path keeps its query string (rstrip("/")
             # does not strip it), so match on the split form; _help_route
             # re-derives its own stripped path. Session gate lives inside it.
             _help_route(self)
         elif path == "/login":
-            # P3.3 S3c: the landing page is for anonymous eyes. A user with a
-            # session cookie gets redirected to their own agent's door (K80 08:29).
+            # P3.3 the landing page is for anonymous eyes. A user with a
+            # session cookie gets redirected to their own agent's door.
             u = self._auth_user()
-            _door = _p1h_pub_slug(u["slug"]) if u else ""  # P1-H/N1
+            _door = _p1h_pub_slug(u["slug"]) if u else ""
             if _door and "app" not in urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query):   # the app wants a fresh sign-in
                 self.send_response(302)
-                self.send_header("Location", self._ui_base)  # T-A6: own door IS the base
+                self.send_header("Location", self._ui_base)  # Own door IS the base
                 self.end_headers()
                 return
             self._html(200, web_ui_auth("login", _signups() != "closed"))
@@ -138,14 +138,14 @@ class _GetRoutes:
             self._html(200, "<h3>" + html_mod.escape(msg) + "</h3><p>You can close this tab now.</p>")
         elif path.split("?")[0] == "/api/logs":
             # scar: do_GET keeps the query string inside `path` (rstrip only
-            # strips slashes) - exact == would 404 on ?limit=... (caught F4-B)
+            # strips slashes) - exact == would 404 on ?limit=...
             _logs_route_get(self)
         elif path == "/api/logs/catalog":
             _logs_route_catalog(self)
         elif path == "/api/logs/download":
             _logs_route_download(self)
         elif path.split("?")[0] == "/api/ledger-status":
-            # T8 honest status surface (2026-12-22): staged disclosure like
+            # T8 honest status surface: staged disclosure like
             # /health — anonymous only learns that it works (counts and times would
             # tell when somebody is at home); signed-in users get the full shape. Wordless by
             # design: counts + methodology, never conversation content.
@@ -159,11 +159,11 @@ class _GetRoutes:
                 self._json(200, _lg.full_status(full=True) if _full else {"ledger": {"ok": True}})
             except Exception as _e:
                 self._json(200, {"error": "ledger status unavailable: %r" % (_e,)})
-        elif path == "/api/shares":  # C02: my shares, self-only
+        elif path == "/api/shares":  # My shares, self-only
             _shares_api_get(self)
-        elif path == "/api/share-approvals":  # C02: my shares\' inbox, self-only
+        elif path == "/api/share-approvals":  # My shares\' inbox, self-only
             _share_approvals_api_get(self)
-        elif path == "/api/share-memories":  # C02: my shares\' memories, self-only
+        elif path == "/api/share-memories":  # My shares\' memories, self-only
             _share_memories_api_get(self)
         elif path == "/v1/models":
             if self._v1_authorized():
@@ -175,14 +175,14 @@ class _GetRoutes:
             u = self._auth_user()
             if u:
                 self._json(200, {"authenticated": True, "username": u["username"], "role": u["role"],
-                                 "status": u["status"], "slug": _p1h_pub_slug(u["slug"]), "agent_name": u["agent_name"],  # P1-H/N1
+                                 "status": u["status"], "slug": _p1h_pub_slug(u["slug"]), "agent_name": u["agent_name"],
                                  "notice": (_ha_problem() or _f20_problem() or _f22_problem()) if u["role"] == "owner" else None})
             else:
                 self._json(200, {"authenticated": False})
         elif path == "/api/avatar":
             self._handle_avatar_get()
         elif path == "/api/approvals":
-            # SEC1 (K80 13:43): the approval queue is the owner's front
+            # SEC1: the approval queue is the owner's front
             # desk - it provisions agents (fleet power). Owner only.
             u = self._auth_user()
             if not u or u["role"] != "owner" or u["status"] != "active":
@@ -255,11 +255,11 @@ class _GetRoutes:
         elif path == "/update/welcome":
             _f20_route_welcome(self)
         elif path == "/health":
-            # S4e: health reflects the owner's resolved BYOK state.
-            # P1-B (audit F-5): anonymous gets LIVENESS ONLY. Version/sha/
+            # Health reflects the owner's resolved BYOK state.
+            # Anonymous gets LIVENESS ONLY. Version/sha/
             # model/key/pid ride only for a signed-in active user - the
             # settings page needs them, strangers do not.
-            # L35 (audit round 8, 0.6u): the detail blob carries the OWNER's
+            # The detail blob carries the OWNER's
             # model/provider/key state, build sha and pid - owner role only.
             # Signed-in non-owners (users, share guests) get liveness only.
             _hu = self._auth_user()
@@ -281,7 +281,7 @@ class _GetRoutes:
                 "pid": os.getpid(),
             })
         elif path.startswith("/static/"):
-            # Serve Mara's face (and any future static assets) from BASE/static/
+            # Serve the agent's face (and any future static assets) from BASE/static/
             name = os.path.basename(path)
             if name and re.fullmatch(r"[A-Za-z0-9._-]+\.(png|jpe?g|webp)", name, re.IGNORECASE):
                 fpath = STATIC_DIR / name
@@ -298,10 +298,10 @@ class _GetRoutes:
                     return
             self._json(404, {"error": "not found"})
         elif path == "/api/search":
-            # patch35 (W3 gap audit, K80 2026-10-06): full-text search over
+            # full-text search over
             # the caller's OWN message bodies. Agora has message search; the
             # drawer box only filtered titles in JS. Scoping MIRRORS the list
-            # route on purpose (V14): a share principal without history
+            # route on purpose: a share principal without history
             # consent only sees its own visit's threads; fail-closed when the
             # session carries no guest stamp. LIKE is SQLite-default ASCII
             # case-insensitive; backslash, % and _ are stripped from the
@@ -315,7 +315,7 @@ class _GetRoutes:
             if len(_q35) < 2:
                 self._json(200, {"q": _q35, "hits": []})
                 return
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 sql35 = ("SELECT m.id, m.conv_id, m.role, m.ts, substr(m.content,1,8000),"
                          " cv.title FROM messages m JOIN conversations cv ON cv.id=m.conv_id"
                          " WHERE cv.user_id=?")
@@ -347,24 +347,24 @@ class _GetRoutes:
             u = self._need_user()
             if not u:
                 return
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.row_factory = sqlite3.Row
-                # F21: model_override rides along so the composer label renders.
-                # S06 (0.6s): the history box. C03 (0.6v) replaced the old
+                # model_override rides along so the composer label renders.
+                # The history box. replaced the old
                 # "most recent one" slice with REAL per-guest isolation:
                 # allow_history=0 (default) => a guest lists ONLY threads
                 # minted during its own visit; legacy NULL-stamp threads stay
                 # sealed until the sharer opens the group room. history=1 =>
-                # full list, group-room consent (K80 ruling 2026-09-25).
+                # full list, group-room consent.
                 # Threads stay in the DB either way (merge-back review canon).
-                # V14 (0.6w): guest isolation happens IN SQL - filter by the
+                # Guest isolation happens IN SQL - filter by the
                 # session's visit stamp FIRST, LIMIT after. The old shape
                 # took the principal's top-100 and filtered in Python, so 100
                 # newer threads from other guests evicted an older thread from
                 # its own list (availability/correctness; per-read authorization
                 # downstream was never the issue). Fail closed: a share session
                 # with no mintable guest id lists nothing.
-                # V25 (0.6w): guest_id is internal visit linkage - it is never
+                # guest_id is internal visit linkage - it is never
                 # selected and never serialized on this route (the old comment
                 # claimed clients read it; they never did).
                 query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
@@ -375,7 +375,7 @@ class _GetRoutes:
                     where += " AND guest_id=?"   # never matches when there is no guest id
                     values.append(self._sess_guest_id())
                 if query.get("q"):
-                    # lower() of SQLite only knows ASCII.
+                    # lower of SQLite only knows ASCII.
                     db.create_function("lower_all", 1, lambda title: (title or "New chat").lower())
                     where += " AND instr(lower_all(title), ?)"
                     values.append(query["q"].strip().lower()[:200])
@@ -392,7 +392,7 @@ class _GetRoutes:
             if not self._conv_owner(cid, u["username"]):
                 self._json(404, {"error": "not found"})
                 return
-            self._handle_stream_reattach(cid, u["username"])  # P1-H/N3
+            self._handle_stream_reattach(cid, u["username"])
         elif path.startswith("/api/conversations/") and path.endswith("/messages"):
             u = self._need_user()
             if not u:
@@ -401,7 +401,7 @@ class _GetRoutes:
             if not self._conv_owner(conv_id, u["username"]):
                 self._json(404, {"error": "not found"})
                 return
-            # PATCH47/U30 (K80 2026-10-07): OPT-IN pagination. ?limit=N pages
+            # OPT-IN pagination. ?limit=N pages
             # the tail of the transcript; NO limit = exact legacy full array
             # (export/share mini-chat parses it raw). Cursor "ts|rowid" ties
             # broken by rowid because import-era identical-ts rows are real.
@@ -413,7 +413,7 @@ class _GetRoutes:
             except Exception:
                 _lim47 = 0
             _cur47 = _q47.get("before") or ""
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.row_factory = sqlite3.Row
                 _more47 = False
                 _tot47 = 0
@@ -439,13 +439,13 @@ class _GetRoutes:
                         (conv_id,)).fetchone()[0]
                 else:
                     rows = db.execute(
-                        "SELECT role, content, ts, attachments, reasoning, tool_calls, blocks, stopped, usage, compacted_at FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY ts, rowid",  # U10 + U37a + U42
+                        "SELECT role, content, ts, attachments, reasoning, tool_calls, blocks, stopped, usage, compacted_at FROM messages WHERE conv_id=? AND role IN ('user','assistant') ORDER BY ts, rowid",
                         (conv_id,)
                     ).fetchall()
                 out = []
                 for r in rows:
                     d = dict(r)
-                    d.pop("_rid47", None)  # PATCH47/U30: internal, never served
+                    d.pop("_rid47", None)  # Internal, never served
                     if d.get("attachments"):
                         try:
                             d["attachments"] = json.loads(d["attachments"])
@@ -490,7 +490,7 @@ class _GetRoutes:
             days = min(max(int(asked), 1), 366) if asked.isdecimal() and len(asked) < 5 else 30
             prices = _spend_rules(u["username"])["prices"]
             self._json(200, {"days": days, "models": [dict(m, cost=_spend_cost(prices, m)) for m in _usage_days(u["username"], days)]})
-        elif path == "/api/ctx":  # PATCH41/U25: honest numbers for the top-bar context meter
+        elif path == "/api/ctx":  # Honest numbers for the top-bar context meter
             # What the NEXT request would actually carry: effective system
             # prompt (identity + memory + persona + skills, same estimator
             # the settings page uses) + latest compaction handoff + every
@@ -500,17 +500,17 @@ class _GetRoutes:
             u = self._need_user()
             if not u:
                 return
-            # PATCH43/U27: .get() on a dict returns a STRING; PATCH41's
+            # .get on a dict returns a STRING;
             # `or [""])[0]` tail sliced it to one char and 404'd every valid
             # conv. Take the string as-is.
             _cid25 = dict(_nc_up.parse_qsl(_nc_up.urlsplit(self.path).query)).get("conv") or ""
             if not _cid25 or not self._conv_owner(_cid25, u["username"]):
                 self._json(404, {"error": "not found"})
                 return
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 _rows25 = db.execute(
                     "SELECT role, content FROM messages WHERE conv_id=? AND role IN ('user','assistant') "
-                    "AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # U37a
+                    "AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",
                     (_cid25,)).fetchall()
                 _sum25 = db.execute(
                     "SELECT summary FROM compactions WHERE conv_id=? ORDER BY ts DESC LIMIT 1",
@@ -518,7 +518,7 @@ class _GetRoutes:
             _m25 = [{"role": r[0], "content": r[1]} for r in _rows25]
             if _sum25 and _sum25[0]:
                 _m25.insert(0, {"role": "system", "content": _sum25[0]})
-            # PATCH43/U27 (K80 ruling 2026-10-07): the BADGE is context
+            # The BADGE is context
             # usage only — compaction handoff + live uncompacted rows, the
             # same rows the next request actually carries from history. The
             # system prompt is a separate field (tooltip), never folded into
@@ -529,7 +529,7 @@ class _GetRoutes:
             _b25 = ctx_budget(u["username"], _model_of_chat(u["username"], _cid25))
             _thr25 = compaction_threshold_for(u["username"])
             _at25 = int(_b25 * _thr25)
-            # PATCH44/U28: a fold in flight rides the same paint lane. The
+            # A fold in flight rides the same paint lane. The
             # job belongs to whoever kicked it; strangers see nothing.
             with _U28_LOCK:
                 _j28 = dict(_U28_JOBS.get(_cid25) or {})
@@ -548,7 +548,7 @@ class _GetRoutes:
             if not u:
                 return
             sp = get_setting("search_provider", "duckduckgo_lite", u["username"]) or "duckduckgo_lite"
-            # S4e: model BYOK state — keys are presence booleans, never values
+            # Model BYOK state — keys are presence booleans, never values
             spm = get_setting("model_provider", "featherless", u["username"]) or "featherless"
             _v1tok = (get_setting("v1_token", "", DAEMON_OWNER) or "").strip()
             self._json(200, {
@@ -556,10 +556,10 @@ class _GetRoutes:
                 "model_provider": spm,
                 "model_key_set": bool(get_setting("model_key_" + spm, None, u["username"]) or ""),
                 "signups": _signups() if u["username"] == DAEMON_OWNER else None,
-                "v1_token_set": bool(_v1tok or ""),  # P1-A/H1 presence (owner's lock)
+                "v1_token_set": bool(_v1tok or ""),  # Presence (owner's lock)
                 # presence + strength ONLY, never the value: pre-0.6w tokens were
                 # stored with no length floor, so say whether to rotate one
-                # AUDIT/F6: length + strength are the OWNER's business only.
+                # Length + strength are the OWNER's business only.
                 # Every signed-in resident used to read the exact length of
                 # the owner-level /v1 token here (presence stays visible).
                 "v1_token_len": len(_v1tok) if u["username"] == DAEMON_OWNER else 0,
@@ -567,7 +567,7 @@ class _GetRoutes:
                 "model_custom": get_setting("model_custom", "", u["username"]) or "",
                 "model_limits": _model_limits(u["username"]),
                 "spending": dict(_spend_rules(u["username"]), now=_spend_now(u["username"])),
-                "saved_models": _saved_models(u["username"]),  # B-21: ids only, never keys
+                "saved_models": _saved_models(u["username"]),  # Ids only, never keys
                 "custom_instructions": get_setting("custom_instructions", "", u["username"]) or "",
                 "active_prompt": get_setting("active_prompt", "", u["username"]) or "",
                 "embed_model": get_setting("embed_model", "", u["username"]) or "",
@@ -578,15 +578,15 @@ class _GetRoutes:
                 "conv_search": get_setting("conv_search", "keyword", u["username"]) or "keyword",
                 "conv_sim_min": get_setting("conv_sim_min", "0.50", u["username"]) or "0.50",
                 "mcp_servers": get_setting("mcp_servers", "", u["username"]) or "",
-                # S4f8: tool toggles (this tier's tool universe + this
+                # Tool toggles (this tier's tool universe + this
                 # user's disabled set - remove-only, never grants) and tool
                 # notes (rendered after the auto tool list in the prompt).
                 "available_tools": sorted(_tool_base_set()),
                 "tools_disabled": _tools_disabled_list(u["username"]),
                 "tool_notes": get_setting("tool_notes", "", u["username"]) or "",
-                # S4f10: avatar presence (the face itself is served by /api/avatar).
+                # Avatar presence (the face itself is served by /api/avatar).
                 "has_avatar": any((AVATAR_DIR / (u["username"] + "." + e)).is_file() for e in AVATAR_EXTS),
-                # S4f9 -> U13: compaction settings (individual). Blank = the house
+                # -> compaction settings (individual). Blank = the house
                 # original (the verbatim prompt is a code constant) / 0.80.
                 "compaction_prompt": get_setting("compaction_prompt", "", u["username"]) or "",
                 "compaction_threshold": get_setting("compaction_threshold", "", u["username"]) or "",
@@ -595,7 +595,7 @@ class _GetRoutes:
                 "notebook": _lg_options(u["username"]),
                 "web_face": get_setting("web_face", "", u["username"]) == "on",
                 "warm_up": get_setting("warm_up", "", u["username"]) == "on",
-                # S4f2: blank when unconfigured (UI shows blank = the
+                # Blank when unconfigured (UI shows blank = the
                 # provider's default); the "always the house default" read
                 # is retired on the settings page.
                 "temperature": get_setting("temperature", "", u["username"]) or "",
@@ -606,7 +606,7 @@ class _GetRoutes:
                 "theme": get_setting("theme", "neon", u["username"]),
                "title_gen": get_setting("title_gen", "on", u["username"]),
                 "title_prompt": get_setting("title_prompt", "", u["username"]) or "",
-                # F17: media generation config - values + key presence, never the key.
+                # Media generation config - values + key presence, never the key.
                 "mediagen": {"image_mode": get_setting("imagegen_mode", "off", u["username"]),
                              "image_kind": get_setting("imagegen_kind", "openai", u["username"]),
                              "image_model": get_setting("imagegen_model", "", u["username"]),
@@ -623,14 +623,14 @@ class _GetRoutes:
                              "media_key_set": bool(get_setting("model_key_media", "", u["username"])),
                              "media_max_mb": get_setting("mediagen_max_mb", "25", DAEMON_OWNER),
                              "media_max_owner": u["username"] == DAEMON_OWNER},
-                # F12.2: connector presence for the connection surface -
+                # Connector presence for the connection surface -
                 # names and booleans only, never values.
                 "connectors": {"google": google_connection_status(u["username"]),
                               "microsoft": ms_connection_status(u["username"]),
                               "github": github_connection_status(u["username"]),
                               "homeassistant": ha_connection_status(u["username"]),
                               "opnsense": opnsense_connection_status(u["username"]),
-                              # B-18: Nextcloud joins the presence census (names
+                              # Nextcloud joins the presence census (names
                               # and booleans only, same contract as the others)
                               # plus the values the settings card pre-fills - all
                               # the caller's OWN non-secret settings.
@@ -647,7 +647,7 @@ class _GetRoutes:
                                          "ms_client_id": get_setting("ms_client_id", "", u["username"]) or ""}},
                 "logs": _logs_status_dict(u["username"]),
                 "context_budget": ctx_budget(u["username"]),
-                # S4f2: est. size of what the prompt actually ships (seed +
+                # est. size of what the prompt actually ships (seed +
                 # memory + custom instructions) — the budget warning compares
                 # against this; F3's prompt counter reuses the same number.
                 "est_prompt_tokens": _est_prompt_tokens(u["username"]),
@@ -661,10 +661,10 @@ class _GetRoutes:
                 "build_sha": DAEMON_BUILD_SHA,
             })
         elif path == "/api/users":
-            # S4f3: active user list for the role surface. a/o, and
-            # row-filtered (K80 13:43): owner sees all; admin sees users
+            # Active user list for the role surface. a/o, and
+            # row-filtered: owner sees all; admin sees users
             # + the owner row + self - no cross-admin visibility.
-            # C02 (0.6u): suspended rows stay LISTED (with their status) so
+            # Suspended rows stay LISTED (with their status) so
             # the owner can see and RESTORE broken accounts; the role endpoint
             # already refuses to edit non-active rows.
             u = self._auth_user()
@@ -675,14 +675,14 @@ class _GetRoutes:
                 rows = db.execute("SELECT id, username, display_name, agent_name, slug, role, status, created_at FROM users WHERE status IN ('active','suspended') ORDER BY created_at").fetchall()
             if u["role"] != "owner":
                 rows = [r for r in rows if r["role"] in ("user", "owner") or r["id"] == u["id"]]
-            # S06: share principals are infrastructure, not residents -
+            # Share principals are infrastructure, not residents -
             # they never appear in any human user list.
             rows = [r for r in rows if r["role"] != "guest"]
             with _reg_db() as db:
                 second = {x[0].lower() for x in db.execute("SELECT username FROM second_step WHERE enabled=1 UNION SELECT username FROM passkeys")}
             self._json(200, [dict(r, **({"second_step": True} if u["role"] == "owner" and r["username"].lower() in second else {})) for r in rows])
         elif path == "/api/tls":
-            # F29 R4: connection/TLS status. Owner-only (Q3 family: transport
+            # Connection/TLS status. Owner-only (Q3 family: transport
             # config and cert paths are the owner's machine-level business).
             u = self._auth_user()
             if not u or u["status"] != "active":
@@ -693,7 +693,7 @@ class _GetRoutes:
                 return
             self._json(200, _tls_status())
         elif path == "/api/tls/ca.crt":
-            # F29 R4: the local CA public half, for devices that must trust it.
+            # The local CA public half, for devices that must trust it.
             # Any active account may download: a CA certificate is a public
             # artifact (the private half never leaves state/tls/). Anon refused.
             u = self._auth_user()
@@ -709,7 +709,7 @@ class _GetRoutes:
             self.send_response(200)
             self.send_header("Content-Type", "application/x-x509-ca-cert")
             self.send_header("Content-Length", str(len(_r4b)))
-            self.send_header("Content-Disposition", 'attachment; filename="cairn-local-ca.crt"')  # static name (P1-E/J class: name is never data-derived here)
+            self.send_header("Content-Disposition", 'attachment; filename="cairn-local-ca.crt"')  # static name
             self.end_headers()
             self.wfile.write(_r4b)
         elif path in ("/api/tls/app", "/api/tls/app.crt"):
@@ -745,7 +745,7 @@ class _GetRoutes:
             self.end_headers()
             self.wfile.write(data)
         elif path == "/api/setup/tiers":
-            # F29/R3: tier walkthrough catalog for the wizard's Personality step (Q5).
+            # Tier walkthrough catalog for the wizard's Personality step.
             # READ-ONLY: writes go through the EXISTING owner endpoints, so this adds
             # no new write surface. Owner-only because previews carry Tier-0/1 text,
             # which is owner-invisible-to-others by Q1. Stays available after setup
@@ -769,27 +769,27 @@ class _GetRoutes:
                     _t1 = SYSTEM_PROMPT_PATH.read_text()
             except Exception:
                 _t1 = ""
-            # same substitution the wire projection makes (P3.3 S3n): preview must
+            # same substitution the wire projection makes: preview must
             # show the literal agent name, never the placeholder.
             _an = _registry_agent_name(u["username"]) or u["username"]
             if "Your name is your agent_name." in _t1:
                 _t1 = _t1.replace("Your name is your agent_name.", "Your name is " + _an + ".")
             self._json(200, {"agent_name": _an, "tiers": [
-                {"key": "tier0", "title": "Tier 0 - instance constitution",
-                 "blurb": "The deepest layer: rules that apply to every reply on this instance, for every resident. Read before writing: this text is projected VERBATIM into every other principal's system prompt, and anyone who can chat here can ask the agent to recite it. The editor is owner-only; the text is not. Treat it as visible to the whole instance and keep secrets out of it. Leave it empty unless you have rules that must never bend.",
+                {"key": "tier0", "title": "Basic rules",
+                 "blurb": "Rules for every answer on this server, for everybody who uses it. Most people leave this empty. Write no secrets here: your agent reads the text in every chat, and somebody can ask it what it says.",
                  "default": _t0, "cap": 65536},
-                {"key": "tier1", "title": "Tier 1 - who your agent is",
-                 "blurb": "The persona your agent grows from. Its name is already filled in below - edit only if you want a different character. The owner's persona is shared with admins who serve this instance; make yours personal later from your own copy if you want.",
+                {"key": "tier1", "title": "Who your agent is",
+                 "blurb": "The character of your agent. Its name is in there already.",
                  "default": _t1, "cap": 65536},
-                {"key": "tier2", "title": "Tier 2 - working directions (just for you)",
-                 "blurb": "Standing directions for your agent: voice, focus, habits. This shapes how it works - it can never grant or remove tools. Yours alone, with one exception: when you create a share, a copy of these directions rides inside the share agent, so guests there may get it to recite them. Keep secrets out.",
+                {"key": "tier2", "title": "How it should work with you",
+                 "blurb": "For example how long answers should be, or what matters to you. It gives your agent no new permissions. Guests of a shared chat can ask for it, so write no secrets here.",
                  "default": (get_setting("custom_instructions", "", u["username"]) or ""), "cap": 32768},
-                {"key": "tier3", "title": "Tier 3 - memory",
-                 "blurb": "Nothing to write today. Memories accumulate automatically from your conversations and belong to you alone; manage them anytime in Settings.",
+                {"key": "tier3", "title": "Memory",
+                 "blurb": "Nothing to write. Your agent remembers things from your chats. You can read and change them in Settings.",
                  "writable": False},
             ]})
         elif path == "/api/tier0":
-            # F26: constitution reader. OWNER ONLY. F29/R2 (Q3): optional
+            # Constitution reader. OWNER ONLY. optional
             # ?scope=personal reads the owner's OWN tier0; default scope
             # reads the instance (global) constitution. Authenticated
             # non-owner = 403 either way (everyone may know Tier 0 exists,
@@ -818,13 +818,13 @@ class _GetRoutes:
                              "personal_exists": (IDENTITY / (TIER0_PERSONAL_FMT % DAEMON_OWNER)).exists(),
                              "pristine_exists": _ppristine.exists()})
         elif path == "/api/system_prompt":
-            # S4f3: system prompt editor surface. a/o role AND instance
-            # ownership (K80 13:43): on the owner instance only the owner.
+            # System prompt editor surface. a/o role AND instance
+            # ownership: on the owner instance only the owner.
             u = self._auth_user()
             if not u or u["role"] not in ("admin", "owner") or u["status"] != "active":
                 self._json(403, {"error": "admin only"})
                 return
-            # F26: scope FIRST, instance gate SECOND - and the gate guards
+            # Scope FIRST, instance gate SECOND - and the gate guards
             # only the GLOBAL base. A Tier-1 copy is the actor's own file
             # (admins own their copy; the owner's Tier 1 IS the global
             # base), so _instance_access - which fails closed for admins
@@ -857,15 +857,15 @@ class _GetRoutes:
                 "effective_est_tokens": _est_prompt_tokens(u["username"]),
                 "context_budget": ctx_budget(u["username"], _model_of_chat(u["username"], None)),
                 "pristine": {"exists": (_pf is not None and _pf.exists()), "chars": pristine_chars},
-                "history": _sp_history_list(_sp_hist_bucket(_scope, _scope_user)),  # T-A1: own bucket only
+                "history": _sp_history_list(_sp_hist_bucket(_scope, _scope_user)),  # Own bucket only
                 "scope": _scope, "scope_user": _scope_user,
                 "tier0": {"exists": TIER0_PATH.exists(),
                           "chars": (len(TIER0_PATH.read_text()) if TIER0_PATH.exists() else 0)},
             })
         elif path == "/api/models":
-            # S4e tail: list the provider's model ids with the user's saved
+            # Tail: list the provider's model ids with the user's saved
             # key (GET {base}/models). The UI keeps a paste fallback.
-            # B-24 (K80 ask 2026-09-27): providers like Featherless list ~22k
+            # Providers like Featherless list ~22k
             # ids. The full list is cached server-side (TTL below); ?q=
             # searches ALL of it (bounded answer), ?provider= switches which
             # configured provider is searched. No q keeps the old first-page
@@ -907,7 +907,7 @@ class _GetRoutes:
         elif path == "/api/push":
             _push_api(self)
         elif path == "/api/cmd-approvals":
-            # P1-I/S01: the owner's credential-approval inbox (Settings card).
+            # The owner's credential-approval inbox (Settings card).
             # NOT /api/approvals - that is the SEC1 signup queue, different door.
             ua = self._auth_user()
             if not ua:
@@ -942,13 +942,13 @@ class _GetRoutes:
                              "can_allow_all": SHELL_APPROVAL != "always" and ua["role"] in ("owner", "admin")})
         elif path == "/api/tasks":
             _f18_api_get(self)
-        elif path == "/api/loops":  # PATCH61/U44
+        elif path == "/api/loops":
             _u44_api_get(self)
         elif path == "/api/memory":
             u = self._need_user()
             if not u:
                 return
-            # R7a (S21 Tier 3; was P3.3 S2 owner-only): every principal lists
+            # Every principal lists
             # THEIR OWN memory namespace. Listing was owner-gated only because
             # memory was ONE global pool; with per-principal directories every
             # account has its own and there is no route to anyone else's.
@@ -962,10 +962,10 @@ class _GetRoutes:
             u = self._need_user()
             if not u:
                 return
-            # R7a: read YOUR OWN namespace only (foreign names 404 through
+            # Read YOUR OWN namespace only (foreign names 404 through
             # _memory_file_path scoping - no existence oracle).
             fname = urllib.parse.unquote(path[len("/api/memory/"):])
-            # S4f5: basename-only validation. The old join accepted ../
+            # Basename-only validation. The old join accepted ../
             # shapes - this route serves memory files, not the filesystem.
             fpath = _memory_file_path(fname, u["username"])
             if fpath is not None and fpath.exists():
@@ -973,7 +973,7 @@ class _GetRoutes:
             else:
                 self._json(404, {"error": "not found"})
         elif path == "/api/skills":
-            # B-15: list MY skills + which are selected. No share gate needed:
+            # List MY skills + which are selected. No share gate needed:
             # the namespace helper scopes everything to the caller.
             u = self._need_user()
             if not u:
@@ -988,9 +988,9 @@ class _GetRoutes:
             code, payload = _u47_read_core(u, fname)
             self._json(code, payload)
         elif path == "/manifest.webmanifest":
-            # T-A6: PWA identity is per-base - an installed /alice/ clone must
+            # PWA identity is per-base - an installed /alice/ clone must
             # not collide with the same box's /bob/ one.
-            # dynbrand (K80 2026-09-28): the installed app carries the registry
+            # the installed app carries the registry
             # agent name; an anonymous fetch keeps the product name. Parse/re-dump
             # so the name can never break the JSON.
             _mu = self._auth_user()
@@ -1000,11 +1000,11 @@ class _GetRoutes:
                     _mn = _mu["agent_name"] or ''
             except (IndexError, KeyError, TypeError):
                 _mn = ''
-            _mmap = json.loads(MANIFEST_WEB.replace("/mara/", self._ui_base))
+            _mmap = json.loads(MANIFEST_WEB.replace("/noir/", self._ui_base))
             if _mn:
                 _mmap["name"] = _mn
                 _mmap["short_name"] = _mn
-                _mmap["description"] = "Your agent's home - chat, memory, and the whole house's tools."
+                _mmap["description"] = "Your own AI: chats, memory and tools on your server."
             self._raw(200, json.dumps(_mmap), "application/manifest+json")
         elif path == "/sw.js":
             self._raw(200, SERVICE_WORKER, "application/javascript")
@@ -1019,6 +1019,6 @@ class _GetRoutes:
             u = self._need_user()
             if not u:
                 return
-            self._handle_export(self.path, u["username"])   # P1-I/B04c: query rides for fmt
+            self._handle_export(self.path, u["username"])   # the query holds the format
         else:
             self._json(404, {"error": "not found"})

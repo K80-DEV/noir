@@ -308,6 +308,27 @@ class SignInTest(unittest.TestCase):
         self.assertEqual((200, "alice"), (status, answer["username"]))
         self.assertTrue(cookie.startswith("cairn-session="))
 
+    def test_a_new_password(self):
+        noir, kept = self.noir, self.noir.registry_get_user("alice")
+        def back():
+            with noir._reg_db() as db:
+                db.execute("UPDATE users SET salt=?, pw_hash=? WHERE id=?", (kept["salt"], kept["pw_hash"], kept["id"]))
+        self.addCleanup(back)
+        here, other, new = self.login("alice")[2], self.login("alice")[2], "a much better password"
+        change = lambda **b: self.post("/api/account/password", b, here)
+        self.assertEqual(403, change(old="wrong", new=new)[0])
+        self.assertEqual(400, change(old=PW, new="short")[0])
+        status, _, cookie = change(old=PW, new=new)
+        self.assertEqual(200, status)
+        me = lambda c: self.base.request("/api/me", cookie=c)[1].get("authenticated")
+        self.assertEqual([True, False, False], [bool(me(c)) for c in (cookie.split(";")[0], here, other)])
+        self.assertNotEqual(200, self.login("alice")[0])
+        path = "/api/users/%s/password-reset" % kept["id"]
+        self.assertEqual(403, self.post(path, {}, self.login("bob")[2])[0])
+        status, answer, _ = self.post(path, {}, self.login("owner")[2])
+        self.assertEqual(200, status)
+        self.assertEqual(200, self.post("/api/login", {"username": "alice", "password": answer["temp_password"]})[0])
+
     def test_the_owner_can_help(self):
         self.add_key(Device())
         self.turn_on()

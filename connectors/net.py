@@ -166,7 +166,7 @@ def request(method, url, headers=None, body=None, trusted="", pin="", cap=BODY_C
         sock.close()
 
 
-# --- Home Assistant's WebSocket ---------------------------------------------------
+# Home Assistant's WebSocket ---------------------------------------------------
 class _Frames:
     def __init__(self, sock, first):
         self.sock, self.buffer, self.left, self.until = sock, first, BODY_CAP, time.monotonic() + TOTAL

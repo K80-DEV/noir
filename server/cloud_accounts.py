@@ -1,9 +1,9 @@
 # Signing in to Nextcloud, Google and Microsoft. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# F12.1 Nextcloud connector (key server / 'Cloud' share).
-# Sealed-secret pattern, canon F12.1: the app password lives ONLY in the vault
-# (entry 'nextcloud-apppw'). vault_use() decrypts in-process, hands the
+# Nextcloud connector (key server / 'Cloud' share).
+# Sealed-secret pattern, canon the app password lives ONLY in the vault
+# (entry 'nextcloud-apppw'). vault_use decrypts in-process, hands the
 # plaintext to use_fn, and a leak guard refuses to return any use_fn result
 # that still contains the secret. Nothing here logs or echoes a plaintext
 # secret. URL/user are plain settings rows (nc_url / nc_user) - not secret.
@@ -14,7 +14,6 @@ import urllib.error as _nc_uerr
 import urllib.parse as _nc_up
 import urllib.request as _nc_ur
 import socket as _nc_sock
-import xml.etree.ElementTree as _nc_et
 
 NC_APPPW_NAME = "nextcloud-apppw"
 
@@ -24,18 +23,18 @@ def vault_use(username, name, use_fn):
     and any use_fn result that still contains the secret is refused by the
     leak guard (message carries no trace of it). Python strings are
     immutable, so the final rebinding is hygiene, not a crypto erasure."""
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         row = db.execute("SELECT blob FROM vault WHERE username=? AND name=?",
                          (username, name)).fetchone()
     if not row:
         raise RuntimeError("vault entry %r not found for this user" % name)
-    # AUDIT/F5: "no key staged" used to surface as "wrong key or tampered
+    # "no key staged" used to surface as "wrong key or tampered
     # blob" (vault_decrypt(None, ...) raising inside the except below) - a
     # misleading diagnosis for a reboot that simply wiped /run. Say which.
     _vu_master = _vault_master_key()
     if _vu_master is None:
         raise RuntimeError("the vault is sealed - no usable master key is staged right now "
-                           "(owner: lockbox page / vault-key); entry %r is safe but cannot be used" % name)
+                           "(the owner can add it under Settings, Passwords, or at /vault-key); entry %r is safe but cannot be used" % name)
     try:
         secret = vault_decrypt(_vu_master, username, name, row[0]).decode("utf-8")
     except Exception:
@@ -50,24 +49,24 @@ def vault_use(username, name, use_fn):
         raise RuntimeError("refused: use_fn result contained the vault secret (leak-guard)")
     return result
 
-# P1-H (round-6 audit follow-up) BEGIN: bounded reads + slug output fence.
+# BEGIN: bounded reads + slug output fence.
 _P1H_PROVIDER_BODY_CAP = 16 * 1024 * 1024
 _P1H_CONNECTOR_BODY_CAP = 64 * 1024 * 1024
 _P1H_ERR_BODY_CAP = 1024 * 1024
 def _p1h_read(fp, cap, label):
-    """P1-H/W: bounded body read - the shape F17 already used (read cap+1),
+    """Bounded body read - the shape already used (read cap+1),
     made reusable. RuntimeError is the contract: every call site's existing
     error handling (turn error, 502, clean connector error, silent title
     fallback) already knows what to do with an exception."""
     raw = fp.read(cap + 1)
     if len(raw) > cap:
-        raise RuntimeError("%s response exceeded the %d MB body cap (P1-H/W)"
+        raise RuntimeError("%s response exceeded the %d MB body cap"
                            % (label, cap // 1048576))
     return raw
 _P1H_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{1,30}")
 def _p1h_pub_slug(slug):
-    """P1-H/N1: registry slugs are only as trusted as the registry, and F22
-    restore can replace the registry wholesale - that is why P1-F/N1 put a
+    """Registry slugs are only as trusted as the registry, and
+    restore can replace the registry wholesale - that is why put a
     validator at the sudo boundary. This is the output side of the same
     door: slugs headed for a Location header or a JSON response. Anything
     that does not look like a door slug becomes "" and the UI already
@@ -76,21 +75,19 @@ def _p1h_pub_slug(slug):
     if isinstance(slug, str) and _P1H_SLUG_RE.fullmatch(slug):
         return slug
     return ""
-# P1-H helpers END
+# Helpers END
 
-# NC-CONNECTOR-END
 
-# GOOG-CONNECTOR-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
 # ---------------------------------------------------------------------------
-# F12.2 Google connector: the sign-in. What it can do is in connectors/.
-# OAuth2 authorization-code + PKCE(S256) + access_type=offline&prompt=consent
+# Google connector: the sign-in. What it can do is in connectors/.
+# OAuth2 authorization-code + PKCE + access_type=offline&prompt=consent
 # so Google issues a refresh token on every consent (no 7-day test-mode trap;
 # the app is published "in production", unverified consent screen is the
-# documented trade for a LAN-only house - canon F12.2).
+# documented trade for a LAN-only house - canon ).
 # Credential layout: client_id = settings row google_client_id (not secret);
 # optional client_secret = vault entry google-oauth-clientsecret;
 # refresh token = vault entry google-refresh (usable, never visible - the
-# vault_use pattern from F12.1, leak guard included).
+# vault_use pattern, leak guard included).
 # One front-desk callback path (/oauth/callback): state routes the return to
 # the user who started it. New users never need new redirect URIs.
 # No provider-content caching: fetched mail/events/files flow to the model as
@@ -118,29 +115,29 @@ def _vault_seal(username, name, vtype, value_text):
     """Seal a string into the vault as this user (INSERT OR REPLACE).
     Shared helper: connector callbacks use it to store issued tokens.
     The plaintext never leaves this function."""
-    # AUDIT/F5: with no key staged _vault_master_key() is None, and
+    # With no key staged _vault_master_key is None, and
     # vault_encrypt(None, ...) died as a bare TypeError inside scrypt - a 500
     # "internal error" for a Settings token save, and (worse) for the Google
     # OAuth callback AFTER the one-time code was already spent. RuntimeError
     # is the contract every connector caller already catches.
     if not VAULT_CRYPTO_OK:
-        raise RuntimeError("vault crypto library unavailable - nothing was stored")
+        raise RuntimeError("The library cryptography is missing on this server, so nothing was stored")
     _vs_master = _vault_master_key()
     if _vs_master is None:
-        raise RuntimeError("vault key not staged - open the lockbox page (vault-key) and "
-                           "create or stage a key first; nothing was stored")
+        raise RuntimeError("The vault has no key yet. Open the page vault-key and "
+                           "choose where its key should be; nothing was stored")
     blob = vault_encrypt(_vs_master, username, name, value_text.encode("utf-8"))
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.execute("INSERT OR REPLACE INTO vault (username, name, vtype, blob, bytes, updated)"
                    " VALUES (?,?,?,?,?,?)", (username, name, vtype, blob, len(value_text.encode("utf-8")), time.time()))
         db.commit()
 def _vault_peek_exists(username, name):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         return db.execute("SELECT 1 FROM vault WHERE username=? AND name=?", (username, name)).fetchone() is not None
 def _google_client_secret(username, conn="google"):
     """Optional OAuth client secret from the vault. None = public client (PKCE
     alone). Decrypted in-process only; never returned to any caller's output."""
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         row = db.execute("SELECT blob FROM vault WHERE username=? AND name=?",
                          (username, _cx_vault_name(conn))).fetchone()
     if not row:
@@ -153,7 +150,7 @@ def _google_redirect_uri():
     # App-level value: read from the daemon owner's settings (username=None reads
     # never resolve user rows by design). Falls back to the NOIR front desk.
     owner = globals().get("DAEMON_OWNER") or None
-    # R11-C1: the .rstrip("/") used to live inside this comment, so a stored
+    # The .rstrip("/") used to live inside this comment, so a stored
     # trailing slash produced "//oauth/callback" and an unset base produced a
     # relative "/oauth/callback". Strip for real; an unconfigured or non-https
     # base yields "" (callers already treat a missing redirect URI as unset).
@@ -168,13 +165,13 @@ def _g_token_post(form):
     req = _nc_ur.Request(GOOGLE_TOKEN_URL, data=data, method="POST")
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
     try:
-        with _cst_opener().open(req, timeout=GOOGLE_TIMEOUT) as r:   # P1-G/S
-            return json.loads(_p1h_read(r, _P1H_CONNECTOR_BODY_CAP, "OAuth token").decode("utf-8", "replace"))  # P1-H/W
+        with _cst_opener().open(req, timeout=GOOGLE_TIMEOUT) as r:
+            return json.loads(_p1h_read(r, _P1H_CONNECTOR_BODY_CAP, "OAuth token").decode("utf-8", "replace"))
     except _nc_uerr.HTTPError as e:
         code = getattr(e, "code", 0)
         detail = ""
         try:
-            j = json.loads(e.read(_P1H_ERR_BODY_CAP).decode("utf-8", "replace"))  # P1-H/W bounded error body
+            j = json.loads(e.read(_P1H_ERR_BODY_CAP).decode("utf-8", "replace"))  # Bounded error body
             if isinstance(j.get("error"), str):
                 detail = " (%s)" % j["error"][:80]
         except Exception:
@@ -194,7 +191,7 @@ def google_connect_url(username, scope="read", conn="google"):
     cid = _cx_client_id(username, conn)
     if not cid:
         return None, "Error: the client ID is missing. NOIR has to be registered at Google once; the form says how."
-    # AUDIT/B8: R11-C1 made _google_redirect_uri() return "" when the owner
+    # Made _google_redirect_uri return "" when the owner
     # has not configured an https base - but this caller never looked, so the
     # consent URL shipped redirect_uri= (empty) and Google answered with an
     # opaque redirect_uri_mismatch page. Refuse here, in words.
@@ -204,11 +201,11 @@ def google_connect_url(username, scope="read", conn="google"):
                       "oauth_redirect_base (Settings, connectors card) to this instance's public "
                       "https:// address; <that base>/oauth/callback must also be registered as a "
                       "redirect URI on the Google OAuth client.")
-    # AUDIT/F5: the refresh token is sealed in the callback. With no vault key
+    # The refresh token is sealed in the callback. With no vault key
     # staged that seal can only fail AFTER consent - stop before the trip.
     if not VAULT_CRYPTO_OK or _vault_master_key() is None:
         return None, ("Error: the vault is sealed (no master key staged), so the Google token "
-                      "could not be stored. Owner: open the lockbox page (vault-key) first.")
+                      "could not be stored. Owner: open the page vault-key first.")
     verifier = _g_b64url(os.urandom(32))
     challenge = _g_b64url(hashlib.sha256(verifier.encode("ascii")).digest())
     state = os.urandom(24).hex()
@@ -216,7 +213,7 @@ def google_connect_url(username, scope="read", conn="google"):
         now = time.time()
         for k in [k for k, v in _oauth_states.items() if now - v["ts"] > GOOGLE_STATE_TTL]:
             _oauth_states.pop(k, None)
-        # AUDIT: hard ceiling - TTL pruning alone let one account mint
+        # Hard ceiling - TTL pruning alone let one account mint
         # unlimited live states inside the 10-minute window.
         if len(_oauth_states) >= 256:
             for k, _v in sorted(_oauth_states.items(), key=lambda kv: kv[1]["ts"])[:64]:
@@ -298,17 +295,15 @@ def google_access_token(username, conn="google"):
         _g_token_cache.pop((username, conn), None)
         raise RuntimeError(str(e))
 def google_connection_status(username):
-    """Safe one-liner for the F13 help/connection surface: names only, no values."""
+    """Safe one-liner for the help/connection surface: names only, no values."""
     out = {"client_id_set": bool((get_setting("google_client_id", "", username) or "").strip()),
            "client_secret_sealed": _vault_peek_exists(username, GOOGLE_SECRET_NAME),
            "refresh_sealed": _vault_peek_exists(username, GOOGLE_REFRESH_NAME)}
     return out
-# GOOG-CONNECTOR-END
-# MS-CONNECTOR-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
 # ---------------------------------------------------------------------------
-# F12.3 Microsoft connector: the sign-in. What it can do is in connectors/.
+# Microsoft connector: the sign-in. What it can do is in connectors/.
 # via Microsoft Graph. Device-code flow (RFC 8628) against the v2 endpoint on
-# the /common tenant so personal AND work/school accounts both work (K80
+# the /common tenant so personal AND work/school accounts both work (the owner
 # ruling: both). Device flow is a PUBLIC-CLIENT flow: no client secret exists
 # and no redirect URI is needed - the one-time code is typed by the user at
 # microsoft.com/devicelogin. Headless-friendly: NOIR never needs a browser.
@@ -348,13 +343,13 @@ def _ms_post(url, form):
     req = _nc_ur.Request(url, data=data, method="POST")
     req.add_header("Content-Type", "application/x-www-form-urlencoded")
     try:
-        with _cst_opener().open(req, timeout=MS_TIMEOUT) as r:   # P1-G/S
-            return json.loads(_p1h_read(r, _P1H_CONNECTOR_BODY_CAP, "OAuth token").decode("utf-8", "replace"))  # P1-H/W
+        with _cst_opener().open(req, timeout=MS_TIMEOUT) as r:
+            return json.loads(_p1h_read(r, _P1H_CONNECTOR_BODY_CAP, "OAuth token").decode("utf-8", "replace"))
     except _nc_uerr.HTTPError as e:
         code = getattr(e, "code", 0)
         err = ""
         try:
-            j = json.loads(e.read(_P1H_ERR_BODY_CAP).decode("utf-8", "replace"))  # P1-H/W bounded error body
+            j = json.loads(e.read(_P1H_ERR_BODY_CAP).decode("utf-8", "replace"))  # Bounded error body
             err = str(j.get("error") or "")[:60]
         except Exception:
             pass
@@ -488,16 +483,14 @@ def ms_connection_status(username):
     if fl:
         out["flow"] = fl
     return out
-# MS-CONNECTOR-END
-# CST-CONNECTOR-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
 # ---------------------------------------------------------------------------
-# F12.4 Common connectors (static-token family): GitHub, Home Assistant,
-# OPNsense. The requests are built in connectors/, same discipline as F12.1: the secret lives ONLY in
+# Common connectors (static-token family): GitHub, Home Assistant,
+# OPNsense. The requests are built in connectors/, same discipline as the secret lives ONLY in
 # the vault (github-token / ha-token / opnsense-secret), every API call runs
 # INSIDE vault_use so the plaintext never escapes, and the leak guard refuses
 # any result that still contains the secret.
 # Sealing path: POST /api/settings with github_token / ha_token / opnsense_secret
-# calls _cst_seal() below - the value goes straight into the vault, is never
+# calls _cst_seal below - the value goes straight into the vault, is never
 # written to the settings table, and appears in no response or log.
 # URL policy: https anywhere; plain http ONLY to loopback/RFC1918 (LAN boxes
 # like Home Assistant and OPNsense without a public cert). Tokens are never
@@ -510,7 +503,7 @@ HA_TOKEN_NAME = "ha-token"
 OPN_SECRET_NAME = "opnsense-secret"
 
 def _cst_unseal(username, name):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.execute("DELETE FROM vault WHERE username=? AND name=?", (username, name))
         db.commit()
 
@@ -526,7 +519,7 @@ _CST_KINDS = {
     "opnsense": (OPN_SECRET_NAME, "OPNsense API secret",
                  r"[A-Za-z0-9+/=]{32,512}",
                  "Test it under Settings, Connectors."),
-    # B-18: the settings card seals the last two hand-carried credentials.
+    # The settings card seals the last two hand-carried credentials.
     # NC app password lands under the SAME name the NC tools already read;
     # the Google client secret under the name the OAuth flow already needs.
     "nc": (NC_APPPW_NAME, "Nextcloud app password",
@@ -575,13 +568,13 @@ def _cst_url_ok(raw, label):
                           "the wire in the clear; use https" % label)
     return v.rstrip("/"), None
 
-# ---------------------------------------------------------------- GitHub ----
+# GitHub ----
 
-# --------------------------------------------------------- Home Assistant ----
+# Home Assistant ----
 
-# --------------------------------------------------------------- OPNsense ----
+# OPNsense ----
 
-# ------------------------------------------------------------ status + hub ----
+# status + hub ----
 def github_connection_status(username):
     return {"token_sealed": _vault_peek_exists(username, GH_TOKEN_NAME)}
 
@@ -594,5 +587,3 @@ def opnsense_connection_status(username):
             "key_set": bool((get_setting("opnsense_key", "", username) or "").strip()),
             "secret_sealed": _vault_peek_exists(username, OPN_SECRET_NAME)}
 
-# CST-CONNECTOR-END
-# CREDSHELL-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)

@@ -1,15 +1,14 @@
 # The vault for keys. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# S4f11 creds vault - CV1 envelope. The master key is 4096 random bytes served
+# Creds vault - CV1 envelope. The master key is 4096 random bytes served
 # by the key host (forced-command SSH, source-pinned) and staged by root at
 # /run/cairn-vault.key - tmpfs only, the key NEVER touches disk. Per entry:
 # fresh 16B salt -> scrypt(n=16384,r=8,p=1) -> AES-256-GCM, AAD binds
 # username+name so a blob cannot be transplanted between rows or users.
 # Tamper = IntegrityError = clean refusal, never garbage. No endpoint on this
-# box returns a plaintext vault value. Ever. (K80: entered, never seen.)
+# box returns a plaintext vault value. Ever.
 # ---------------------------------------------------------------------------
-# VAULT-CRYPTO-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
 VAULT_KEY_PATH = os.environ.get("VAULT_KEY_PATH", "/run/cairn-vault.key")
 VAULT_KEY_BYTES = 4096
 VAULT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -18,7 +17,7 @@ VAULT_TYPES = ("secret", "api_key", "ssh_key", "password", "note")
 try:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM as _VAULT_AESGCM
     VAULT_CRYPTO_OK = True
-except BaseException as _vce:  # R10-12: a broken cffi/pyo3 raises PanicException (BaseException)
+except BaseException as _vce:  # A broken cffi/pyo3 raises PanicException (BaseException)
     if isinstance(_vce, (KeyboardInterrupt, SystemExit)):
         raise
     _VAULT_AESGCM = None
@@ -35,13 +34,13 @@ def _vault_saved_path():
     return p or None
 
 def _vault_key_candidates():
-    # 0.7a key ladder (K80 ruling 2026-09-28): env VAULT_KEY_PATH wins when
-    # explicitly set (the staging host, the F20 smoke harness, systemd
+    # 0.7a key ladder: env VAULT_KEY_PATH wins when
+    # explicitly set (the staging host, the smoke harness, systemd
     # drop-ins), then the saved pointer file, then the canonical /run path,
     # then the box-generated vault.key in BASE. Deduped, in order.
     c = []
     if "VAULT_KEY_PATH" in os.environ:
-        # U1b ENV-STRICT (0.7a pre-ship): when VAULT_KEY_PATH is set it IS
+        # U1b ENV-STRICT: when VAULT_KEY_PATH is set it IS
         # the ladder - no fallback, fail closed. Operators and harnesses get
         # exactly the file they named; nothing else can shadow it, and if it
         # is missing the vault stays sealed instead of silently using another.
@@ -57,7 +56,7 @@ def _vault_key_candidates():
             out.append(p)
     return out
 
-# R10-04: key-check value. HMAC(master, label) - proves WHICH key sealed the
+# Key-check value. HMAC(master, label) - proves WHICH key sealed the
 # vault without storing anything that helps recover it. A different 4096-byte
 # file on the ladder used to be adopted silently: old secrets stopped
 # decrypting, new ones sealed under the new key (split vault), and backups
@@ -83,7 +82,7 @@ def _vault_kcv_write(k):
         pass
 def _vault_sealed_count():
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             return int(db.execute("SELECT COUNT(*) FROM vault").fetchone()[0])
     except Exception:
         return 0
@@ -102,7 +101,7 @@ def _vault_key_mismatch(k):
     if fp in _VAULT_KCV_NEG:
         return True
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = db.execute("SELECT username, name, blob FROM vault LIMIT 3").fetchall()
     except Exception:
         rows = []
@@ -117,9 +116,9 @@ def _vault_key_mismatch(k):
     return True
 def _vault_master_key():
     # Reads the staged master key. Returns bytes or None. NEVER logs key bytes.
-    # 0.7a: walks the ladder (U1b: an explicit env VAULT_KEY_PATH is the
+    # 0.7a: walks the ladder (an explicit env VAULT_KEY_PATH is the
     # whole ladder). Re-read per use = unplugged USB fails closed.
-    # R10-04: the first ladder key found must also be the key the vault was
+    # The first ladder key found must also be the key the vault was
     # sealed with - a wrong key is treated exactly like no key (fail closed).
     for _kp in _vault_key_candidates():
         try:
@@ -131,7 +130,7 @@ def _vault_master_key():
             return None if _vault_key_mismatch(k) else k
     return None
 def _lockbox_key_file_problem(path):
-    """R10-04: what a real key file passes and junk does not. Returns error or None."""
+    """What a real key file passes and junk does not. Returns error or None."""
     try:
         st = os.stat(path)
         with open(path, "rb") as f:
@@ -174,7 +173,7 @@ def _vault_lockbox_state():
             except OSError:
                 pass
         out.append({"path": p, "exists": bool(exists), "valid": bool(valid)})
-    # R10-04: a live file that is the WRONG key is not "ready".
+    # A live file that is the WRONG key is not "ready".
     _mism = False
     if live is not None:
         try:
@@ -198,10 +197,10 @@ def _vault_lockbox_state():
             "candidates": out, "env_strict": "VAULT_KEY_PATH" in os.environ,
             "key_mismatch": _mism, "sealed": _vault_sealed_count()}
 def _lockbox_env_blocked(h):
-    # ENV-STRICT (U1b) honesty: if VAULT_KEY_PATH is set, that path IS the
+    # ENV-STRICT honesty: if VAULT_KEY_PATH is set, that path IS the
     # ladder - a generated file elsewhere would be unreachable. Say so plainly.
     if "VAULT_KEY_PATH" in os.environ:
-        h._json(409, {"error": "this daemon has VAULT_KEY_PATH set explicitly, and explicit means exact: stage a key AT that path (see the install docs) instead of generating one here"})
+        h._json(409, {"error": "VAULT_KEY_PATH is set for this server, so the key has to be at that path. INSTALL.md describes how to put it there"})
         return True
     return False
 def _lockbox_owner(h):
@@ -233,7 +232,7 @@ def _lockbox_write_key(path, mode_dir_note=None):
             pass
         return (500, "key write failed; the partial file was removed")
     return None
-# R10-03: memory-backed / virtual filesystems are never a "USB tier".
+# Memory-backed / virtual filesystems are never a "USB tier".
 _LOCKBOX_VOLATILE_FS = frozenset(("tmpfs", "ramfs", "devtmpfs", "proc", "sysfs",
                                   "devpts", "securityfs", "debugfs", "tracefs",
                                   "hugetlbfs", "mqueue", "pstore", "bpf", "configfs",
@@ -253,7 +252,7 @@ def _lockbox_fs_type(path):
         return None
     return fst
 def _lockbox_write_pointer(p):
-    # R10-03: atomic, 0600, never through a planted symlink.
+    # Atomic, 0600, never through a planted symlink.
     tmp = str(BASE / "vault-key-path.conf.tmp")
     try:
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -268,14 +267,13 @@ def _lockbox_write_pointer(p):
             pass
         return False
 def _lockbox_orphaned_vault(h):
-    # R10-04: sealed secrets exist but their key is not staged (stick
+    # Sealed secrets exist but their key is not staged (stick
     # unplugged, /run wiped by a reboot). Minting a NEW key here would split
     # the vault across two keys - restage the old one instead.
     n = _vault_sealed_count()
     if n:
-        h._json(409, {"error": "%d secret(s) are sealed with a key that is not staged right now - "
-                      "plug the stick back in / restage that key instead of minting a new one "
-                      "(a new key would split the vault)" % n})
+        h._json(409, {"error": "%d saved password(s) are locked with a key that is not here now. Plug the stick back in, "
+                      "or put that key back. A new key could not open them." % n})
         return True
     return False
 def _lockbox_gen_box(h, u):
@@ -283,7 +281,7 @@ def _lockbox_gen_box(h, u):
         return
     st = _vault_lockbox_state()
     if st["ready"]:
-        h._json(409, {"error": "a vault key is already live (scope " + str(st["scope"]) + "); this step never overwrites a key - rotate via the install docs instead"})
+        h._json(409, {"error": "This server already has a key for the vault. It is not replaced here."})
         return
     if _lockbox_orphaned_vault(h):
         return
@@ -302,18 +300,18 @@ def _lockbox_gen_usb(h, u):
         return
     d = body.get("dir")
     if not isinstance(d, str) or not d.strip():
-        h._json(400, {"error": "dir required: absolute path of the mounted USB directory"})
+        h._json(400, {"error": "Enter the full path of the folder where the stick is mounted."})
         return
     if body.get("confirm2") is not True:
-        h._json(400, {"error": "confirm2 required: you must confirm you have a SECOND stick ready before a key is written - one stick is one accident away from losing everything", "need_second_stick": True})
+        h._json(400, {"error": "Confirm first that you have a second stick ready. With only one, a single accident loses everything", "need_second_stick": True})
         return
     st = _vault_lockbox_state()
     if st["ready"]:
-        h._json(409, {"error": "a vault key is already live (scope " + str(st["scope"]) + "); this step never overwrites a key"})
+        h._json(409, {"error": "This server already has a key for the vault. It is not replaced here."})
         return
     real = os.path.realpath(d)
     if not os.path.isdir(real):
-        h._json(400, {"error": "that directory does not exist on this machine - mount the stick first and type its exact path"})
+        h._json(400, {"error": "This folder does not exist. Mount the stick first, then enter its path."})
         return
     base_real = str(BASE.resolve())
     try:
@@ -321,15 +319,15 @@ def _lockbox_gen_usb(h, u):
     except ValueError:
         under_base = False
     if real == base_real or under_base:
-        h._json(400, {"error": "the USB tier must live OUTSIDE the data directory - a copy inside NOIR_HOME protects nothing the box-key did not already"})
+        h._json(400, {"error": "The stick has to be outside the folder of NOIR. A key next to the data protects nothing"})
         return
     try:
         same_dev = os.stat(real).st_dev == os.stat(base_real).st_dev
     except OSError:
-        h._json(400, {"error": "cannot inspect that directory"})
+        h._json(400, {"error": "NOIR cannot read this folder."})
         return
     if same_dev:
-        h._json(400, {"error": "that directory sits on the SAME filesystem as the data directory - use the real flash drive mount point, not a folder on this box"})
+        h._json(400, {"error": "This folder is on the same disk as the data. Enter the folder of the stick itself."})
         return
     _fst = _lockbox_fs_type(real)
     if _fst in _LOCKBOX_VOLATILE_FS:
@@ -346,7 +344,7 @@ def _lockbox_gen_usb(h, u):
         "THIS STICK IS YOUR SECRETS.",
         "",
         "- CLONE IT NOW to a second stick (copy cairn-vault.key). One stick is one accident from losing everything.",
-        "- While this drive sits in this machine, it is your house key left in the front door.",
+        "- While this drive sits in this machine, anyone with this machine can open the vault.",
         "- Lose both sticks and the vault contents are gone by design. There is no recovery, not even for the daemon.",
         "- Rebooting this machine seals the vault until the drive is re-staged here.",
         "- Unplugging mid-use seals the vault the instant the key is next needed (fail closed).",
@@ -354,7 +352,7 @@ def _lockbox_gen_usb(h, u):
         "Path the daemon looks for: " + kp,
     ]
     try:
-        # R10-03: O_NOFOLLOW - the stick is foreign media; a planted
+        # O_NOFOLLOW - the stick is foreign media; a planted
         # READ-ME.txt symlink used to aim this truncating write at any file
         # the daemon can write (registry, conversations.db, ...).
         with os.fdopen(os.open(os.path.join(real, "READ-ME.txt"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
@@ -362,13 +360,13 @@ def _lockbox_gen_usb(h, u):
     except OSError:
         pass  # READ-ME is best-effort; the key is what matters and it wrote clean
     if not _lockbox_write_pointer(kp):
-        # R10-03: the old reply said ready:true here while nothing on the
+        # The old reply said ready:true here while nothing on the
         # ladder could find the key.
-        h._json(500, {"error": "key written to the stick, but the pointer file could not be saved - the daemon cannot find the key yet; fix permissions on the data directory, then adopt " + kp + " with the check step"})
+        h._json(500, {"error": "The key is on the stick, but NOIR could not remember where. It may not write in its data folder. Correct that, then enter this path under Use a key file of your own: " + kp})
         return
     log_event(u["username"], "vault.key_created", scope="usb")
     h._json(200, {"ok": True, "ready": _vault_lockbox_state()["ready"], "scope": "usb", "path": kp,
-                  "reminder": "Copy this stick to a SECOND stick now. Lose it and the secrets are gone by design."})
+                  "reminder": "Done. Copy the key to a second stick now. If you lose it, the saved passwords are gone."})
 def _lockbox_check(h, u):
     # Bring-your-own: prove the file is real, adopt it via the pointer conf.
     body = h._json_object_body()
@@ -382,7 +380,7 @@ def _lockbox_check(h, u):
         h._json(400, {"error": "path must be absolute"})
         return
     real = os.path.realpath(p)
-    _kerr = _lockbox_key_file_problem(real)   # R10-04: size, perms, entropy, KCV
+    _kerr = _lockbox_key_file_problem(real)   # Size, perms, entropy, KCV
     if _kerr:
         h._json(400 if "does NOT match" not in _kerr else 409, {"ready": False, "error": _kerr})
         return
@@ -392,7 +390,7 @@ def _lockbox_check(h, u):
             log_event(u["username"], "vault.key_adopted", path=real)
             h._json(200, {"ok": True, "ready": True, "scope": "env", "path": real})
             return
-        h._json(409, {"error": "this daemon has VAULT_KEY_PATH set explicitly, and explicit means exact: only that path is ever read. Stage your key AT that path, or restart the daemon without the env var to use the pointer ladder"})
+        h._json(409, {"error": "VAULT_KEY_PATH is set for this server, so only that path is read. Put your key there, or remove the variable and restart NOIR"})
         return
     if not _lockbox_write_pointer(real):
         h._json(500, {"error": "key checks out but the pointer file could not be written (disk/permissions)"})
@@ -401,7 +399,7 @@ def _lockbox_check(h, u):
     h._json(200, {"ok": True, "ready": True, "scope": "pointer", "path": real})
 def _lockbox_skip(h, u):
     log_event(u["username"], "vault.key_skipped")
-    h._json(200, {"ok": True, "note": "vault stays sealed (503) until a key exists; the lockbox step is reachable again at any time"})
+    h._json(200, {"ok": True, "note": "All right. You can choose a key later."})
 def _vault_derive(master, salt):
     return hashlib.scrypt(master, salt=salt, n=16384, r=8, p=1, dklen=32, maxmem=64 * 1024 * 1024)
 
@@ -425,6 +423,4 @@ def vault_decrypt(master, username, name, blob):
     dk = _vault_derive(master, salt)
     aad = ("CV1|" + username + "|" + name).encode("utf-8")
     return _VAULT_AESGCM(dk).decrypt(nonce, ct, aad)
-# VAULT-CRYPTO-END
 
-# NC-CONNECTOR-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)

@@ -1,6 +1,6 @@
 # Vaultwarden and Bitwarden. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Vaultwarden and Bitwarden ------------------------------------------------
+# Vaultwarden and Bitwarden ------------------------------------------------
 # Entries that somebody shares with an account made for NOIR. The official command-line tool "bw" logs in
 # and decrypts, because newer accounts use a newer encryption. NOIR only ever reads. The tool keeps its
 # API key readable in its folder, so that folder is in memory only. The key that opens the entries stays in
@@ -148,7 +148,7 @@ def _vw_session(username, tried=None):
     if not config or not _vault_peek_exists(username, _VW_LOGIN):
         raise RuntimeError("Vaultwarden is not connected (Settings, Passwords & approvals)")
 
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         made = db.execute("SELECT updated FROM vault WHERE username=? AND name=?", (username, _VW_LOGIN)).fetchone()
     with _VW_LOCK:
         old = _VW_SESSIONS.get(username)
@@ -325,7 +325,7 @@ def _vw_api(h, body=None):
                 session = _VW_SESSIONS.pop(name, None)
             if session:
                 session.close()
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 db.execute("DELETE FROM vault WHERE username=? AND name=?", (name, _VW_LOGIN))
                 db.commit()
             set_setting(_VW_KEY, "", name)
@@ -342,4 +342,3 @@ def _vw_api(h, body=None):
     h._json(200, reply)
 
 
-# P1I-BEGIN  (Round-9 audit slice P1-I: S01-gate S03 S04 S05 S08 S09 S14 S15 S17 S21 + B02 B03 B04 B05 B08 B11; S20 ships its file-mode hardening ONLY - settings vault-seal DEFERRED, see CHANGES-P1I.md)

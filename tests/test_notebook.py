@@ -200,6 +200,23 @@ class NotebookTest(unittest.TestCase):
         self.assertIn("[face: curious]", asked[0]["messages"][0]["content"])
         self.assertIn("annoyed, angry.", asked[0]["messages"][0]["content"])
 
+    def test_marks_of_the_face(self):
+        noir, conv = self.noir, self.chat(2)
+        for name in noir.FEELINGS.replace(" ", "").split(","):
+            self.assertEqual(noir.face_marks("[ %s] Hi. **[%s]** Go" % (name, name), True), "Hi. Go")
+            self.assertEqual(noir.face_marks("[ %s ] Hi. [%s] Go" % (name, name), False), "Hi. [%s] Go" % name)
+        for text in ("[ happy](https://x.y)", "a[0] [x] - [ ] calm", "```\n[ happy]\n``` and `[ sad]`", "[Curious George]", "", None):
+            self.assertEqual(noir.face_marks(text, True), text)
+        self.assertEqual(noir.face_marks("**[mood: Happy \U0001F60A]** Yes", False), "Yes")
+        # The AI sees its earlier marks as they should be, or not at all without a face.
+        with noir.sqlite3.connect(noir.DB_PATH) as db:
+            db.execute("UPDATE messages SET content='[ confident] Done.' WHERE conv_id=? AND role='assistant'", (conv,))
+        cfg = {"model": "m", "provider": "custom", "native": False, "base": "http://127.0.0.1:1", "username": "owner"}
+        self.addCleanup(noir.set_setting, "web_face", "", "owner")
+        for on, seen in (("", "Done."), ("on", "[face: confident] Done.")):
+            noir.set_setting("web_face", on, "owner")
+            self.assertEqual(noir.build_api_messages(conv, self.rows(conv), cfg, username="owner")[-1]["content"], seen)
+
 
 if __name__ == "__main__":
     unittest.main()

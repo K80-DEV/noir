@@ -1,27 +1,27 @@
 # Instructions and memory of each person. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── S4f: per-user persona layer (custom instructions now; memory files in S4f2) ─
-USER_PERSONA_CAP = 32768  # 32KB model-facing budget for the persona block (S4 spec)
-TOOL_NOTES_CAP = 32768    # S4f8: 32KB model-facing budget for the tool notes block
-COMPACT_PROMPT_CAP = 32768  # S4f9: 32KB structural ceiling for a custom compaction prompt
+# ───: per-user persona layer ─
+USER_PERSONA_CAP = 32768  # 32KB model-facing budget for the persona block
+TOOL_NOTES_CAP = 32768    # 32KB model-facing budget for the tool notes block
+COMPACT_PROMPT_CAP = 32768  # 32KB structural ceiling for a custom compaction prompt
 
 def _user_persona_block(username):
-    """S4f: per-user persona projected into the system prompt at request time.
-    Custom instructions now; per-user memory files join in S4f2. Returns ""
+    """Per-user persona projected into the system prompt at request time.
+    Custom instructions now; per-user memory files join. Returns ""
     when the user has set nothing, so an untouched principal sees a
     byte-identical prompt (preserve the monster). Standing context from the
     principal: shapes HOW the agent works, never WHAT IT MAY DO — tool
     authority is daemon-enforced, not text in this block."""
     if not username:
         return ""
-    # B16 (round-9): Tier-2 projection switch. OFF means this share clone's
+    # Tier-2 projection switch. OFF means this share clone's
     # model never sees the persona text - the creation-time copy stays parked
     # in the clone's own settings row (flip back ON restores it; nothing is
     # deleted). This is a request-time read, so the switch is instantly live.
     if not _share_tier_projected(username, "project_tier2"):
         return ""
     parts = []
-    # U9 (patch17): named prompt library. An active prompts row wins over the
+    # Named prompt library. An active prompts row wins over the
     # inline custom_instructions textarea; blank setting or missing row falls
     # back to it - principals who never touch the library keep a
     # byte-identical prompt (preserve the monster).
@@ -29,7 +29,7 @@ def _user_persona_block(username):
     _apid = (get_setting("active_prompt", "", username) or "").strip()
     if _apid:
         try:
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 _prow = db.execute("SELECT body FROM prompts WHERE id=? AND username=?",
                                    (_apid, username)).fetchone()
             if _prow and _prow[0]:
@@ -54,7 +54,7 @@ TOOL_NOTE = ("Call several tools at once when they do not depend on each other. 
 
 
 def _tool_reference_block(tool_names, tools_allowed, username):
-    """S4f8: what the prompt says about tools: how to work with them, and the
+    """What the prompt says about tools: how to work with them, and the
     principal's TOOL NOTES (a separate per-user setting). This is projection,
     not stored text: the identity file and the F3 editor never contain it."""
     if not tools_allowed or not tool_names:
@@ -73,7 +73,7 @@ def _tool_reference_block(tool_names, tools_allowed, username):
 
 
 def _tool_base_set():
-    """S4f8: this instance's tier tool universe (all TOOLS for owner/admin
+    """This instance's tier tool universe (all TOOLS for owner/admin
     tiers; the web/memory/recall frozenset for user tier). Toggles may
     remove from this set - they can never add to it."""
     base = TIER_TOOLS.get(TIER, TIER_TOOLS["user"])
@@ -82,7 +82,7 @@ def _tool_base_set():
     return frozenset(base)
 
 def _tools_disabled_list(username):
-    """S4f8: the principal's disabled tools, validated against the tier
+    """The principal's disabled tools, validated against the tier
     base (remove-only, never grants; malformed/unknown names dropped)."""
     try:
         raw = json.loads(get_setting("tools_disabled", "[]", username) or "[]")
@@ -93,24 +93,24 @@ def _tools_disabled_list(username):
     return []
 
 def effective_tool_names(username=None):
-    """S4f8: the tools this principal can actually call right now = tier
+    """The tools this principal can actually call right now = tier
     base minus disabled. One source of truth: the offered payload, the
     dispatch guard, and the prompt tool reference all use this. No
     username (daemon-internal) -> the tier base."""
     if not username:
         return _tool_base_set()
     if _is_share_principal(username):
-        # S06 (0.6r): grants intersected with the creator's LIVE ceiling,
+        # Grants intersected with the creator's LIVE ceiling,
         # gated by the presence dead-man - the whole share-tool model lives
         # in _share_effective_tools. Fail closed: any error means no tools.
         try:
             return _share_effective_tools(username)
         except Exception:
             return frozenset()
-    # F17: modality-off media tools are removed from the offered set too
+    # Modality-off media tools are removed from the offered set too
     # (remove-only; the tool function re-checks mode at call time anyway).
     _f17off14 = _tool_base_set() - frozenset(_tools_disabled_list(username)) - frozenset(_f17_unconfigured(username))
-    # U14 (patch22): MCP tools are ADDITIVE BY PERSONAL OPT-IN, not tier
+    # MCP tools are ADDITIVE BY PERSONAL OPT-IN, not tier
     # grants: they come from this principal's own server defs, the role
     # fence lives in _mcp_servers_for (call-time re-check), and the union
     # only happens for non-share principals (the share branch returned
@@ -120,17 +120,17 @@ def effective_tool_names(username=None):
 
 
 def allow_tools_for(u):
-    """P1-A/C1 (external audit 2026-09-22, K80 ruling same day): the SEC4
-    execution fence (K80 13:43) in ONE helper. Tier x role -> privileged
+    """The SEC4
+    execution fence in ONE helper. Tier x role -> privileged
     tools allowed? An owner-tier instance hands tools to the OWNER role
     only - an approved admin there is brain-only, and that stays true no
     matter which door the turn comes through. Chat got this right since
-    S3p; the scheduler did NOT until this function existed. Semantics are
+    The scheduler did NOT until this function existed. Semantics are
     identical to the old inline chat block, on purpose."""
     if not TOOLS_ENABLED:
         return False
     if u is not None and (u["role"] or "") == "guest":
-        # S06 (0.6q) hard zero -> S06r: a share clone reaches tools only
+        # S06 hard zero -> a share clone reaches tools only
         # while its effective set is non-empty (grants x live creator
         # ceiling x presence dead-man). effective_tool_names still fails
         # closed to the empty set - dead shares, stale presence and bare
@@ -148,23 +148,48 @@ def allow_tools_for(u):
 
 
 def _est_prompt_tokens(username):
-    """S4f2: est. tokens of the effective system prompt (identity seed +
+    """est. tokens of the effective system prompt (identity seed +
     memory files + the persona block, which carries the user's custom
     instructions) — the same estimator as the top-bar ctx meter. Feeds the
-    context-window fit warning (F2) and the prompt counter (F3)."""
+    context-window fit warning and the prompt counter."""
     return messages_token_count([{"role": "system",
         "content": system_prompt_for(username) + _user_persona_block(username)
         + _tool_reference_block(effective_tool_names(username), True, username)}])
 
 
+FEELINGS = ("calm, happy, amused, excited, celebrating, proud, confident,"
+            " loving, grateful, playful, mischievous, musical, hopeful, relieved, curious, thoughtful, inspired, focused, determined, "
+            "confused, skeptical, surprised, shocked, shy, embarrassed, sympathetic, nervous, worried, scared, sad, disappointed, "
+            "tired, bored, annoyed, angry")
 WEB_FACE_NOTE = ("The user sees you as a face. Begin every answer with a mark that says how you feel right now, like [face: curious], and write another one where "
                  "your feeling changes. Write it exactly like that: square brackets, the word face, a colon and one word from this list, without emojis or other "
                  "formatting. The page hides the marks. Choose from: %s. Take what truly fits you and this moment, and calm only when nothing else does. "
                  "Decide at once, and never think or talk about the marks. They do not belong into code, files or tool calls."
-                 % ("calm, happy, amused, excited, celebrating, proud, confident,"
-                    " loving, grateful, playful, mischievous, musical, hopeful, relieved, curious, thoughtful, inspired, focused, determined, "
-                    "confused, skeptical, surprised, shocked, shy, embarrassed, sympathetic, nervous, worried, scared, sad, disappointed, "
-                    "tired, bored, annoyed, angry"))
+                 % FEELINGS)
+
+_FEEL = "(?:%s)" % "|".join(FEELINGS.replace(" ", "").split(","))
+_FACE_WORD = "(?:face|feeling|mood|emotion|expression)"
+_FACE_CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]+`", re.S)
+_FACE_IN_CODE = re.compile(r"(?<!`)`(\[\s*%s\s*[:=-][^`\n\]]*\])`(?!`)" % _FACE_WORD, re.I)
+_FACE_MARK = re.compile(r"(?<![^\W_])(?<![\[\]!\\`])([*_]{0,3})\[(?:\s*%s\s*[:=-]\s*(?P<said>[^\W\d_][\w -]{0,29})[^\w\[\]\n]{0,8}|(?P<pad>[\s:]*)(?P<name>%s)(?:[\s,&/]+%s)*[^\w\[\]\n]{0,8})\]\1(?![(\[:])[ \t]?"
+                        % (_FACE_WORD, _FEEL, _FEEL), re.I)
+
+
+def face_marks(text, known, keep=False):
+    """An answer without the marks that say how the AI feels, or with [keep] all of them written as they should be.
+    Models also write only the feeling, "[ confident]". Between spaces that is always a mark, else only if the AI is told [known]
+    about its face. Code and links stay as they are."""
+    if not text or "[" not in text:
+        return text
+    text = _FACE_IN_CODE.sub(r"\1", text)
+    code = [m.span() for m in _FACE_CODE.finditer(text)]
+
+    def one(m):
+        if m["name"] and not m["pad"] and not known or any(a <= m.start() < b for a, b in code):
+            return m[0]
+        return "[face: %s] " % (m["name"] or m["said"]).strip().lower() if keep else ""
+    out = _FACE_MARK.sub(one, text)
+    return out if keep or out == text else out.lstrip()
 
 
 def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status=None, username=None, tool_names=None, tools_allowed=True, gid=None) -> list:
@@ -174,10 +199,10 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     Runs a real compaction (verbatim Agora prompt) before trimming if the
     conversation is over the context budget.
     """
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         row = db.execute("SELECT summary FROM compactions WHERE conv_id=? ORDER BY ts DESC LIMIT 1",
                          (conv_id,)).fetchone()
-        # U3: per-conversation notes. Read failure = '' = byte-identical pre-U3.
+        # Per-conversation notes. Read failure = '' = byte-identical pre-U3.
         try:
             _crow = db.execute("SELECT sys_extra FROM conversations WHERE id=?", (conv_id,)).fetchone()
             sys_extra = (_crow[0] if _crow and _crow[0] else "") or ""
@@ -188,9 +213,12 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     # Tag rows with their ids so run_compaction can mark them
     msgs = []
     _thoughts = _sv_thoughts(conv_id, model_cfg, username)
-    _b14_ok = _inline_image_allow(history_rows)   # AUDIT/B14: None unless over budget
+    _b14_ok = _inline_image_allow(history_rows)   # None unless over budget
+    _face = bool(username) and not _is_share_principal(username) and get_setting("web_face", "", username) == "on"
     for h in history_rows:
         content = h["content"]
+        if h["role"] == "assistant":    # it copies what it finds here, also a mark that it once wrote wrong
+            content = face_marks(content, _face, keep=_face)
         if content:  # skip tool-only / empty assistant rows
             msg = {"role": h["role"], "content": content, "_mid": h["id"]}
             if h["id"] in _thoughts and not h["stopped"]:
@@ -210,13 +238,13 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
             msgs.append(msg)
 
     total = messages_token_count([{"content": system_prompt_for(username, gid)}] + msgs)
-    # S4e: context window is a per-user setting (128K floor, 1M cap)
+    # Context window is a per-user setting (128K floor, 1M cap)
     _budget = ctx_budget(username, model_cfg)
-    # S4f9: the trigger threshold is a per-user setting (a/o only;
+    # The trigger threshold is a per-user setting (a/o only;
     # blank = the 0.80 house default - fail-safe fallback below).
-    _kr46 = compact_keep_recent_for(username)  # PATCH46/U29
+    _kr46 = compact_keep_recent_for(username)
     if total > _budget * compaction_threshold_for(username) and len(msgs) > _kr46 and _lg_wait(conv_id, status):
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT summary FROM compactions WHERE conv_id=? ORDER BY ts DESC LIMIT 1", (conv_id,)).fetchone()
             latest_summary = row[0] if row else None
             done = {r[0] for r in db.execute("SELECT id FROM messages WHERE conv_id=? AND compacted_at IS NOT NULL", (conv_id,))}
@@ -224,7 +252,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
         total = messages_token_count([{"content": system_prompt_for(username, gid)}] + msgs)
     if total > _budget * compaction_threshold_for(username) and len(msgs) > _kr46:
         summary = run_compaction(conv_id, msgs, model_cfg, status=status, username=username,
-                                 prior_summary=latest_summary or "")  # F28/C2 chaining
+                                 prior_summary=latest_summary or "")  # Chaining
         if summary:
             latest_summary = summary
             msgs = msgs[-_kr46:]
@@ -232,7 +260,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
             # Compaction failed — fall back to the safe trim (old behavior)
             msgs = msgs[-(_kr46 + 1):]
             log.warning("Fell back to hard trim for conv %s", conv_id)
-            # F28/C4: no silent degradation - the user sees WHY this turn may
+            # No silent degradation - the user sees WHY this turn may
             # remember less (status rides the existing SSE lane).
             if status:
                 try:
@@ -240,9 +268,9 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
                 except Exception:
                     pass
 
-    sys_text = system_prompt_for(username, gid)  # R7a: per-principal (+ B5 per-visit) projection
-    # P3.3 S3n: per-user agent name (CORE seed deploy, K80-approved
-    # 2026-09-16). The lite instance is multi-user and its seed carries
+    sys_text = system_prompt_for(username, gid)  # Per-principal projection
+    # P3.3 per-user agent name (CORE seed deploy, the owner-approved
+    # ). The lite instance is multi-user and its seed carries
     # the line "Your name is your agent_name."; the model must see a
     # literal name. No-op on the admin instance (no placeholder there).
     if "your agent_name" in sys_text:
@@ -250,13 +278,13 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
         if _an:
             sys_text = sys_text.replace("Your name is your agent_name.",
                                        "Your name is " + _an + ".")
-    # S4f1: per-user persona (custom instructions now; memory files in S4f2).
+    # Per-user persona.
     # Per-request projection; "" when the user has set nothing, so untouched
     # principals keep a byte-identical prompt.
     _persona = _user_persona_block(username)
     if _persona:
         sys_text += _persona
-    # U3 (patch15): conversation-scoped user notes ride right after the persona
+    # Conversation-scoped user notes ride right after the persona
     # block - below identity/persona, above the tool reference and the
     # compaction handoff. They refine THIS chat; they can never grant tools
     # (the daemon-side offer still rules) and never touch stored content.
@@ -264,14 +292,14 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
         sys_text += (chr(10) + chr(10) + "--- CONVERSATION NOTES (set by the user for this "
                      "conversation only; they supplement the instructions above and never "
                      "override safety) ---" + chr(10) + sys_extra)
-    # S4f8: the tool reference is request-time projection (same seam as the
+    # The tool reference is request-time projection (same seam as the
     # persona block) - generated from the TOOLS schema, outside the identity
     # file and the F3 editor, so it cannot drift from what the daemon offers.
     _tn = tool_names if tool_names is not None else effective_tool_names(username)
     sys_text += _tool_reference_block(_tn, tools_allowed, username)
-    if username and not _is_share_principal(username) and get_setting("web_face", "", username) == "on":
+    if _face:
         sys_text += "\n\n" + WEB_FACE_NOTE
-    _snot = _share_persona_note(username)  # S06: the agent must know WHO IS WHO
+    _snot = _share_persona_note(username)  # The agent must know WHO IS WHO
     if _snot:
         sys_text += _snot
     if latest_summary:
@@ -293,9 +321,9 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     return out
 
 # ─── Tools ───────────────────────────────────────────────────────────────────
-# ─── Uploads & attachments (P3.2) ─────────────────────────────────────────────
+# ─── Uploads & attachments ─────────────────────────────────────────────
 def _valid_conv_id(cid: str) -> bool:
-    # P1-C/F0 (round-2 audit CRITICAL): the old charset class matched ".", ".."
+    # The old charset class matched ".", ".."
     # and ".hidden" - and UPLOADS_DIR / ".." IS THE WHOLE INSTALLATION. Real
     # ids are uuid4 hex+dashes; a dot never belonged anywhere in one.
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", cid or ""))
@@ -307,7 +335,7 @@ def _safe_upload_name(name: str) -> str:
 
 
 def _safe_att_folder(v):
-    # patch34 (W2): sanitize a LOGICAL folder label for NOIR Files. It is
+    # sanitize a LOGICAL folder label for NOIR Files. It is
     # never joined into a disk path (uploads stay flat per conv), so this
     # exists to keep the label traversal-free, consistent, and display-safe.
     # '' means root. A segment that reeks of traversal ('..') voids the lot.
@@ -326,8 +354,8 @@ def _safe_att_folder(v):
             break
     return "/".join(parts)[:200]
 def _cd_filename(n):
-    """P1-E (round-4.6 Finding J): Content-Disposition filenames are a header-
-    injection sink. stdlib send_header() has NO CRLF validation on any current
+    """Content-Disposition filenames are a header-
+    injection sink. stdlib send_header has NO CRLF validation on any current
     CPython (proven on the wire in the audit; only http.client.putheader ever
     got the guard). EVERY filename reaching a response header comes through
     here regardless of source. Control chars (CR/LF = the response splitter,
@@ -340,7 +368,7 @@ def _cd_filename(n):
     Cap 100 matches _safe_upload_name's own cap. latin-1 "replace" emits '?'
     for non-encodable characters (not U+FFFD), and spaces are legal inside a
     quoted filename so they are deliberately kept - spelling both out because
-    the round-5 auditor read the old wording as two different promises.
+    auditor read the old wording as two different promises.
     Deliberately NOT RFC 6266 filename* (percent-encoded UTF-8): that is the
     nicer long-term form but changes download names across clients, and this
     slice's job is closing an injection class, not shopping carts."""
@@ -357,14 +385,14 @@ def _classify_attachment(name: str, mime: str) -> str:
         return "text"
     return "binary"
 
-# ─── S4f7: chat export / import (.cairn = Agora-v4 compatible) ───────────────
+# ───: chat export / import (.cairn = Agora-v4 compatible) ───────────────
 # Format ground truth: an Agora backup dir (NativeBackupFormat v4, DataExporter,
 # GptChatImporter, ClaudeChatImporter) + real sample Agora_export_2026-09-15.agora.
 # Agora-v4 archive = ZIP: manifest.json, conversations.json
 #   ({"conversations":[...],"runs":[...],"messages":[...],"tasks":[...],"loops":[...]}),
 #   settings.json, system_prompts.json, memories/, media/images/.
 # Noir extensions (Agora's importer tolerates them - verified: the graph
-# parser does `else -> reader.skipValue()` and importJson uses
+# parser does `else -> reader.skipValue` and importJson uses
 # ignoreUnknownKeys=true):
 #   * conversations.json carries a 6th array "compactions"
 #   * media/files/ entries for non-image attachments

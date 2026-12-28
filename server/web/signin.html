@@ -44,7 +44,7 @@ button:hover{background:#ff5c76}
 </svg>
 <p class="word">N<i>.</i>O<i>.</i>I<i>.</i>R<i>.</i></p>
 <p class="exp">Network of Ongoing Intelligence and Recall</p>
-<!-- AUDIT/G1: the plain-HTTP warning lives INSIDE .wrap now. It used to sit
+<!-- The plain-HTTP warning lives INSIDE .wrap now. It used to sit
      after </div> as a second child of the flex-row <body>, so when it showed
      (exactly the phone-on-LAN case) it rendered BESIDE the form and shoved
      the form off the left edge of a phone screen. -->
@@ -107,12 +107,12 @@ form.addEventListener("submit", async (e) => {
     if (d.second) { siSecond(d.second); return; }
     if (r.ok) {
       if (MODE === "signup") { show(d.message || "ok", "ok"); form.reset(); }
-      else { siDone(d); }  // T-A6: server names a target it serves
+      else { siDone(d); }  // Server names a target it serves
     } else {
       show(d.error || "something went wrong", "err");
     }
   } catch (err) {
-    // L31: addEventListener returns undefined - the old trailing .catch()
+    // AddEventListener returns undefined - the old trailing .catch
     // dangled on that void value and threw a TypeError at page load, so the
     // network-failure notice could never appear. Failures now surface here.
     show("request failed - check connection", "err");
@@ -175,7 +175,7 @@ var siApp = null, siState = "", siTicket = "";
 })();
 </script>
 <script>
-/* F25: insecure-transport disclosure. Browsers treat localhost as a secure context,
+/* Insecure-transport disclosure. Browsers treat localhost as a secure context,
    so isSecureContext covers exactly the transports where the Secure cookie sticks. */
 (function(){ try {
 var host = (location.hostname || "").toLowerCase();

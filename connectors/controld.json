@@ -1,0 +1,231 @@
+{
+"id":"controld",
+"title":"Control D",
+"words":"controld dns filter ad blocking adblock parental ctrld",
+"cat":"Network and DNS",
+"base":"https://api.controld.com",
+"user":"Sub-organization ID",
+"secret":"API token",
+"optional":[
+"user"
+],
+"auth":{
+"headers":{
+"Authorization":"Bearer {secret}",
+"X-Force-Org-Id":"{user}"
+}
+},
+"form":true,
+"error":{
+"ok":"/success",
+"message":"/error/message"
+},
+"link":"https://controld.com/dashboard/api",
+"setup":"In the Control D dashboard under API, add a token. Read is enough for looking; choose Write if your agent may change something. You can limit the token to the address of your NOIR. A sub-organization is only for companies; leave it empty otherwise.",
+"notes":"Profiles hold filters, services, custom rules, folders and a default rule; endpoints (devices) use a profile. PK in an answer is the id to send. do: 0 block, 1 bypass (allow), 2 spoof (send to the IP or name in via), 3 redirect through the proxy in via. status: 1 on, 0 off. domain.com in a rule covers it and all its subdomains, *.domain.com only the subdomains; the more exact rule wins. Set an existing rule with rules.modify. Deleting an endpoint cuts the DNS of whatever uses it.",
+"check":{
+"op":"users",
+"show":"/body/email"
+},
+"main":{
+"profiles.list":"List profiles",
+"profiles.options":"Which profile options exist, such as AI malware filter or safe search",
+"profiles.option":"Switch a profile option on or off, with a value if it has one",
+"filters.list":"Control D's own filters of a profile and which are on",
+"filters.external":"Third-party filters of a profile and which are on",
+"filters.set":"Switch one filter on or off",
+"services.list":"Services that have a rule in a profile",
+"services.set":"Block, allow or redirect a service such as facebook",
+"services.all":"Every service of a category",
+"services.categories":"Categories of services",
+"rules.list":"Custom rules in a folder; without folder_id those outside folders",
+"folders.list":"Folders of custom rules",
+"folders.delete":"Delete a folder and every rule in it",
+"default.get":"What happens to domains without a rule",
+"default.set":"Change what happens to domains without a rule",
+"devices.list":"List endpoints with their profile and DNS addresses",
+"devices.modify":"Change an endpoint, for example its profile_id; status 2 switches it off",
+"devices.delete":"Delete an endpoint; what uses it loses its DNS",
+"devices.types":"Icons and kinds of endpoints",
+"access.list":"Known IP addresses of an endpoint",
+"proxies":"Places that traffic can be redirected through",
+"ip":"The address this server or phone has on the internet",
+"network":"State of the Control D network"
+},
+"custom":[
+{
+"n":"domain_block",
+"k":"w",
+"a":"Rules and folders",
+"d":"Block domains in a profile",
+"m":"POST",
+"p":"/profiles/{profile_id}/rules",
+"args":"profile_id!,domains!,folder_id,comment",
+"b":{
+"do":"0",
+"status":"1",
+"group":"{folder_id}",
+"comment":"{comment}",
+"hostnames[]":"{domains:list}"
+}
+},
+{
+"n":"domain_allow",
+"k":"w",
+"a":"Rules and folders",
+"d":"Always allow domains in a profile",
+"m":"POST",
+"p":"/profiles/{profile_id}/rules",
+"args":"profile_id!,domains!,folder_id,comment",
+"b":{
+"do":"1",
+"status":"1",
+"group":"{folder_id}",
+"comment":"{comment}",
+"hostnames[]":"{domains:list}"
+}
+},
+{
+"n":"domain_point",
+"k":"w",
+"a":"Rules and folders",
+"d":"Answer domains with your own IP address or name",
+"m":"POST",
+"p":"/profiles/{profile_id}/rules",
+"args":"profile_id!,domains!,to!,to_v6,folder_id,comment",
+"b":{
+"do":"2",
+"status":"1",
+"via":"{to}",
+"via_v6":"{to_v6}",
+"group":"{folder_id}",
+"comment":"{comment}",
+"hostnames[]":"{domains:list}"
+}
+},
+{
+"n":"profile_pause",
+"k":"w",
+"a":"Profiles",
+"d":"Switch a profile off until a time (Unix seconds); 0 switches it on again",
+"m":"PUT",
+"p":"/profiles/{profile_id}",
+"args":"profile_id!,until!",
+"b":{
+"disable_ttl":"{until:int}"
+}
+},
+{
+"n":"filters_set_many",
+"k":"w",
+"a":"Filters",
+"d":"Switch several filters at once: filters is a list of {\"filter\":\"ads\",\"status\":1}",
+"m":"PUT",
+"p":"/profiles/{profile_id}/filters",
+"args":"profile_id!,filters!",
+"type":"application/json",
+"raw":{
+"filters":"{filters:json}"
+}
+},
+{
+"n":"internal_domain_add",
+"k":"w",
+"a":"Organization",
+"d":"Send an internal domain to your own DNS servers (ctrld). resolvers is a list of up to 4 addresses; mode is resolvers or os",
+"m":"POST",
+"p":"/network-settings/internal-domains",
+"args":"domain!,resolvers,mode,comment",
+"type":"application/json",
+"raw":{
+"domain":"{domain}",
+"resolvers":"{resolvers:list}",
+"mode":"{mode}",
+"comment":"{comment}"
+}
+},
+{
+"n":"internal_domain_change",
+"k":"w",
+"a":"Organization",
+"d":"Change an internal domain",
+"m":"PUT",
+"p":"/network-settings/internal-domains/{entry_id}",
+"args":"entry_id!,domain,resolvers,mode,comment",
+"type":"application/json",
+"raw":{
+"domain":"{domain}",
+"resolvers":"{resolvers:list}",
+"mode":"{mode}",
+"comment":"{comment}"
+}
+}
+],
+"ops":{
+"Profiles":[
+"r profiles.list GET /profiles",
+"w profiles.create POST /profiles +name!,clone_profile_id",
+"w profiles.modify PUT /profiles/{profile_id} +name,lock_status,lock_message",
+"d profiles.delete DELETE /profiles/{profile_id}",
+"r profiles.options GET /profiles/options",
+"w profiles.option PUT /profiles/{profile_id}/options/{name} +status!,value",
+"r restrictions.all GET /profiles/restrictions",
+"r restrictions.list GET /profiles/{profile_id}/restrictions",
+"w restrictions.set PUT /profiles/{profile_id}/restrictions/{name} +status!",
+"w restrictions.disable DELETE /profiles/{profile_id}/restrictions/{name}"
+],
+"Filters":[
+"r filters.list GET /profiles/{profile_id}/filters",
+"r filters.external GET /profiles/{profile_id}/filters/external",
+"w filters.set PUT /profiles/{profile_id}/filters/filter/{filter} +status!"
+],
+"Services":[
+"r services.categories GET /services/categories",
+"r services.all GET /services/categories/{category}",
+"r services.list GET /profiles/{profile_id}/services",
+"w services.set PUT /profiles/{profile_id}/services/{service} +do!,status!,via,via_v6",
+"r proxies GET /proxies"
+],
+"Rules and folders":[
+"r rules.list GET /profiles/{profile_id}/rules/{folder_id?}",
+"w rules.create POST /profiles/{profile_id}/rules +do!,status!,hostnames[]!,via,via_v6,group,comment",
+"w rules.modify PUT /profiles/{profile_id}/rules +do!,status!,hostnames[]!,via,via_v6,group,comment",
+"d rules.delete DELETE /profiles/{profile_id}/rules/{hostname}",
+"r folders.list GET /profiles/{profile_id}/groups",
+"w folders.create POST /profiles/{profile_id}/groups +name!,do!,status!,via",
+"w folders.modify PUT /profiles/{profile_id}/groups/{folder} +do!,status!,name,via",
+"d folders.delete DELETE /profiles/{profile_id}/groups/{folder}",
+"r default.get GET /profiles/{profile_id}/default",
+"w default.set PUT /profiles/{profile_id}/default +do!,status!,via"
+],
+"Endpoints":[
+"r devices.list GET /devices",
+"r devices.types GET /devices/types",
+"w devices.create POST /devices +name!,client_count!,profile_id!,icon!,profile_id2,stats,legacy_ipv4_status,learn_ip,restricted,desc,ddns_status,ddns_subdomain,ddns_ext_status,ddns_ext_host,remap_device_id,remap_client_id",
+"w devices.modify PUT /devices/{device_id} +name,client_count,profile_id,profile_id2,status,stats,legacy_ipv4_status,learn_ip,restricted,bump_tls,desc,ddns_status,ddns_subdomain,ddns_ext_status,ddns_ext_host,ctrld_custom_config",
+"d devices.delete DELETE /devices/{device_id}",
+"r access.list GET /access ?device_id!",
+"w access.add POST /access +device_id!,ips[]!",
+"d access.delete DELETE /access +device_id!,ips[]!"
+],
+"Organization":[
+"r organization GET /organizations/organization",
+"r organization.members GET /organizations/members",
+"r organization.sub GET /organizations/sub_organizations",
+"x organization.sub_create POST /organizations/suborg +name!,contact_email!,twofa_req!,stats_endpoint!,address,website,contact_name,contact_phone,parent_profile",
+"x organization.modify PUT /organizations +name,contact_email,twofa_req,stats_endpoint,address,website,contact_name,contact_phone,parent_profile",
+"r internal_domains GET /network-settings/internal-domains",
+"d internal_domains.delete DELETE /network-settings/internal-domains/{entry_id}"
+],
+"Account":[
+"r users GET /users",
+"r billing.payments GET /billing/payments",
+"r billing.subscriptions GET /billing/subscriptions",
+"r billing.products GET /billing/products",
+"r analytics.levels GET /analytics/levels",
+"r analytics.regions GET /analytics/endpoints",
+"r ip GET /ip",
+"r network GET /network"
+]
+}
+}

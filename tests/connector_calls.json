@@ -2726,6 +2726,612 @@
    "area": "Members and workspaces",
    "mode": "allow",
    "result": "{\"username\":\"anna\"}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "users",
+   "args": {},
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"email\": \"anna@example.org\", \"PK\": \"u1\"}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.controld.com/users",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Account",
+   "mode": "allow",
+   "result": "{\"body\":{\"email\":\"anna@example.org\",\"PK\":\"u1\"},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "rules.list",
+   "args": {
+    "profile_id": "p1"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"rules\": [{\"PK\": \"ads.example.com\", \"rule\": {\"do\": 0, \"status\": 1}}]}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.controld.com/profiles/p1/rules",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Rules and folders",
+   "mode": "allow",
+   "result": "{\"body\":{\"rules\":[{\"PK\":\"ads.example.com\",\"rule\":{\"do\":0,\"status\":1}}]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "rules.list",
+   "args": {
+    "profile_id": "p1",
+    "folder_id": 3
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"rules\": []}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.controld.com/profiles/p1/rules/3",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Rules and folders",
+   "mode": "allow",
+   "result": "{\"body\":{\"rules\":[]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "domain_block",
+   "args": {
+    "profile_id": "p1",
+    "domains": "ads.example.com, *.track.example",
+    "comment": "No ads"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"rules\": []}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.controld.com/profiles/p1/rules",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "do=0&status=1&comment=No+ads&hostnames%5B%5D=ads.example.com&hostnames%5B%5D=%2A.track.example"
+    }
+   ],
+   "kind": "w",
+   "area": "Rules and folders",
+   "mode": "ask",
+   "result": "{\"body\":{\"rules\":[]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "domain_point",
+   "args": {
+    "profile_id": "p1",
+    "domains": [
+     "nas.example.com"
+    ],
+    "to": "192.168.1.5",
+    "folder_id": 2
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"rules\": []}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.controld.com/profiles/p1/rules",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "do=2&status=1&via=192.168.1.5&group=2&hostnames%5B%5D=nas.example.com"
+    }
+   ],
+   "kind": "w",
+   "area": "Rules and folders",
+   "mode": "ask",
+   "result": "{\"body\":{\"rules\":[]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "rules.create",
+   "args": {
+    "profile_id": "p1",
+    "do": 1,
+    "status": 1,
+    "hostnames[]": [
+     "a.example",
+     "b.example"
+    ]
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"rules\": []}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.controld.com/profiles/p1/rules",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "do=1&status=1&hostnames%5B%5D=a.example&hostnames%5B%5D=b.example"
+    }
+   ],
+   "kind": "w",
+   "area": "Rules and folders",
+   "mode": "ask",
+   "result": "{\"body\":{\"rules\":[]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "rules.delete",
+   "args": {
+    "profile_id": "p1",
+    "hostname": "*.track.example"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": [], \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "DELETE",
+     "url": "https://api.controld.com/profiles/p1/rules/%2A.track.example",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "d",
+   "area": "Rules and folders",
+   "mode": "ask",
+   "result": "{\"body\":[],\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "services.set",
+   "args": {
+    "profile_id": "p1",
+    "service": "facebook",
+    "do": 0,
+    "status": 1
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"services\": []}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://api.controld.com/profiles/p1/services/facebook",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "do=0&status=1"
+    }
+   ],
+   "kind": "w",
+   "area": "Services",
+   "mode": "ask",
+   "result": "{\"body\":{\"services\":[]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "filters_set_many",
+   "args": {
+    "profile_id": "p1",
+    "filters": [
+     {
+      "filter": "ads",
+      "status": 1
+     },
+     {
+      "filter": "malware",
+      "status": 1
+     }
+    ]
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\":[],\"success\":false,\"error\":{\"message\":\"Invalid filter name 'foo' at index 0\",\"code\":40003}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://api.controld.com/profiles/p1/filters",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"filters\":[{\"filter\":\"ads\",\"status\":1},{\"filter\":\"malware\",\"status\":1}]}"
+    }
+   ],
+   "kind": "w",
+   "area": "Filters",
+   "mode": "ask",
+   "result": "Error: Control D refused this: Invalid filter name 'foo' at index 0"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "internal_domain_add",
+   "args": {
+    "domain": "corp.example.com",
+    "resolvers": [
+     "10.0.0.1"
+    ]
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"internal_domains\": {\"local\": []}}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "POST",
+     "url": "https://api.controld.com/network-settings/internal-domains",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"domain\":\"corp.example.com\",\"resolvers\":[\"10.0.0.1\"]}"
+    }
+   ],
+   "kind": "w",
+   "area": "Organization",
+   "mode": "ask",
+   "result": "{\"body\":{\"internal_domains\":{\"local\":[]}},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "org7",
+    "secret": "geheim-123"
+   },
+   "action": "profile_pause",
+   "args": {
+    "profile_id": "p1",
+    "until": "1777590000"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {\"profiles\": []}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://api.controld.com/profiles/p1",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "X-Force-Org-Id": "org7",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "disable_ttl=1777590000"
+    }
+   ],
+   "kind": "w",
+   "area": "Profiles",
+   "mode": "ask",
+   "result": "{\"body\":{\"profiles\":[]},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "access.delete",
+   "args": {
+    "device_id": "d1",
+    "ips[]": [
+     "192.0.2.1"
+    ]
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": [], \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "DELETE",
+     "url": "https://api.controld.com/access",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/x-www-form-urlencoded"
+     },
+     "body": "device_id=d1&ips%5B%5D=192.0.2.1"
+    }
+   ],
+   "kind": "d",
+   "area": "Endpoints",
+   "mode": "ask",
+   "result": "{\"body\":[],\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "internal_domain_change",
+   "args": {
+    "entry_id": "7",
+    "mode": "os"
+   },
+   "replies": [
+    {
+     "status": 200,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\": {}, \"success\": true}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "PUT",
+     "url": "https://api.controld.com/network-settings/internal-domains/7",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123",
+      "Content-Type": "application/json"
+     },
+     "body": "{\"mode\":\"os\"}"
+    }
+   ],
+   "kind": "w",
+   "area": "Organization",
+   "mode": "ask",
+   "result": "{\"body\":{},\"success\":true}"
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "organization.modify",
+   "args": {
+    "name": "x"
+   },
+   "replies": [],
+   "requests": [],
+   "kind": "x",
+   "area": "Organization",
+   "mode": "off",
+   "result": "Error: the user does not allow this for Control D (access and secrets, area Organization). It was not done. They can change it under Settings, Connectors, Control D."
+  },
+  {
+   "service": "controld",
+   "entry": {
+    "address": "",
+    "user": "",
+    "secret": "geheim-123"
+   },
+   "action": "devices.list",
+   "args": {},
+   "replies": [
+    {
+     "status": 401,
+     "headers": [
+      [
+       "Content-Type",
+       "application/json"
+      ]
+     ],
+     "body": "{\"body\":[],\"success\":false,\"error\":{\"message\":\"Invalid API token\",\"code\":40101}}"
+    }
+   ],
+   "requests": [
+    {
+     "method": "GET",
+     "url": "https://api.controld.com/devices",
+     "headers": {
+      "Accept": "application/json, */*;q=0.5",
+      "Authorization": "Bearer geheim-123"
+     },
+     "body": null
+    }
+   ],
+   "kind": "r",
+   "area": "Endpoints",
+   "mode": "allow",
+   "result": "Error: Control D answered HTTP 401: Invalid API token. The key or login is wrong or has expired. The user can enter it again under Settings, Connectors."
   }
  ]
 }

@@ -1,24 +1,17 @@
 # NOIR — Network of Ongoing Intelligence and Recall
 
-Your own self-hosted AI home. A single-file Python daemon that gives you a
-personal, private, multi-user chat assistant with your own model keys (BYOK),
-memory, scheduled tasks, media generation, file sharing, and a warm goblin
-keeping the lights on.
+Your own AI at home: private, for one person or the whole family, with your own model keys or
+your own models. NOIR is written in Python without a framework, runs on one machine, and has a
+matching [app for Android](https://github.com/K80-DEV/NOIR-Mobile).
 
-> ## ⚠️ STATUS: BETA
-> This build is **beta**. It has been through nine documented security-audit
-> rounds with regression tests, and many findings from those rounds are fixed —
-> but review continues in places, so **do not expose an instance to the public
-> internet yet**. Run it on your LAN (or behind a tunnel you control), pick
-> strong passwords, and understand that the assistant's tools execute with real
-> local privileges. Multi-factor authentication is integrated and lands in a
-> future release.
+> **Status: beta.** NOIR is made for your home network and a VPN. The code is tested and
+> reviewed before each release (see [SECURITY.md](SECURITY.md)), but nobody outside the project
+> has audited it yet. If you open it to the internet, first do what [INSTALL.md](INSTALL.md), part 6, says.
+> The AI can use real tools on your machine. NOIR asks before risky ones, and the setup explains the risks.
 >
-> What this is not: it is not telemetry-free-by-hope — it ships with **zero
-> telemetry**. Network egress happens only through the update check (security
-> updates are **on by default**, every six hours, nothing about you is sent) and
-> features *you* configure or invoke: the model API you set up, web search / fetch / connector /
-> media actions you trigger yourself.
+> **No telemetry.** NOIR goes online to look for updates (security updates are on from the
+> start; nothing about you is sent) and for what you set up or ask for: your model, web
+> search, connections and pictures.
 
 ## What you get
 
@@ -31,9 +24,7 @@ keeping the lights on.
 - **Two servers as one** (optional): a second server with a complete copy that
   can take over, a tiny witness for a third device, and updates one after the other
 - **Multi-user with tiers** (owner/admin/user) and per-user memory isolation
-- **First-boot setup wizard** with an honest, un-skippable explanation of
-  what an AI with local tools can do — you accept it with eyes open or you
-  don't run it
+- **Setup in the browser**, with a plain explanation of what an AI with tools can do
 - **Scheduled tasks** (5-field cron, per-user timezones), with task runs that
   can execute on the server or be claimed and run by your phone
 - **Meetings**: record one or add a recording, and NOIR writes down who said what, on
@@ -51,32 +42,32 @@ keeping the lights on.
 - **File send/receive in chat**, OCR + audio transcription (tesseract /
   whisper.cpp), image generation (Cloudflare Workers AI / OpenAI-compatible),
   and whole-video-to-model or snapshot sending from the app
-- **Imports**: Kai, ChatGPT and Claude export histories; encrypted backups
-  (`.noirbackup`) that reuse unchanged data
+- **Imports** from Agora, Kai, Kate (Alexandria), ChatGPT and Claude
+- **Signing in** with a passkey or a second step
+- **Group chats** with other people and their AIs, encrypted between the servers and phones
+- **Many connections**: mail, calendars, files, Home Assistant, OPNsense, GitHub, Vaultwarden and more
 - **Web MCP**: connect Model Context Protocol servers over Streamable HTTP or
   SSE, per-user and per-tool access control
 - **Usage and cache accounting** per model and per day, including prompt-cache
   marking where the provider reports it
 - **Vault**: secrets sealed with scrypt+AES-256-GCM; optional external key
   server for the master key
-- **Full encrypted backup and restore** (your password, max reasonable KDF): on a schedule to a
+- **Encrypted backup and restore** with your password: on a schedule to a
   folder you choose, or by hand; restoring works from the website and undoes itself when it fails
-- **Pull-updater**: signed manifest (Ed25519), stage-before-swap,
-  gold-boot smoke test, automatic pre-update backup. Security updates are on by default,
+- **Signed updates**: NOIR tries the new version first, makes a backup, and goes back by itself
+  when it does not start. Security updates are on by default,
   all other automatic updates are your choice
-- No telemetry. No accounts. No cloud required. The only door is yours.
+- No telemetry, no account with us, no cloud needed
 
-## Android client
+## The app
 
-[**NOIR for Android**](https://github.com/K80-DEV/NOIR-Mobile) (GPL-3.0,
-K80-DEV, based on [Agora](https://github.com/newo-ether/Agora) by Newo Ether)
-is the companion client for this server: sync, tasks on either side, command
-approvals, push messages and usage transparency, detailed in its own README.
-In-app updates come from that repository's published releases.
+[**NOIR for Android**](https://github.com/K80-DEV/NOIR-Mobile) (GPL-3.0, based on
+[Agora](https://github.com/newo-ether/Agora) by Newo Ether) works alone or with this server: two-way sync,
+tasks on either side, command approvals and push messages. It updates itself from the
+releases of its own repository.
 
-Thank you, Newo Ether, for the Agora foundation this client is built on — and
-thank you to the beta testers who install every build and report exactly what
-breaks. The names grow when their owners say so.
+Thank you, Newo Ether, for Agora, which the app is built on, and thank you to the beta testers who
+install every build and say exactly what breaks.
 
 ## Quick start (Linux)
 
@@ -86,31 +77,20 @@ python3 noir.py           # listens on http://127.0.0.1:8470 (loopback)
 # open http://localhost:8470 on that machine and follow the first-boot wizard
 ```
 
-> **First boot: open it on the machine itself (`http://localhost:8470`) or
-> over HTTPS.** The daemon marks session cookies `Secure` when it sees TLS —
-> its own socket, or `X-Forwarded-Proto: https` from a front you control.
-> Loaded over a plain-HTTP LAN address (e.g. `http://192.0.2.x:8470`) logins
-> *do* stick, but the session cookie then crosses your network **in
-> plaintext**; treat that as an explicit trusted-network choice, not a
-> default. Either browse on the box itself, or put the daemon behind any
-> TLS terminator you control (a Cloudflare Tunnel, or a two-line Caddy
-> `tls internal`, both do it).
+Open it for the first time on the machine itself, or over HTTPS. Over plain HTTP in your network
+(such as `http://192.168.1.20:8470`) your password and the session can be read by others in that
+network. [INSTALL.md](INSTALL.md) shows HTTPS with Caddy, the service for systemd, backups and updates.
 
 `noir.py` in this repository needs the folders `server` and `connectors` next to it.
 For a machine that should get a single file, make one with
 `python3 noir.py --pack-release cairn.py`. Releases are such files.
 
-A `.deb` (with systemd unit + unprivileged service user) is the target
-install path for 1.0; manual run above already works on any box with
-Python 3.11+.
+NOIR needs Linux and Python 3.11 or newer.
 
-## Update channel
+## Updates
 
-Updates are pulled (never pushed), verified against a pinned Ed25519 key,
-and only applied when you click Install. Manifests and files live in this
-repository's tree (raw.githubusercontent.com serves them with no redirects —
-which our updater requires by design). The Android client updates itself from
-its own published releases; the two update channels are independent.
+NOIR fetches updates from this repository and checks their signature against a key inside the code.
+Security updates install by themselves; everything else waits for you, or for the time that you set.
 
 ## License
 
@@ -132,16 +112,14 @@ licenses: Parakeet by NVIDIA, SenseVoice and Qwen3-ASR by Alibaba, Whisper by Op
 pyannote segmentation 3.0 (MIT, © CNRS), CAM++ from 3D-Speaker (Apache-2.0) and GTCRN by
 Rong Xiaobin (MIT).
 
-## Built with AI assistance
+## Built with AI
 
-NOIR was designed and built by **K80.DEV with substantial AI assistance**
-(the daemon's own resident goblin, Mara, wrote much of this codebase and all
-of its regression harnesses). The audit trails in the comments are real.
+NOIR was designed by **K80.DEV** and written with much help from AI, including Mara, the AI that
+lives in NOIR.
 
 ## Disclaimer
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. Running an autonomous
-assistant with local tool access is YOUR operational decision — see the
-risk acceptance screen in the first-boot wizard, and mean it.
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. You decide
+to run an AI with tools on your machine; the setup explains what that means.

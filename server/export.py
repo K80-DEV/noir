@@ -2,9 +2,9 @@
 
 EXPORT_SECRET_NAMES = ("v1_token", "opnsense_key")
 EXPORT_MAX_BYTES = 3 * 1024 * 1024 * 1024  # what the importer accepts (IMPORT_RAW_TOTAL_MAX)
-IMPORT_MAX_BYTES = 64 * 1024 * 1024   # decoded archive cap (K80's real .agora = 38 MB)
+IMPORT_MAX_BYTES = 64 * 1024 * 1024   # decoded archive cap
 IMPORT_BODY_MAX = 90 * 1024 * 1024    # hard JSON body cap (64 MB decodes to ~86 MB b64)
-# PATCH28/U19: raw streaming door ceilings. K80's real .agora WITH MEDIA is
+# Raw streaming door ceilings. the owner's real .agora WITH MEDIA is
 # 634 MB on the wire: conversations.json alone declares 761 MB uncompressed,
 # 512 members, 431 MB of it photo/video media. The declared-size caps below
 # guard THIS door only; the JSON door keeps its old 64/400 pair untouched.
@@ -13,7 +13,7 @@ IMPORT_RAW_MEMBER_MAX = 1024 * 1024 * 1024     # declared size of ONE member
 IMPORT_RAW_TOTAL_MAX = 3 * 1024 * 1024 * 1024  # declared expansion, all members
 
 def _json_span(s, i):
-    """S4f7: s[i] is '{' or '['; return index of its matching close.
+    """S[i] is '{' or '['; return index of its matching close.
     String/escape aware. -1 if unbalanced."""
     open_ch = s[i]
     close_ch = "}" if open_ch == "{" else "]"
@@ -44,7 +44,7 @@ def _json_span(s, i):
     return -1
 
 def _json_elem_end(s, j):
-    """S4f7: s[j] starts a JSON value; return index just past its end."""
+    """S[j] starts a JSON value; return index just past its end."""
     n = len(s)
     c = s[j]
     if c in "{[":
@@ -72,10 +72,10 @@ def _json_elem_end(s, j):
     return k
 
 def _iter_json_array(s, start):
-    """S4f7: s[start] must be '['; yield each top-level element as text."""
+    """S[start] must be '['; yield each top-level element as text."""
     if s[start] != "[":
         raise ValueError("expected '['")
-    # P1-I/B08 (round-9 audit): the old loop skipped commas ANYWHERE, so
+    # The old loop skipped commas ANYWHERE, so
     # "[1,,2]", "[,1]" and "[1 2]" parsed as arrays of loose garbage. Now a
     # comma must separate elements, none may be empty, and no trailing comma
     # is tolerated. The contract is unchanged for callers: ValueError only.
@@ -107,10 +107,10 @@ def _iter_json_array(s, start):
         raise ValueError("expected ',' between JSON array elements")
 
 def _iter_json_doc(s):
-    """S4f7: s must be a JSON object; yield (key, value_text) top-level pairs.
-    P1-E/K: raises ValueError (never IndexError) on empty input - the contract
+    """S must be a JSON object; yield (key, value_text) top-level pairs.
+    Raises ValueError (never IndexError) on empty input - the contract
     every per-element loop beside it already relies on.
-    P1-E/L: accepts BOM/whitespace-prefixed valid JSON like real exporters and
+    Accepts BOM/whitespace-prefixed valid JSON like real exporters and
     text editors emit; rejecting it failed whole valid archives with a 500."""
     s = s.lstrip("\ufeff \t\r\n")
     if not s or s[0] != "{":
@@ -119,7 +119,7 @@ def _iter_json_doc(s):
     if end < 0:
         raise ValueError("unbalanced JSON object")
     if s[end + 1:].strip():  # end is the INDEX of the closing brace (_json_span returns it; _json_elem_end does e+1), not one past
-        raise ValueError("trailing data after JSON object")  # P1-E/M: the doc walker accepted garbage after a valid prefix while json.loads rejects it - two readers disagreeing about the same bytes is the round-2/4.6 class all over again. Inner values are already strict json.loads; the top level was the only loose seam. Fail-closed; trailing WHITESPACE stays tolerated like the stdlib.
+        raise ValueError("trailing data after JSON object")  # The doc walker accepted garbage after a valid prefix while json.loads rejects it - two readers disagreeing about the same bytes is /4.6 class all over again. Inner values are already strict json.loads; the top level was the only loose seam. Fail-closed; trailing WHITESPACE stays tolerated like the stdlib.
     body = s[1:end]
     j = 0
     n = len(body)
@@ -133,12 +133,12 @@ def _iter_json_doc(s):
             first = False
         else:
             if body[j] != ",":
-                raise ValueError("expected ',' between JSON members")  # P1-E/N: the inter-member skip used to swallow commas OPTIONALLY - {"a":1 "b":2} and {"a":1,,} parsed here while json.loads rejects them. Two readers, one document, different truths = the M class one level down. Structural comma now required; trailing comma rejected like the stdlib.
+                raise ValueError("expected ',' between JSON members")  # The inter-member skip used to swallow commas OPTIONALLY - {"a":1 "b":2} and {"a":1,,} parsed here while json.loads rejects them. Two readers, one document, different truths = the M class one level down. Structural comma now required; trailing comma rejected like the stdlib.
             j += 1
             while j < n and body[j] in " \t\r\n":
                 j += 1
             if j >= n:
-                raise ValueError("trailing comma in JSON object")  # P1-E/N
+                raise ValueError("trailing comma in JSON object")
         if body[j] != '"':
             raise ValueError("expected JSON key")
         e = _json_elem_end(body, j)
@@ -158,7 +158,7 @@ def _iter_json_doc(s):
         j = e2
 
 def _export_tmp_sweep():
-    """V20/T-B21 (0.6x): export temps are unlinked by their handler, but a
+    """Export temps are unlinked by their handler, but a
     crashed build used to leave cairn-export-*.tmp litter in BASE - live
     conversation data on disk with no owner view. Nothing serving can predate
     boot, so any such file at boot is trash."""
@@ -173,11 +173,11 @@ def _export_tmp_sweep():
         pass
 
 def _build_cairn_export(username, only_id=None, message_ids=None):
-    """S4f7: build the .cairn archive for one user's account.
+    """Build the .cairn archive for one user's account.
     Returns (tmp_path, stats, filename). Caller unlinks tmp_path."""
     now = time.time()
     convs = []
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.row_factory = sqlite3.Row
         convs = [dict(r) for r in db.execute(
             "SELECT id, title, created_at, updated_at FROM conversations WHERE user_id=?"
@@ -188,12 +188,12 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
     atts = {}
     comps = []
     if ids:
-        # V20/T-B21 (0.6x): IN-lists chunked to <=500 placeholders per query.
+        # IN-lists chunked to <=500 placeholders per query.
         # The old single-shot build hit SQLite variable limits on older builds
         # and dragged every row of every conversation through one statement.
         # msgs order is irrelevant (grouped + sorted per conv below), atts is
         # a dict, comps get their global ts order restored after the merge.
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.row_factory = sqlite3.Row
             for _i in range(0, len(ids), 500):
                 _chunk = ids[_i:_i + 500]
@@ -215,7 +215,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
     mem_ns = {}
     sp_text = ""
     if only_id is None:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             for r in db.execute("SELECT key, value FROM settings WHERE username=?", (username,)):
                 if str(r[0]).startswith(EXPORT_SECRET_PREFIXES) or str(r[0]) in EXPORT_SECRET_NAMES:
                     continue  # write-only secrets never leave the house
@@ -224,15 +224,15 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
                     settings[str(r[0])] = json.loads(v)
                 except Exception:
                     settings[str(r[0])] = v
-        # P1-A/H2 (audit 2026-09-22) + R7a: the instance system prompt is the
+        # The instance system prompt is the
         # OWNER's identity layer and ships ONLY in the owner's export. Memory is
-        # now namespaced per principal (S21 Tier 3): every export carries the
+        # now namespaced per principal: every export carries the
         # exporter's own namespace (their data - it used to be silently absent,
         # which S15 calls a lie by omission), and the owner's export carries
         # every namespace in the instance.
         _export_owner = (username == DAEMON_OWNER)
         sp_text = SYSTEM_PROMPT_PATH.read_text() if (_export_owner and SYSTEM_PROMPT_PATH.exists()) else ""
-        # R7a: mem_ns = namespace -> [file names]. Owner export: every
+        # mem_ns = namespace -> [file names]. Owner export: every
         # namespace (full instance). Everyone else: their own, nothing else.
         # Nested archive shape memories/memory_db/<ns>/<name>.md means a merged
         # export can never collide and the importer knows where each file lands.
@@ -251,7 +251,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
                 _r7_scan(_my_md, username)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".000000Z"
     fname = "Noir_export_%s.cairn" % time.strftime("%Y-%m-%d", time.gmtime(now))
-    # V20/T-B21 (0.6x): the temp is created O_WRONLY|O_CREAT|O_EXCL at 0600
+    # The temp is created O_WRONLY|O_CREAT|O_EXCL at 0600
     # BEFORE a single byte is written. The archive carries every conversation,
     # memory file and non-secret setting of this account: under the old
     # zipfile path it inherited the process umask (0644) and sat in BASE
@@ -374,7 +374,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
     sp_entry = {"id": sp_id, "title": "Noir " + INSTANCE_SLUG,
                 "systemItems": [{"id": "cairn-main", "type": "CUSTOM", "value": sp_text}],
                 "userItems": [], "assistantItems": []}
-    # PATCH49/U32 (K80 bench #4): the prompts table is now the source of
+    # The prompts table is now the source of
     # truth - export EVERY prompt for this account, not just the synthesized
     # legacy entry. Shape matches what the u21 importer reads (id/title/
     # systemItems). Synthesized entry stays as the empty-table fallback so a
@@ -382,7 +382,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
     sp_list = []
     if only_id is None:
         try:
-            with sqlite3.connect(DB_PATH) as _pdb49:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as _pdb49:
                 _pdb49.row_factory = sqlite3.Row
                 for _pr49 in _pdb49.execute(
                         "SELECT id, name, body FROM prompts WHERE username=? ORDER BY updated",
@@ -413,9 +413,9 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
                     z.write(str(MEMORY_DIR / ns / name), "memories/memory_db/%s/%s" % (ns, name))
             z.writestr("memories/memory_db/memory_meta.json", json.dumps(
                 {("%s/%s" % (ns, n2)): "" for ns in mem_ns for n2 in mem_ns[ns]}))
-            z.writestr("system_prompts.json", json.dumps(sp_list, ensure_ascii=False))  # PATCH49/U32
+            z.writestr("system_prompts.json", json.dumps(sp_list, ensure_ascii=False))
             z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
-    # V20/T-B21: hard ceiling. An archive over EXPORT_MAX_BYTES is deleted
+    # Hard ceiling. An archive over EXPORT_MAX_BYTES is deleted
     # here so the caller never streams it; the handler surfaces a plain error.
     _sz = os.path.getsize(tmp)
     if only_id is None and _sz > EXPORT_MAX_BYTES:
@@ -428,20 +428,20 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
 
 _AGORA_Btypes = ("tool", "thought", "answer", "error", "transcription")
 def _agora_fidelity(m, role, version=4):
-    # U20 (patch29): translate one Agora v4 message into NOIR-native parts.
+    # Translate one Agora v4 message into NOIR-native parts.
     # Returns (skip_row, tool_calls_json, reasoning, extra_text).
-    # - skip_row: USER rows with runSequence>0 are agent-loop machinery
+    # skip_row: USER rows with runSequence>0 are agent-loop machinery
     #   (tool stuffing / result echoes), NOT human turns - UNLESS the row
     #   carries attachments (a real mid-run attach). Verified against the
     #   real 634MB export: 2,385 seq0 USER rows (zero JSON), 19,306 seq>0
     #   (17,821 JSON + 1,485 echoes like "Appended to active memory.").
     # - tool_calls: Agora blocks {type:tool, toolName, toolArgs, toolResult,
     #   toolProgress} -> NOIR client chips {name, arguments, result, s};
-    #   s = thinking-session index (patch16 cards). NOIR-exported archives
-    #   already hold chip shape -> pass through UNCHANGED (round-trip safe).
-    # - reasoning: Agora thought blocks -> patch16 _rsep-joined timeline.
-    # - extra: error/transcription blocks fold into visible, FTS-searchable text.
-    # - v5+: queued and mid-run human messages also carry runSequence>0, so
+    #   s = thinking-session index. NOIR-exported archives
+    #   already hold chip shape -> pass through UNCHANGED.
+    # reasoning: Agora thought blocks -> _rsep-joined timeline.
+    # extra: error/transcription blocks fold into visible, FTS-searchable text.
+    # v5+: queued and mid-run human messages also carry runSequence>0, so
     #   position says nothing there. Agora marks its own protocol rows by ID.
     if role == "user" and (m.get("runSequence") or 0) > 0:
         machinery = version < 5 or str(m.get("id") or "").startswith(("tool_", "result_"))

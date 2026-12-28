@@ -5,7 +5,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" id="themeColor" content="#05070d">
-<base href="/mara/">
+<base href="/noir/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('cairn-theme')||'neon';}catch(e){}</script>
 <link rel="apple-touch-icon" href="static/color.png">
 <title>NOIR // Settings</title>
@@ -84,7 +84,7 @@ button:not(.btn):hover{border-color:var(--accent);filter:brightness(1.12)}
 ::-webkit-scrollbar-track{background:transparent}
 button{max-width:100%}
 .memory-file .warn{color:#ffb454;margin-left:6px;font-weight:600}
-/* AUDIT/G7: (1) bare textareas in a .row (memory, vault, custom search) sat at the UA default ~220px
+/* (1) bare textareas in a .row (memory, vault, custom search) sat at the UA default ~220px
    beside full-width siblings; (2) 220px selects clipped their own option text on desktop
    ("Custom (OpenAI-compatib"); (3) the tool list was one 57-row column; (4) in label+input+button
    rows (Model, API key, temperature...) space-between parked the input mid-row, adrift from its
@@ -111,7 +111,7 @@ body{padding:10px;padding-bottom:44px}
 .row input:not([type=checkbox]):not([type=radio]),.row select{width:340px}
 }
 
-/* B16 (K80 2026-09-26): section menu + paged settings. Always visible on a wide
+/* Section menu + paged settings. Always visible on a wide
    screen, a slide-over on a phone. Paging hides only OFF-PAGE cards (!important); on-page
    cards stay governed by their own inline role gating - this is navigation,
    not authorization: every door is still locked server-side. */
@@ -126,7 +126,7 @@ body{padding:10px;padding-bottom:44px}
 .secnav a:hover{background:var(--bg);color:var(--accent)}
 .secnav .sec-empty{color:var(--dim);font-size:12.5px;padding:10px 12px}
 .secflash{outline:2px solid var(--accent);outline-offset:4px;border-radius:14px}
-/* U17 thematic drawer groups */
+/* Thematic drawer groups */
 .secgroup{margin:12px 0 3px;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--dim);opacity:.7;padding-left:2px}
 .secgroup:first-child{margin-top:0}
 .card[data-sec]{scroll-margin-top:70px}
@@ -286,6 +286,9 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
       <option value="mistral">Mistral</option>
       <option value="together">Together</option>
       <option value="chutes">Chutes</option>
+      <option value="deepseek">DeepSeek</option>
+      <option value="qwen">Qwen</option>
+      <option value="opencode">OpenCode Go</option>
       <option value="ollama">Ollama (local) — no key needed</option>
       <option value="custom">Custom (OpenAI-compatible URL)</option>
     </select>
@@ -324,7 +327,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="hint">Models that you use often. You can pick them with one tap below the chat.</div>
   <div id="smList" class="hint"></div>
   <div class="row" style="margin-top:6px;gap:6px;flex-wrap:wrap"><label>Add</label>
-    <select id="smProv" style="max-width:150px">
+    <select id="smProv" aria-label="Provider" style="max-width:150px">
       <option value="featherless">Featherless</option>
       <option value="openai">OpenAI</option>
       <option value="openrouter">OpenRouter</option>
@@ -334,12 +337,15 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
       <option value="mistral">Mistral</option>
       <option value="together">Together</option>
       <option value="chutes">Chutes</option>
+      <option value="deepseek">DeepSeek</option>
+      <option value="qwen">Qwen</option>
+      <option value="opencode">OpenCode Go</option>
       <option value="ollama">Ollama (local)</option>
       <option value="custom">Custom</option>
     </select>
-    <input id="smModel" list="smModelList" placeholder="model id" autocomplete="off" style="max-width:300px;flex:2">
+    <input id="smModel" aria-label="Model" list="smModelList" placeholder="model id" autocomplete="off" style="max-width:300px;flex:2">
     <datalist id="smModelList"></datalist>
-    <input id="smLabel" placeholder="label (optional)" autocomplete="off" style="max-width:170px;flex:1">
+    <input id="smLabel" aria-label="Label" placeholder="label (optional)" autocomplete="off" style="max-width:170px;flex:1">
     <button class="btn alt" onclick="smAdd()">Add</button>
     <button class="btn alt" onclick="smLoad()" title="Needs the API key of this provider">Suggest models</button>
   </div>
@@ -415,6 +421,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
       <option value="mistral">Mistral</option>
       <option value="together">Together</option>
       <option value="chutes">Chutes</option>
+      <option value="qwen">Qwen</option>
       <option value="ollama">Ollama (local)</option>
       <option value="custom">Another address (OpenAI-compatible)</option>
     </select>
@@ -472,7 +479,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
     <img id="avatarPreview" src="api/avatar" onerror="this.onerror=null;this.src='static/color.png'" style="width:64px;height:64px;border-radius:50%;border:1px solid var(--border);flex:none">
     <div style="flex:1">
       <p class="lead" style="margin-bottom:8px">The picture of your agent in the chat. <span id="avatarState" style="opacity:.7"></span></p>
-      <input type="file" id="avatarFile" accept="image/png,image/jpeg,image/webp,image/gif" style="max-width:320px;font-size:12px">
+      <input type="file" id="avatarFile" aria-label="Picture" accept="image/png,image/jpeg,image/webp,image/gif" style="max-width:320px;font-size:12px">
     </div>
   </div>
   <div class="row" style="margin-top:10px;gap:8px">
@@ -533,7 +540,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
 <div class="card" id="syspromptCard" style="display:none" data-sec="admin">
   <h2>System prompt</h2>
   <p class="lead">Who your agent is and how it behaves. The last 5 versions are kept, so you can always go back.</p>
-  <textarea id="spText" rows="12" style="width:100%;font-family:monospace;font-size:12px" placeholder="Loading…"></textarea>
+  <textarea id="spText" aria-label="System prompt" rows="12" style="width:100%;font-family:monospace;font-size:12px" placeholder="Loading…"></textarea>
   <div class="hint" id="spCount"></div>
   <div class="hint" id="spEffective"></div>
   <div class="row" style="margin-top:10px"><label>Earlier version</label>
@@ -544,17 +551,17 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="status" id="spStatus"></div>
 </div>
 <div class="card" id="tier0Card" style="display:none" data-sec="owner">
-  <h2>House rules (Tier 0)</h2>
+  <h2>House rules</h2>
   <div class="row" style="margin:0 0 8px"><label>Scope</label>
     <select id="t0Scope" onchange="loadTier0()">
-      <option value="global">Instance — binds everyone except you</option>
-      <option value="personal">Personal — binds only you</option>
+      <option value="global">For everybody except me</option>
+      <option value="personal">Only for me</option>
     </select>
-    <button class="btn alt" id="t0CreatePersonal" style="display:none" onclick="createPersonalTier0()">start from instance copy</button></div>
+    <button class="btn alt" id="t0CreatePersonal" style="display:none" onclick="createPersonalTier0()">Start from the rules for everybody</button></div>
   <p id="t0ScopeHint" class="lead"></p>
-  <textarea id="t0Text" rows="8" style="width:100%;font-family:monospace;font-size:12px" placeholder="Empty. Nothing is added to the prompts until you write something."></textarea>
+  <textarea id="t0Text" aria-label="Basic rules" rows="8" style="width:100%;font-family:monospace;font-size:12px" placeholder="Empty. Nothing is added to the prompts until you write something."></textarea>
   <div class="hint" id="t0Count"></div>
-  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveTier0()">Save constitution</button> <button class="btn alt" onclick="resetTier0()">Restore pristine</button></div>
+  <div class="row" style="margin-top:8px"><button class="btn" onclick="saveTier0()">Save</button> <button class="btn alt" onclick="resetTier0()">Back to the original</button></div>
   <div class="status" id="t0Status"></div>
 </div>
 
@@ -774,7 +781,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
     function say(t){ document.getElementById('f22Msg').textContent = t; }
     function val(id){ return document.getElementById(id).value; }
     fetch('api/me').then(function(r){ return r.json(); }).then(function(j){
-      // dynbrand (K80 2026-09-28): header and tab carry the registry agent name.
+      // header and tab carry the registry agent name.
       if (j.authenticated && j.agent_name) {
         var _sn = document.querySelector('.sbar-title');
         if (_sn && _sn.firstChild) _sn.firstChild.textContent = j.agent_name;
@@ -1023,10 +1030,10 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <p class="hint">Send someone a code to sign up with. You still approve the account. A family member chats with your API key;
   a resident brings their own. Each code works once, and you can take it back.</p>
   <div class="fields">
-    <div><label>Kind</label><select id="f27Kind"><option value="resident">Resident (own key)</option><option value="family">Family (my key)</option></select></div>
-    <div><label>Role</label><select id="f27Role"><option value="user">User</option><option value="admin">Admin</option></select></div>
-    <div><label>Days</label><input id="f27Days" type="number" value="7" min="1" max="365" style="width:84px"></div>
-    <div><label>Note</label><input id="f27Note" maxlength="120" placeholder="who is this for?"></div>
+    <div><label for="f27Kind">Kind</label><select id="f27Kind"><option value="resident">Resident (own key)</option><option value="family">Family (my key)</option></select></div>
+    <div><label for="f27Role">Role</label><select id="f27Role"><option value="user">User</option><option value="admin">Admin</option></select></div>
+    <div><label for="f27Days">Days</label><input id="f27Days" type="number" value="7" min="1" max="365" style="width:84px"></div>
+    <div><label for="f27Note">Note</label><input id="f27Note" maxlength="120" placeholder="who is this for?"></div>
     <button class="btn" id="f27Create">Create invite</button>
   </div>
   <div class="status" id="f27Status" style="margin-top:8px"></div>
@@ -1059,7 +1066,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div id="haProblem" class="status" role="alert" style="color:var(--warn,#ff6b6b)"></div>
   <div id="haOff">
     <div class="row"><label for="haName">Name of this server</label><input id="haName" maxlength="40"></div>
-    <div class="row"><label for="haAddr">Addresses of this server, fastest first</label><input id="haAddr" placeholder="192.0.2.1 192.0.2.20"></div>
+    <div class="row"><label for="haAddr">Addresses of this server, fastest first</label><input id="haAddr" placeholder="10.0.0.1 192.168.1.10"></div>
     <div class="hint">For example the direct cable first, then the network. They use port <span id="haPort"></span>. Only for your own network or VPN.</div>
     <h3>This server has the data</h3>
     <div class="row"><button type="button" class="btn" id="haCode">Make a code for the second server</button></div>
@@ -1080,13 +1087,13 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
       <div class="row"><label for="haSafe">Saving</label><select id="haSafe"><option value="0">Fast: answer at once, copy right after</option><option value="1">Safe: answer when both servers have saved</option></select></div>
       <div class="row"><label for="haTake">If the active server fails</label><select id="haTake"><option value="manual">I press a button</option><option value="auto">The other one takes over by itself</option></select></div>
       <div class="row"><label for="haAfter">Seconds without an answer before that</label><input id="haAfter" type="number" min="5" max="600"></div>
-      <div class="row"><label for="haWitness">Witness (address:port)</label><input id="haWitness" placeholder="192.0.2.11:8472"></div>
+      <div class="row"><label for="haWitness">Witness (address:port)</label><input id="haWitness" placeholder="192.168.1.1:8472"></div>
       <div class="hint">A tiny program on a third device, for example your firewall. It prevents that both servers think the other one is gone.
         <button type="button" class="btn alt" id="haWitnessKey">Show its key</button></div>
       <pre id="haWitnessText" style="display:none;white-space:pre-wrap;overflow-wrap:anywhere"></pre>
       <label class="check"><input type="checkbox" id="haLast"> Also take over when the witness is silent, if one of these devices still answers</label>
-      <div class="row"><input id="haDevices" placeholder="192.0.2.11 192.0.2.30:443" aria-label="Devices"></div>
-      <div class="row"><label for="haAddress">Shared address</label><input id="haAddress" placeholder="192.0.2.50/24"></div>
+      <div class="row"><input id="haDevices" placeholder="192.168.1.1 192.168.1.20:443" aria-label="Devices"></div>
+      <div class="row"><label for="haAddress">Shared address</label><input id="haAddress" placeholder="192.168.1.50/24"></div>
       <div class="hint">It always belongs to the active server. Leave it empty if a proxy or DNS does this.</div>
       <div class="row"><label for="haHook">Program to start after a change</label><input id="haHook" placeholder="/usr/local/bin/on-noir-change"></div>
       <div class="row"><label for="haPrefer">Usually active</label><select id="haPrefer"><option value="0">Whichever is active now</option><option value="1"></option><option value="2"></option></select></div>
@@ -1294,7 +1301,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
     $('updDl').onclick=function(){say('downloading + verifying...');post('api/update/download',{},function(st,j){say(st===200?('staged '+j.staged.kind+' '+j.staged.version):('download failed: '+(j.error||st)));load();});};
     $('updDiscard').onclick=function(){post('api/update/discard',{},function(st,j){say(st===200?'staging discarded':('discard failed: '+(j.error||st)));load();});};
     $('updInst').onclick=function(){
-      if(!confirm('Install the staged build now? The daemon will restart. Databases are not touched.'))return;
+      if(!confirm('Install the update now? NOIR restarts.'))return;
       say('installing - watch the console (this tab may blip during restart)...');
       window.open('/update/console','_blank');
       post('api/update/install',{confirm:true},function(st,j){say(j&&j.both?'Both servers are updated one after the other. See High availability.':'install response: '+((j&&j.error)||st));});
@@ -1497,6 +1504,27 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   </div>
   <div class="hint" id="v1Hint">Other apps can use NOIR as their model provider. This is the password they send (<i>Authorization: Bearer &#60;token&#62;</i>), not the key of a provider. At least 32 characters; save it empty to lock other apps out. <a href="help/v1" style="color:var(--accent)">How to set it up</a>. <span id="v1TokenStatus"></span></div>
   <div class="saveRow" id="v1Save"><button class="btn" onclick="saveSettings(this)">Save token</button><span class="status" role="status"></span></div>
+  <form id="pwForm" style="margin-top:18px">
+    <input type="text" id="pwUser" autocomplete="username" style="display:none" aria-hidden="true" tabindex="-1">
+    <div class="row"><label for="pwOld">Current password</label><input id="pwOld" type="password" autocomplete="current-password" required></div>
+    <div class="row"><label for="pwNew">New password</label><input id="pwNew" type="password" autocomplete="new-password" minlength="14" required></div>
+    <div class="row"><label for="pwAgain">New password again</label><input id="pwAgain" type="password" autocomplete="new-password" minlength="14" required></div>
+    <div class="hint">At least 14 characters. All other devices are signed out, also the app on your phone. Passkeys and the second step stay.</div>
+    <div class="saveRow"><button class="btn">Change password</button><span class="status" id="pwSay" role="status"></span></div>
+  </form>
+  <script>
+  document.getElementById('pwForm').onsubmit = function (e) {
+    e.preventDefault();
+    var el = function (i) { return document.getElementById(i); }, say = function (t) { el('pwSay').textContent = t; };
+    if (el('pwNew').value !== el('pwAgain').value) { say('The two new passwords are not the same.'); return; }
+    fetch('api/account/password', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old: el('pwOld').value, new: el('pwNew').value }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) {
+        if (!r.ok) { say(d.error || 'The password was not changed.'); return; }
+        el('pwForm').reset(); say('Your password was changed.');
+      }); }).catch(function () { say('The server did not answer.'); });
+  };
+  </script>
   <div class="row" style="margin-top:18px"><button class="btn alt" onclick="doLogout()">Log out</button>
   <button class="btn risk" onclick="doLogoutAll()">Log out all devices</button></div>
   <div class="status" id="sessStatus"></div>
@@ -1630,9 +1658,9 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   </div>
   <div class="hint">Your own chats, attachments, memory, system prompt and settings as a .cairn file.</div>
   <div class="row" style="flex-wrap:wrap"><label>Import an archive</label>
-    <input type="file" id="importFile" accept=".cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
+    <input type="file" id="importFile" aria-label="File to import" accept=".noir,.cairn,.agora,.zip,.json,.db,.sqlite,.sqlite3,application/json,application/zip">
     <button class="btn alt" onclick="importArchive()">Import</button>
-    <span class="hint">Works with: <b>NOIR / Agora</b> (.cairn, .agora) &middot; <b>ChatGPT</b> (.zip) &middot; <b>Claude</b> (.zip) &middot; <b>Kai</b> (kai-settings.json, from Kai's settings: Export) &middot; <b>Kate (Alexandria)</b> (.json)</span>
+    <span class="hint">Works with: <b>NOIR</b> (.noir, .cairn) &middot; <b>Agora</b> (.agora) &middot; <b>ChatGPT</b> (.zip) &middot; <b>Claude</b> (.zip) &middot; <b>Kai</b> (kai-settings.json, from Kai's settings: Export) &middot; <b>Kate (Alexandria)</b> (.json)</span>
     <label class="check"><input type="checkbox" id="importRestore"> Also restore settings</label>
     <label class="check"><input type="checkbox" id="importIdentity"> Also replace my memory files and system prompt with those in the file. Only for a file that you trust.</label>
     <label class="check"><input type="checkbox" id="importSecrets"> Also import API keys and passwords into the vault. Keys that you already have stay.</label>
@@ -1760,13 +1788,13 @@ async function loadSettings() {
     updateVersionLine(s);
     initLogsPanel(s);
     cxLoad();
-    renderShortcuts(s);  // B-21
+    renderShortcuts(s);  
   } catch (e) {
     setStatus('saveStatus', 'warn', 'Could not load settings.');
   }
 }
 
-// --- Connectors ------------------------------------------------------------
+// Connectors ------------------------------------------------------------
 // The list, the catalogue by category and one form for all of them. Secrets only go to the server.
 const CX_KINDS = [['r', 'Read'], ['w', 'Create and change'], ['s', 'Send to others'], ['d', 'Delete, stop or restart'], ['x', 'Access rights and secrets']];
 const CX_MODES = [['allow', 'Allow'], ['ask', 'Ask me'], ['off', 'Off']];
@@ -1972,7 +2000,7 @@ function cxPick(on) {
   };
   find.addEventListener('input', draw); draw(); find.focus();
 }
-// B-21: model shortcuts (Settings side). The chat model bar reads the same
+// Model shortcuts (Settings side). The chat model bar reads the same
 // saved_models list; add/remove replaces the whole list server-side (POST is
 // all-or-nothing) and we re-render from the GET echo, never from hope.
 let smSaved = [];
@@ -2039,7 +2067,7 @@ async function smLoad() {
     }
   } catch (e) { setStatus('smStatus', 'err', 'Could not list models (network) - type or paste the id'); }
 }
-// B-24: the shortcut model box searches the FULL cached catalog too.
+// The shortcut model box searches the FULL cached catalog too.
 let smSearchSeq = 0, smSearchTimer = null;
 function smSearchRun() {
   const dl = s$('smModelList'), mv = s$('smModel');
@@ -2058,7 +2086,7 @@ function smSearchRun() {
     }).catch(function () {});
 }
 document.addEventListener('DOMContentLoaded', function () { var _sm = document.getElementById('smModel'); if (_sm) _sm.addEventListener('input', function () { clearTimeout(smSearchTimer); smSearchTimer = setTimeout(smSearchRun, 300); }); });
-// S4f2: context-window vs prompt-size fit warning (K80 10:34/11:36: no
+// Context-window vs prompt-size fit warning (the owner: no
 // floor, no ceiling — but a window smaller than the prompt cannot
 // generate). The estimate includes custom instructions.
 function updateBudgetWarn(s) {
@@ -2075,15 +2103,15 @@ function updateBudgetWarn(s) {
   }
 }
 
-// S4f2: version About line — C.A.I.R.N. v<ver> // <SERIES> // <BUILD>
-// (K80 12:20). Display-only; all values are daemon constants.
+// Version About line — C.A.I.R.N. v<ver> // <SERIES> // <BUILD>
+// Display-only; all values are daemon constants.
 function updateVersionLine(s) {
   var el = document.getElementById('versionLine');
   if (el) el.innerHTML = s.version ? ('NOIR<br>v' + s.version + ' // ' + (s.build_series || "").toUpperCase() + ' // ' + (s.build_name || "").toUpperCase() + ' <span style="opacity:.6">build ' + (s.build_sha || "") + '</span>') : '';
 }
 
 function setStatus(id, cls, msg) {
-  // P1-B: textContent, never innerHTML. Server error strings (model names,
+  // TextContent, never innerHTML. Server error strings (model names,
   // vault errors, provider complaints) are DATA - they must never parse as HTML.
   const el = document.getElementById(id);
   if (!el) return;
@@ -2094,9 +2122,9 @@ function setStatus(id, cls, msg) {
   el.appendChild(sp);
 }
 
-// S4f2: custom-instructions size counter — the persona block ships with
-// every message too, so it gets the same honesty (K80 10:34/11:09).
-// U9 (patch17): named persona prompt library (server: /api/prompts).
+// Custom-instructions size counter — the persona block ships with
+// every message too, so it gets the same honesty.
+// Named persona prompt library (server: /api/prompts).
 var plData = { items: [], active: '' };
 var plEditId = '';
 function plEsc(s) {
@@ -2119,7 +2147,7 @@ function plRender() {
   var h = '<div style="' + RS + '"><label><input type="radio" name="plRad" data-pid=""' + (plData.active ? '' : ' checked') + ' onchange="plAct(this.dataset.pid)"> Inline instructions (the text area above)</label></div>';
   for (var i = 0; i < plData.items.length; i++) {
     var it = plData.items[i];
-    /* AUDIT/F4: it.id is escaped like it.name - imported prompt ids are foreign text. */
+    /* it.id is escaped like it.name - imported prompt ids are foreign text. */
     h += '<div style="' + RS + '"><label><input type="radio" name="plRad" data-pid="' + plEsc(it.id) + '"' + (plData.active === it.id ? ' checked' : '') + ' onchange="plAct(this.dataset.pid)"> <b>' + plEsc(it.name) + '</b> <span style="opacity:.55">(' + plEsc(it.chars) + ' chars)</span></label>'
       + '<span style="margin-left:auto;display:inline-flex;gap:6px"><button class="btn alt" data-pid="' + plEsc(it.id) + '" onclick="plEd(this)">Edit</button>'
       + '<button class="btn risk" data-pid="' + plEsc(it.id) + '" onclick="plDelBtn(this)">Delete</button></span></div>';
@@ -2194,7 +2222,7 @@ function mcpProbe() {
   var st = document.getElementById('mcpStatus');
   if (!st) return;
   st.textContent = 'Probing saved servers - each one is contacted fresh, this can take a moment...';
-  fetch('api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })  /* AUDIT/G3: was the page's only absolute API path - broke behind a /<slug>/ door */
+  fetch('api/mcp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })  /* Was the page's only absolute API path - broke behind a /<slug>/ door */
     .then(function(r) { return r.json(); })
     .then(function(d) {
       var out = [];
@@ -2364,7 +2392,7 @@ async function saveSettings(btn) {
   btn.disabled = false;
 }
 
-// ── F29 R4: Connection & TLS card. Owner-only endpoint; its own fetch pair,
+// ── R4: Connection & TLS card. Owner-only endpoint; its own fetch pair,
 // deliberately NOT part of saveSettings (transport config is machine-wide).
 async function tlsPost(b) {
   const r = await fetch('api/tls', {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body: JSON.stringify(b)});
@@ -2380,7 +2408,7 @@ async function loadTlsCard() {
     s = await r.json();
   } catch (e) { el.textContent = 'TLS status unavailable.'; return; }
   const esc = (x) => String(x == null ? '' : x).replace(/&/g, String.fromCharCode(38) + 'amp;').replace(/</g, String.fromCharCode(38) + 'lt;').replace(/>/g, String.fromCharCode(38) + 'gt;').replace(/"/g, String.fromCharCode(38) + 'quot;');
-  const modes = [['proxy', 'Proxy - TLS handled by Caddy/nginx (default)'], ['local', 'Local CA - daemon serves HTTPS itself'], ['external', 'Existing certificate - paths you provide']];
+  const modes = [['proxy', 'Proxy - TLS handled by Caddy/nginx (default)'], ['local', 'Local CA - NOIR does HTTPS itself'], ['external', 'Existing certificate - paths you provide']];
   el.innerHTML =
     '<div class="row"><label>Mode</label><select id="tlsMode">' + modes.map(function (m) { return '<option value="' + m[0] + '"' + (s.mode === m[0] ? ' selected' : '') + '>' + m[1] + '</option>'; }).join('') + '</select></div>' +
     '<div class="row"><button class="btn" onclick="tlsSaveMode()">Save</button> <span id="tlsModeMsg" style="font-size:12px"></span></div>' +
@@ -2468,12 +2496,12 @@ async function loadPush(change) {
   const b = add('button', 'Allow', row); b.className = 'btn alt'; b.onclick = () => loadPush({host: input.value, allow: true});
   add('span', '', row).id = 'pushMsg';
 }
-async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'saved - restart the daemon to apply' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
+async function tlsSaveMode() { const m = document.getElementById('tlsMode').value; const r = await tlsPost({action: 'mode', mode: m}); tlsMsg('tlsModeMsg', r.st === 200, r.st === 200 ? 'Saved. Restart NOIR to use it.' : 'failed: ' + ((r.j && r.j.error) || r.st)); loadTlsCard(); }
 async function tlsSaveAppProxy() { const r = await tlsPost({action: 'app-proxy', allow: document.getElementById('tlsAppProxy').checked}); await loadTlsCard(); loadAppCard(); tlsMsg('tlsAppMsg', r.st === 200, r.st === 200 ? 'saved' : 'failed: ' + ((r.j && r.j.error) || r.st)); }
 async function tlsGenerate() { tlsMsg('tlsGenMsg', null, 'generating (RSA keygen can take a few seconds)...'); const r = await tlsPost({action: 'generate', san: document.getElementById('tlsSan').value}); tlsMsg('tlsGenMsg', r.st === 200, r.st === 200 ? ('issued for: ' + ((r.j.sans || []).join(', ')) + (r.j.ca_created ? ' - new CA created' : ' - existing CA kept')) : ('failed: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
 async function tlsSaveCert() { tlsMsg('tlsCertMsg', null, 'validating pair...'); const r = await tlsPost({action: 'save-cert', cert: document.getElementById('tlsCert').value, key: document.getElementById('tlsKey').value}); tlsMsg('tlsCertMsg', r.st === 200, r.st === 200 ? 'pair valid, saved, mode=external - restart to serve it' : ('rejected: ' + ((r.j && r.j.error) || r.st))); loadTlsCard(); }
-async function tlsRestart() { if (!confirm('Restart the daemon now? Chats pause for a second; unsaved edits elsewhere are lost.')) return; tlsMsg('tlsCertMsg', null, 'restarting...'); try { await tlsPost({action: 'restart'}); } catch (e) {} setTimeout(loadTlsCard, 2600); }
-// S4f8: tool toggles + tool notes. The toggle universe is this tier's tool
+async function tlsRestart() { if (!confirm('Restart NOIR now? Chats pause for a moment. Changes that you have not saved are lost.')) return; tlsMsg('tlsCertMsg', null, 'restarting...'); try { await tlsPost({action: 'restart'}); } catch (e) {} setTimeout(loadTlsCard, 2600); }
+// Tool toggles + tool notes. The toggle universe is this tier's tool
 // set (from the daemon); toggles only remove (the API re-filters
 // server-side, so a hand-edited request can never grant).
 function toolsCount() {
@@ -2545,7 +2573,7 @@ async function saveToolsCard() {
     setStatus('toolsStatus', 'warn', '✗ Save failed (network)');
   }
 }
-// Structural pass 2026-09-28: persona saves itself (partial POST - the server
+// Structural pass: persona saves itself (partial POST - the server
 // handler is per-key, same pattern as the tools card). The Model card's Save
 // still sends custom_instructions too; both paths write the same value.
 async function savePersonaCard() {
@@ -2566,7 +2594,7 @@ async function savePersonaCard() {
   }
 }
 
-// S4f7: full account export (.cairn) + import (Noir/Agora, ChatGPT, Claude).
+// Full account export (.cairn) + import (Noir/Agora, ChatGPT, Claude).
 async function exportAll() {
   setStatus('impStatus', 'warn', 'Exporting...');
   try {
@@ -2608,7 +2636,7 @@ async function importArchive() {
   if (document.getElementById('importSecrets').checked &&
       !confirm('API keys and passwords from this file will be saved in the vault. Keys that you already have stay. Only do this with a file that you trust. Continue?')) return;
   if (f.size > 48 * 1024 * 1024) {
-    // PATCH28: past 48 MB base64 would inflate the file by a third AND double
+    // Past 48 MB base64 would inflate the file by a third AND double
     // the memory on both ends - stream the raw bytes instead and let the
     // server open the ZIP from disk. Restore flags ride the headers here.
     setStatus('impStatus', 'warn', 'Importing ' + f.name + ' (' + (f.size / 1048576).toFixed(0) + ' MB) - streaming raw; big archives can take several minutes, keep this tab open...');
@@ -2667,7 +2695,7 @@ function clearModelKey() {
 
 let MODELS = [], MODELS_TOTAL = 0, mSearchSeq = 0, mSearchTimer = null;
 function modelSearchInput() {
-  // B-24: type-to-find over the FULL provider catalog (server searches the
+  // Type-to-find over the FULL provider catalog (server searches the
   // cached id list). Instant local hits first; when the catalog is bigger
   // than the loaded page, the server answer replaces them ~250ms later.
   const inp = document.getElementById('model');
@@ -2774,7 +2802,7 @@ async function loadUsage() {
 document.getElementById('usageDays').onchange = loadUsage;
 loadUsage();
 async function loadStatus() {
-  // P1-B: DOM build with textContent. Also: anonymous health is now just
+  // DOM build with textContent. Also: anonymous health is now just
   // {"status":"ok"} - the fields below only exist for signed-in users.
   const box = document.getElementById('status');
   try {
@@ -2825,7 +2853,7 @@ async function loadVault() {
       const el = document.createElement('div');
       el.className = 'memory-file';
       const when = new Date(e.updated * 1000).toLocaleString();
-      // P1-B: entry names are user data - textContent, never markup.
+      // Entry names are user data - textContent, never markup.
       el.textContent = '';
       const nm = document.createElement('span'); nm.className = 'mono'; nm.textContent = e.name;
       const sz = document.createElement('span'); sz.className = 'sz'; sz.textContent = e.type + ' · ' + e.bytes + ' B · ' + when;
@@ -2849,13 +2877,13 @@ async function saveVaultEntry() {
   const value = valueEl.value;
   const st = document.getElementById('vaultStatus');
   if (!name) { st.textContent = '✗ Name the entry first (lowercase letters/digits/-/_).'; return; }
-  if (!value) { st.textContent = '✗ Nothing to seal - paste the value.'; return; }
+  if (!value) { st.textContent = '✗ Paste the password or key first.'; return; }
   try {
     const r = await fetch('api/vault', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, type: type, value: value }) });
     const d = await r.json();
     if (!r.ok) { st.textContent = (r.status === 503 ? '✗ Not saved: ' : '✗ ') + (d.error || ('not saved (HTTP ' + r.status + ')')); return; }
     valueEl.value = '';
-    st.textContent = 'Sealed ' + d.name + ' (' + d.bytes + ' bytes, encrypted). It can never be read back - seal again under the same name to rotate.';
+    st.textContent = 'Saved ' + d.name + '. It is encrypted and never shown again.';
     loadVault();
   } catch (e) {
     st.textContent = '✗ seal failed (network)';
@@ -2879,7 +2907,7 @@ async function loadMemory() {
   try {
     const r = await fetch('api/memory');
     if (r.status === 403) {
-      div.innerHTML = '<div class="status">Memory files are private to the daemon owner.</div>';
+      div.innerHTML = '<div class="status">Memory files are only for the owner.</div>';
       const ed = document.getElementById('memoryEdit');
       if (ed) ed.style.display = 'none';
       return;
@@ -2894,7 +2922,7 @@ async function loadMemory() {
     files.forEach(f => {
       const el = document.createElement('div');
       el.className = 'memory-file';
-      // P1-B: file names are data - textContent, never markup.
+      // File names are data - textContent, never markup.
       // The size badge is a real element too - markup never rides in textContent.
       el.textContent = '';
       const nm = document.createElement('span'); nm.className = 'mono'; nm.textContent = f.name;
@@ -3103,7 +3131,7 @@ async function doLogoutAll() {
 const s$ = (id) => document.getElementById(id);
 const SEC_PAGES = [
   ["AI model", ["Model", "Context limits", "Spending limits", "Long chats", "Advanced"], "Your agent", "Which model answers, and how much it may read, write and cost."],
-  ["Persona & memory", ["Your persona", "Your Memory Files", "Your Skills", "Conversation memory", "System prompt", "House rules (Tier 0)"], "Your agent", "Who your agent is and what it knows about you."],
+  ["Persona & memory", ["Your persona", "Your Memory Files", "Your Skills", "Conversation memory", "System prompt", "House rules"], "Your agent", "Who your agent is and what it knows about you."],
   ["Tools", ["Tools", "Web Search", "Media generation"], "Your agent", "What your agent may use for its answers."],
   ["Scheduled tasks", ["Scheduled Tasks"], "Your agent", "Work that happens by itself, at the times you choose."],
   ["Connections", ["NOIR app", "Connectors", "MCP Servers"], "Your agent", "Your phone, and the services your agent can work with."],
@@ -3207,6 +3235,7 @@ async function loadSession() {
     const r = await fetch('api/me');
     const m = await r.json();
     if (m.authenticated) {
+      iAmOwner = m.role === 'owner'; document.getElementById('pwUser').value = m.username;
       document.getElementById('whoami').textContent = m.username + (m.role === 'admin' || m.role === 'owner' ? ' (' + m.role + ')' : '');
       // v1 door token is owner-only server-side (403 on save) - hide the row so nobody trips the trap.
       if (m.role !== 'owner') {
@@ -3336,7 +3365,7 @@ async function decideApproval(id, decision, role) {
     if (role) body.role = role;
     const r = await fetch('api/approvals/' + id, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     if (r.ok) { loadApprovals(); return; }
-    // P1-F/N1: a failed approval used to be silent. The account is still
+    // A failed approval used to be silent. The account is still
     // pending; the owner has to see WHY nothing happened. textContent only.
     let msg = 'HTTP ' + r.status;
     try { const j = await r.json(); if (j && j.error) msg = j.error; } catch (e2) {}
@@ -3479,7 +3508,7 @@ async function saveSearchSettings() {
   }
 }
 
-// S4f3: system prompt editor (server grants per instance ownership)
+// System prompt editor (server grants per instance ownership)
 function spTs(t) {
   return t.slice(0, 4) + '-' + t.slice(4, 6) + '-' + t.slice(6, 8) + ' ' + t.slice(8, 10) + ':' + t.slice(10, 12) + ':' + t.slice(12, 14);
 }
@@ -3505,7 +3534,7 @@ async function loadSysPrompt() {
     if (d.pristine && d.pristine.exists) {
       const o = document.createElement('option');
       o.value = 'pristine';
-      o.textContent = 'PRISTINE (original seed) - ' + d.pristine.chars + ' chars';
+      o.textContent = 'The original - ' + d.pristine.chars + ' chars';
       sel.appendChild(o);
     }
     (d.history || []).forEach(h => {
@@ -3556,8 +3585,8 @@ async function resetSysPrompt() {
     if (r.ok) loadSysPrompt();
   } catch (e) { setStatus('spStatus', 'warn', 'reset failed (network)'); }
 }
-// F26: Tier 0 (owner-only; the route 403s everyone else and the card stays hidden)
-// F29/R2 (Q3): scope selector - 'global' = instance constitution (binds all but
+// Tier 0 (owner-only; the route 403s everyone else and the card stays hidden)
+// Scope selector - 'global' = instance constitution (binds all but
 // the owner), 'personal' = the owner's own tier0 (binds only the owner).
 window._t0Scope = 'global';
 window._t0Personal = false;
@@ -3578,26 +3607,26 @@ async function loadTier0(scope) {
     document.getElementById('t0CreatePersonal').style.display =
       (window._t0Scope === 'personal' && !window._t0Personal && window._t0GlobalText) ? '' : 'none';
     document.getElementById('t0ScopeHint').textContent = (window._t0Scope === 'personal')
-      ? 'Your personal Tier 0. It binds ONLY your sessions and replaces the instance constitution for you - other principals never see it, and it is never shown to other users. Prose here is behavioral, not structural: what the agent MAY do is enforced by code. Keep it lore-free - it still rides to every provider you configure.'
-      : 'The instance constitution: prepended by the daemon to EVERY prompt, for EVERY principal except you (write your Personal tab if you want your own floor), before any other layer - no prompt layer can exclude it. Only you can edit it, but it is NOT private from the instance: it rides verbatim inside the prompt of every other principal, and they can get their agent to recite it. Keep secrets out. Prose here is behavioral, not structural: what the agent MAY do is enforced by code. Keep it lore-free - it is projected to every provider on the list.';
+      ? 'Your own rules. They apply only to your chats, instead of the rules for everybody. Nobody else sees them. They go to your model provider with every message, and they do not change what your agent is allowed to do.'
+      : 'Rules for the agents of everybody else on this server. For yourself, choose your own rules above. Only you can change them, but others can ask their agent what they say, so write no secrets here. They do not change what an agent is allowed to do.';
     updT0Count();
   } catch (e) {}
 }
 function createPersonalTier0() {
-  // F29/R2: seed the personal file from the instance copy (snapshot, like tier1 pristine semantics).
+  // Seed the personal file from the instance copy (snapshot, like tier1 pristine semantics).
   document.getElementById('t0Scope').value = 'personal';
   loadTier0('personal').then(() => {
     document.getElementById('t0Text').value = window._t0GlobalText;
     updT0Count();
-    setStatus('t0Status', 'warn', 'instance copy loaded into the Personal editor - Save to make it real');
+    setStatus('t0Status', 'warn', 'This is a copy of the rules for everybody. Save it to use it.');
   });
 }
 function updT0Count() {
   const n = document.getElementById('t0Text').value.length;
-  const who = _t0scopeVal() === 'personal' ? 'ONLY your prompts' : 'EVERY prompt, for EVERY principal';
+  const who = _t0scopeVal() === 'personal' ? 'only your chats' : 'the chats of everybody else';
   document.getElementById('t0Count').textContent = n
-    ? (n + ' chars - this text rides ' + who + ', to EVERY provider')
-    : 'unwelded - nothing is prepended';
+    ? (n + ' characters, read in ' + who)
+    : 'Empty';
 }
 document.getElementById('t0Text').addEventListener('input', updT0Count);
 async function saveTier0() {
@@ -3606,7 +3635,7 @@ async function saveTier0() {
     const r = await fetch('api/tier0', { method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ action: 'save', scope: sc, text: document.getElementById('t0Text').value }) });
     const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
-    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? ('Saved (' + sc + ') - ' + d.chars + ' chars; ' + (sc === 'personal' ? 'only your next messages carry it' : "every principal's next message carries it")) : (d.error || ('save failed (HTTP ' + r.status + ')')));
+    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? ('Saved (' + sc + ') - ' + d.chars + ' chars; ' + 'it counts from the next message') : (d.error || ('save failed (HTTP ' + r.status + ')')));
     if (r.ok) loadTier0();
   } catch (e) { setStatus('t0Status', 'warn', 'save failed (network)'); }
 }
@@ -3615,11 +3644,12 @@ async function resetTier0() {
     const r = await fetch('api/tier0', { method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ action: 'reset', scope: _t0scopeVal() }) });
     const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
-    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? 'Restored pristine' : (d.error || ('reset failed (HTTP ' + r.status + ')')));
+    setStatus('t0Status', r.ok ? 'ok' : 'warn', r.ok ? 'The original is back' : (d.error || ('reset failed (HTTP ' + r.status + ')')));
     if (r.ok) loadTier0();
   } catch (e) { setStatus('t0Status', 'warn', 'reset failed (network)'); }
 }
-// S4f3 (K80 13:19): active users + role change (logout of all devices)
+// Active users + role change (logout of all devices)
+let iAmOwner = false;
 async function loadUserRoles() {
   const box = document.getElementById('userRoleBox');
   try {
@@ -3651,10 +3681,11 @@ async function loadUserRoles() {
           o.selected = (p.role === rl);
           sel.appendChild(o);
         });
+        sel.setAttribute('aria-label', 'Role of ' + p.username);
         sel.onchange = () => changeUserRole(p.id, p.username, sel.value);
         el.appendChild(sel);
       }
-      // C02 (K80 law 2026-09-25): staff moderation. This list is already
+      // Staff moderation. This list is already
       // 403-fenced to active staff server-side, and every action below is
       // re-checked server-side; the buttons are cosmetic affordances only.
       if (p.status === 'suspended') {
@@ -3666,7 +3697,7 @@ async function loadUserRoles() {
       const kb = document.createElement('button');
       kb.className = 'btn alt';
       kb.textContent = 'Stop shares';
-      kb.title = 'Kill switch: disable every share this user owns, kick guests, stop in-flight runs. Only the sharer can re-enable.';
+      kb.title = 'Switches off every link that this user shares, signs their guests out and stops running answers. Only the user can switch them on again.';
       kb.onclick = () => killShares(p.username);
       el.appendChild(kb);
       if (p.role !== 'owner') {
@@ -3677,10 +3708,17 @@ async function loadUserRoles() {
           bb.onclick = () => restoreUser(p.id, p.username);
         } else {
           bb.textContent = 'Suspend';
-          bb.title = 'Suspend the account, kill all sessions, disable all their shares. Owner-only restore.';
+          bb.title = 'Suspends the account, signs it out everywhere and switches off its shared links. Only the owner can restore it.';
           bb.onclick = () => breakUser(p.id, p.username);
         }
         el.appendChild(bb);
+        if (iAmOwner) {
+          const pb = document.createElement('button');
+          pb.className = 'btn alt';
+          pb.textContent = 'New password';
+          pb.onclick = () => passwordReset(p.id, p.username);
+          el.appendChild(pb);
+        }
         if (p.second_step) {
           const sb = document.createElement('button');
           sb.className = 'btn alt';
@@ -3702,20 +3740,20 @@ async function changeUserRole(id, name, role) {
     });
     const d = r.ok ? await r.json() : (await r.json().catch(() => ({})));
     setStatus('userRoleStatus', r.ok ? 'ok' : 'warn',
-      r.ok ? (name + ': ' + d.previous_role + ' -> ' + d.role + ' - logged out of ALL devices') : (d.error || ('role change failed (HTTP ' + r.status + ')')));
+      r.ok ? (name + ' is now ' + d.role + ' and was signed out everywhere.') : (d.error || 'The role was not changed.'));
     if (r.ok) loadUserRoles();
-  } catch (e) { setStatus('userRoleStatus', 'warn', 'role change failed (network)'); }
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'The server did not answer.'); }
 }
 async function killShares(name) {
-  if (!confirm('Disable ALL shares of "' + name + '"? Their guests are cut off immediately and in-flight generations stop. Only ' + name + ' can re-enable them later.')) return;
+  if (!confirm('Switch off all shared links of "' + name + '"? Their guests lose access at once and running answers stop. Only ' + name + ' can switch them on again.')) return;
   try {
     const r = await fetch('api/shares', { method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ action: 'disable_all', username: name }) });
     const d = await r.json().catch(() => ({}));
     setStatus('userRoleStatus', 'warn', r.ok
-      ? (name + ': ' + (d.disabled || 0) + ' share(s) disabled, ' + (d.cancelled_runs || 0) + ' in-flight run(s) cancelled')
-      : (d.error || ('kill switch failed (HTTP ' + r.status + ')')));
-  } catch (e) { setStatus('userRoleStatus', 'warn', 'kill switch failed (network)'); }
+      ? (name + ': links switched off: ' + (d.disabled || 0) + ', answers stopped: ' + (d.cancelled_runs || 0))
+      : (d.error || 'The links were not switched off.'));
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'The server did not answer.'); }
 }
 async function secondStepReset(id, name) {
   if (!confirm('Remove the second step and all passkeys of "' + name + '"? They are signed out everywhere and sign in with their password alone. Do this only if you are sure that it is really them who asked.')) return;
@@ -3727,16 +3765,16 @@ async function secondStepReset(id, name) {
   } catch (e) { setStatus('userRoleStatus', 'warn', 'that did not work (network)'); }
 }
 async function breakUser(id, name) {
-  if (!confirm('BREAK the account "' + name + '"? They are suspended, logged out of every device, and every share of theirs is disabled. Only the owner can restore them.')) return;
+  if (!confirm('Suspend "' + name + '"? They are signed out everywhere and their shared links are switched off. Only the owner can restore the account.')) return;
   try {
     const r = await fetch('api/users/' + id + '/break', { method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ action: 'break' }) });
     const d = await r.json().catch(() => ({}));
     setStatus('userRoleStatus', 'warn', r.ok
-      ? (name + ': account broken (' + (d.shares_disabled || 0) + ' share(s) halted)')
-      : (d.error || ('break failed (HTTP ' + r.status + ')')));
+      ? (name + ' is suspended. Links switched off: ' + (d.shares_disabled || 0))
+      : (d.error || 'The account was not suspended.'));
     if (r.ok) loadUserRoles();
-  } catch (e) { setStatus('userRoleStatus', 'warn', 'break failed (network)'); }
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'The server did not answer.'); }
 }
 async function restoreUser(id, name) {
   if (!confirm('Restore the suspended account "' + name + '"?')) return;
@@ -3744,13 +3782,21 @@ async function restoreUser(id, name) {
     const r = await fetch('api/users/' + id + '/break', { method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ action: 'restore' }) });
     const d = await r.json().catch(() => ({}));
-    setStatus('userRoleStatus', 'warn', r.ok ? (name + ': restored - they can sign in again')
-      : (d.error || ('restore failed (HTTP ' + r.status + ')')));
+    setStatus('userRoleStatus', 'warn', r.ok ? (name + ' can sign in again.')
+      : (d.error || 'The account was not restored.'));
     if (r.ok) loadUserRoles();
-  } catch (e) { setStatus('userRoleStatus', 'warn', 'restore failed (network)'); }
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'The server did not answer.'); }
+}
+async function passwordReset(id, name) {
+  if (!confirm('Make a new password for "' + name + '"? They are signed out everywhere. NOIR shows you the new password once; give it to them, and they can change it in their settings.')) return;
+  try {
+    const r = await fetch('api/users/' + id + '/password-reset', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}' });
+    const d = await r.json().catch(() => ({}));
+    setStatus('userRoleStatus', r.ok ? 'ok' : 'warn', r.ok ? ('New password of ' + name + ', shown only now: ' + d.temp_password) : (d.error || 'The password was not changed.'));
+  } catch (e) { setStatus('userRoleStatus', 'warn', 'The server did not answer.'); }
 }
 
-// S4f9 -> U13: compaction settings - individual level (K80 2026-10-05:
+// -> compaction settings - individual level (the owner:
 // each agent steers its own handoff, on its own model + key). The server
 // re-checks account status on every save; the hidden card is cosmetic.
 async function loadCompactionCard() {
@@ -4140,7 +4186,17 @@ document.getElementById('tzSaveBtn').onclick = async () => {
   } catch (e) { st.textContent = '✗ network'; }
 };
 loadTasks();
-loadSettings(); loadMemory(); loadSkills(); loadSession(); loadApprovals(); loadSysPrompt(); loadTier0(); loadUserRoles(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadPush(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
+// A label and the field next to it belong together: a tap on the text works, and screen readers name the field.
+function nameFields() {
+  document.querySelectorAll('.row').forEach((row) => {
+    const field = row.querySelectorAll('input:not([type=hidden]), select, textarea'), label = row.querySelectorAll('label');
+    if (field.length !== 1 || field[0].labels.length || field[0].getAttribute('aria-label')) return;
+    if (label.length === 1 && !label[0].htmlFor && field[0].id) label[0].htmlFor = field[0].id;
+    else if (field[0].placeholder) field[0].setAttribute('aria-label', field[0].placeholder);
+  });
+}
+nameFields(); setTimeout(nameFields, 1500);
+loadSettings(); loadMemory(); loadSkills(); loadSession().then(loadUserRoles); loadApprovals(); loadSysPrompt(); loadTier0(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadPush(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
 </script>
 </body>
 </html>

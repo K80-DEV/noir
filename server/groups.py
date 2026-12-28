@@ -1,6 +1,6 @@
 # Group chats: encryption and the host. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Group chats ----------------------------------------------------------------
+# Group chats ----------------------------------------------------------------
 # Several people and their AIs in one chat, each from their own client. One NOIR hosts the chat: it has a
 # port of its own, which listens only while a group is open. Everybody else (a NOIR server or the app) is a
 # client of that port and runs its own AI, with its own model, tools and rules. The host never gets more
@@ -83,7 +83,7 @@ def _gr_ready():
     return "" if _gr_ssl.HAS_TLSv1_3 else "This Python has no TLS 1.3."
 
 
-# --- Names ---
+# Names ---
 # Everybody in a group has another name, also for the eye: "Kat" and "Кat" would be the same person.
 
 _GR_SAME = str.maketrans("0135|!іıаеосрхуѕјԁӏαορυνικτβηчԛԝ", "olesllliaeocpxysjdlaopuviktbn4qw")
@@ -114,7 +114,7 @@ def _gr_free(db, group, names):
         raise _GrError("This name is taken in the group, or looks like another one. Please choose a different one.")
 
 
-# --- The inner encryption ---
+# The inner encryption ---
 
 def _gr_b64(data):
     return base64.b64encode(data).decode()
@@ -221,7 +221,7 @@ def _gr_receive(body):
     return _gr_seal(s["down"], _GR_DOWN, number, session, json.dumps(answer).encode())
 
 
-# --- The port ---
+# The port ---
 
 class _GrHandler(_gr_server.BaseHTTPRequestHandler):
     """Says nothing about itself: no name, no version, and no difference between a wrong secret and nonsense."""
@@ -270,11 +270,11 @@ class _GrServer(_BoundedHTTPServer):
         self.places, self.places_lock = {}, Lock()
 
     def process_request(self, request, client_address):
-        ip = client_address[0]
+        ip, who = client_address[0], _ip_key(client_address[0])
         with self.places_lock:
-            full = self.places.get(ip, 0) >= 32
+            full = self.places.get(who, 0) >= 32
             if not full:
-                self.places[ip] = self.places.get(ip, 0) + 1
+                self.places[who] = self.places.get(who, 0) + 1
         if full or not _gr_near(ip) and not _gr_internet() or not self._worker_sem.acquire(blocking=False):
             if not full:
                 self.left(ip)
@@ -282,6 +282,7 @@ class _GrServer(_BoundedHTTPServer):
         threading.Thread(target=self.work, args=(request, client_address), daemon=True).start()
 
     def left(self, ip):
+        ip = _ip_key(ip)
         with self.places_lock:
             self.places[ip] -= 1
             if not self.places[ip]:
@@ -390,7 +391,7 @@ def _gr_listen():
     return ""
 
 
-# --- What the host does ---
+# What the host does ---
 
 def _gr_add(db, group, member, kind, name, text, ai_of="", nonce=None):
     seq = db.execute("SELECT coalesce(max(seq),0)+1 FROM group_messages WHERE group_id=?", (group,)).fetchone()[0]

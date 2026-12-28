@@ -1,17 +1,17 @@
 # Certificates. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── F29 R4: Connection & TLS (K80 ruling 2026-09-24 10:12 CDT) ──────────────
+# ─── R4: Connection & TLS ──────────────
 # Machine-wide transport switch, three modes (it is transport, not a per-user
 # preference; stored on the owner settings row via derived DAEMON_OWNER and
 # deliberately kept OFF the /api/settings key whitelist - dedicated /api/tls
 # endpoints own it, owner-only):
-#   proxy    (default) plain HTTP; TLS belongs to whatever fronts us (Caddy/nginx).
-#   local    the daemon serves TLS itself with a locally-generated CA + host cert
+#   proxy (default) plain HTTP; TLS belongs to whatever fronts us (Caddy/nginx).
+#   local the daemon serves TLS itself with a locally-generated CA + host cert
 #            (openssl subprocess; files under state/tls/; keys 0600; CA never
 #            rotates under your fingers - reissue reuses the CA, UI says so).
 #   external user-supplied cert+key paths; the pair is validated BEFORE saving
 #            (fail-closed) and re-checked at boot.
-# HARD RULE (K80): no ACME client is ever written into this daemon. Real
+# HARD RULE: no ACME client is ever written into this daemon. Real
 # certificates are the front's job; help/tls explains Caddy tls internal /
 # certbot / acme.sh instead. Boot never dies on TLS: a missing or unloadable
 # cert in local/external mode logs LOUDLY and the daemon starts plain HTTP -
@@ -22,7 +22,7 @@
 # browser and login dies without a single console error.
 TLS_DIR = STATE / "tls"
 TLS_MODES = ("proxy", "local", "external")
-TLS_SERVED = False            # True only when main() wrapped the live socket
+TLS_SERVED = False            # True only when main wrapped the live socket
 _TLS_RUNTIME = "proxy"        # mode actually in effect since boot
 _TLS_SERVED_CERT = None       # cert path the live socket serves (None = plain)
 _TLS_SERVED_LEAF = None       # its first certificate as PEM text, read when the socket started
@@ -88,7 +88,7 @@ HELP_BODIES["shares"] = """
 </ol>
 <p>The link uses the address in your browser. Your guest has to be able to reach it, so at home or over your VPN if NOIR is not open to the internet.</p>
 <h2>What a guest can do</h2>
-<p>At first only chat. The copy gets your persona and the house rules, but not your chats, files or passwords. Your agent knows that it is talking to a guest. <b>What it may do</b> opens more:</p>
+<p>At first only chat. The copy gets your persona and the basic rules of this server, but not your chats, files or passwords. Your agent knows that it is talking to a guest. <b>What it may do</b> opens more:</p>
 <ul>
 <li><b>Tools</b>, one by one, and only those that you have yourself. They work only while the page Guest links is open. A minute after you close it, guests can only chat.</li>
 <li><b>Its own memory.</b> What it learns stays with this link. Under <b>What it has learned</b> you can read the files and copy single ones into your memory.</li>
@@ -231,12 +231,12 @@ def _tls_validate_pair(cert, key):
     return None
 _TLS_HOST_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 def _tls_hostname():
-    """AUDIT/B10: ONE answer to "what is this box called" for the local CA.
+    """ONE answer to "what is this box called" for the local CA.
     The CA's name constraints validated the hostname and fell back to "cairn";
-    the host certificate used the raw gethostname() string. On a box whose
+    the host certificate used the raw gethostname string. On a box whose
     name is not a clean DNS label (an underscore is enough) the two disagreed,
     so every Generate failed its own verify step with advice to delete the CA
-    - which could never help. Short label, strict shape, same fallback the
+    which could never help. Short label, strict shape, same fallback the
     constraints always used (kept as "cairn" so existing CAs stay valid)."""
     try:
         import socket as _b10_sock
@@ -245,14 +245,14 @@ def _tls_hostname():
         hn = ""
     return hn if (hn and _TLS_HOST_RE.match(hn)) else "cairn"
 def _r13_name_constraints(san_extra=""):
-    """T-B13: permitted-name set for the local CA's nameConstraints
+    """Permitted-name set for the local CA's nameConstraints
     extension (critical). This CA is installed as a trust root on user
     devices, so a stolen CA key must not be able to mint certs for public
     names. Permitted: the names the host cert carries (localhost, <host>,
     <host>.local), the .local mDNS suffix, san_extra entries that pass the
     same strict shape checks _tls_generate uses, and the loopback/RFC1918/
     ULA IP ranges. Residual (documented): CAs minted before this fix are
-    unconstrained and are never silently rotated - _tls_status() reports
+    unconstrained and are never silently rotated - _tls_status reports
     ca_constrained=false for them and the TLS page explains the manual
     replacement. ca.key stays 0600 on disk; vault-wrapping it is future."""
     import re as _n13_re
@@ -260,7 +260,7 @@ def _r13_name_constraints(san_extra=""):
     # same strict hostname shape as the 0.6t Y SAN guard: anything odd in
     # san_extra is DROPPED here rather than reaching the openssl ext value.
     _N13_RE = _n13_re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-    hn = _tls_hostname()   # AUDIT/B10: the SAME name _tls_generate puts in the host cert
+    hn = _tls_hostname()   # The SAME name _tls_generate puts in the host cert
     names = {"localhost", hn, hn + ".local"}
     extras = []
     for part in (san_extra or "").split(","):
@@ -286,7 +286,7 @@ def _r13_name_constraints(san_extra=""):
     perm.append("permitted;DNS:.local")
     perm += ["permitted;IP:127.0.0.0/255.0.0.0", "permitted;IP:10.0.0.0/255.0.0.0",
              "permitted;IP:172.16.0.0/255.240.0.0", "permitted;IP:192.168.0.0/255.255.0.0",
-             "permitted;IP:100.64.0.0/255.192.0.0",  # R10-08: CGNAT / Tailscale
+             "permitted;IP:100.64.0.0/255.192.0.0",  # CGNAT / Tailscale
              "permitted;DNS:.home.arpa", "permitted;DNS:.internal",
              "permitted;IP:0:0:0:0:0:0:0:1/FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF",
              "permitted;IP:fc00:0:0:0:0:0:0:0/fe00:0:0:0:0:0:0:0"]
@@ -323,18 +323,18 @@ def _tls_generate(san_extra=""):
               "-addext", "nameConstraints=" + _r13_name_constraints(san_extra),
               "-out", ca_crt], "CA self-sign")
         ca_created = True
-    # R10-08: build the new pair beside the live one; it replaces the live
+    # Build the new pair beside the live one; it replaces the live
     # pair only after it validates against THIS CA's frozen name constraints.
     host_key_live, host_crt_live = host_key, host_crt
     host_key, host_crt = host_key + ".new", host_crt + ".new"
     _run(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", host_key], "host keygen")
     os.chmod(host_key, 0o600)
-    hn = _tls_hostname()   # AUDIT/B10: validated; identical to the CA constraint name
+    hn = _tls_hostname()   # Validated; identical to the CA constraint name
     sans = ["DNS:localhost", "DNS:" + hn, "DNS:" + hn + ".local", "IP:127.0.0.1"]
     import ipaddress as _r4_ip
     import re as _r4_re
-    # 0.6t Y (audit round 7): SAN entries land verbatim in an openssl ext file;
-    # strip() only trims ENDS, so a CR/LF/TAB in the MIDDLE of an entry could
+    # 0.6t Y: SAN entries land verbatim in an openssl ext file;
+    # strip only trims ENDS, so a CR/LF/TAB in the MIDDLE of an entry could
     # smuggle extra openssl config lines (e.g. basicConstraints=CA:TRUE).
     # Control chars refused outright; DNS entries must match strict hostname.
     _Y_HOSTNAME_RE = _r4_re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
@@ -398,7 +398,7 @@ def _tls_status():
     restart_required = (_TLS_RUNTIME != m) or (TLS_SERVED != (apair[0] is not None)) or (apair[0] is not None and apair[0] != _TLS_SERVED_CERT)
     env_lock = os.environ.get("NOIR_TLS_MODE", "").strip() or None
     cpath, kpath = _tls_ext_paths()
-    # T-B13: is the on-disk CA name-constrained? None = cannot tell (no CA
+    # Is the on-disk CA name-constrained? None = cannot tell (no CA
     # or openssl unreadable); False = pre-T-B13 unconstrained CA - residual:
     # replace it manually, the daemon never rotates the CA silently.
     ca_constrained = None
@@ -417,7 +417,7 @@ def _tls_status():
             "restart_required": bool(restart_required), "env_lock": env_lock,
             "app_proxy": _mobile_sync_proxy_for_all()}
 def _host_is_loopback(h):
-    # H08: the maintenance-door test. "localhost", empty, 127/8 and ::1 pass;
+    # The maintenance-door test. "localhost", empty, 127/8 and ::1 pass;
     # 0.0.0.0 explicitly does NOT (bind-all is reachable from the wire).
     h = (h or "").strip().strip("[]")
     if h in ("", "localhost"):
@@ -428,11 +428,11 @@ def _host_is_loopback(h):
     except ValueError:
         return False
 def _v18_transport_stance(bind_host, tls_served):
-    """V18: plaintext HTTP on a non-loopback bind is a DELIBERATE insecure-LAN
+    """Plaintext HTTP on a non-loopback bind is a DELIBERATE insecure-LAN
     stance, never a silent one. The first-setup flow intentionally survives
     plain HTTP (getting in must never require trusting a stranger's
     certificate), so this warns prominently instead of refusing to boot -
-    the TLS-mode fail-closed (the H08 posture above) still refuses plaintext
+    the TLS-mode fail-closed still refuses plaintext
     non-loopback whenever TLS IS configured. Returns the warning string, or
     None when the bind needs no warning."""
     if tls_served or _host_is_loopback(bind_host):
@@ -446,8 +446,8 @@ def _v18_transport_stance(bind_host, tls_served):
                " Put TLS in front (/help/tls), bind NOIR_HOST=127.0.0.1, or "
                "set NOIR_ALLOW_INSECURE_LAN=1 to run plain-on-LAN knowingly."))
 def _tls_wire(server):
-    """H08: TLS wiring with fail-closed semantics. Returns True when TLS will be
-    served (T-A3: per-connection wrap - the listener itself stays plain and
+    """TLS wiring with fail-closed semantics. Returns True when TLS will be
+    served (per-connection wrap - the listener itself stays plain and
     _tls_ctx is set on the server for _BoundedHTTPServer._worker to use). Raises RuntimeError BEFORE the socket serves when a
     TLS mode cannot deliver TLS on a non-loopback bind - the address that was
     HTTPS yesterday must never be HTTP today."""
@@ -458,7 +458,7 @@ def _tls_wire(server):
         return False
     if _cert:
         try:
-            # T-A3: do NOT wrap the listener. load_cert_chain still runs here,
+            # Do NOT wrap the listener. load_cert_chain still runs here,
             # so a bad pair raises at boot and fail-closed is unchanged; each
             # accepted connection is wrapped per-worker instead, which is what
             # keeps one idle TCP conn from freezing the whole accept loop.
@@ -488,4 +488,3 @@ def _tls_wire(server):
             % (_TLS_RUNTIME, HOST, PORT))
     log.error("TLS: mode=%s but no usable cert+key pair exists - PLAIN on LOOPBACK ONLY (maintenance door); generate the local CA or save an existing pair", _TLS_RUNTIME)
     return False
-# HA-BEGIN

@@ -1,24 +1,24 @@
 # Loops and long tasks. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# U44: conversation LOOPS. An owner starts a loop on ONE conversation; every
+# Conversation LOOPS. An owner starts a loop on ONE conversation; every
 # interval the daemon posts a labeled turn INTO THAT CONVERSATION and runs it
-# as a real agent turn (blocks included, so U42 chronology replays). NOT F18
+# as a real agent turn. NOT
 # tasks: those are cron/minute-latched and admin/owner-managed; loops are
 # epoch-interval (10s..7d), conversation-scoped, and owner-of-the-chat run
 # them. The tick rides the f18-scheduler thread (one daemon thread, already
-# fenced); cycles run on the F18 worker pool — the lease fences a busy loop,
+# fenced); cycles run on the worker pool — the lease fences a busy loop,
 # so the pools may be shared. Claim-before-effect: the claim advances
 # next_fire + cycles_done + takes the lease, so a crash cannot refire a
 # cycle, and a lost result only expires the lease (the cycle stays spent —
-# identical philosophy to F18/V16).
+# identical philosophy to ).
 U44_MIN_INTERVAL = 10          # seconds (spec floor)
 U44_MAX_INTERVAL = 604800      # seconds = 7 days (spec ceiling)
 U44_MAX_CYCLES = 100           # per-loop sanity ceiling (matches the client)
 U44_MAX_LOOPS = 20             # active loops per account
 U44_LEASE_SECS = 1800          # one agent turn with a tool chain can be long
 U44_PROMPT_CHARS = 4000        # same prompt budget as a scheduled task
-import threading as _u44_threading  # block owns its import (F4 threading scar)
+import threading as _u44_threading  # block owns its import
 _u44_pool = None               # armed = _f18_pool; None = serial (unit tests)
 _u44_inflight = set()
 _u44_inflight_lock = _u44_threading.Lock()
@@ -42,7 +42,7 @@ def _u44_ensure(db):
         if name not in have:
             db.execute("ALTER TABLE loops ADD COLUMN %s %s" % (name, kind))
 
-# --- Long tasks -----------------------------------------------------------------
+# Long tasks -----------------------------------------------------------------
 # A loop with a goal: one step follows the other until the AI says that it is done. One answer has
 # an end (the output limit, a full context, a restart); a step ends there and the next one goes on
 # from the notes that the AI keeps in the row, outside of the chat.
@@ -97,7 +97,7 @@ def _long_tool(args, username, conv_id):
             "Started. Now end your turn with one short sentence; the first step begins right after it."
     if status not in ("working", "done", "blocked"):
         return "Error: status must be start, working, done or blocked."
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         row = db.execute("SELECT id, notes FROM loops WHERE conv_id=? AND owner=? AND status='active' AND goal IS NOT NULL",
                          (conv, username)).fetchone()
@@ -122,7 +122,7 @@ def _long_tool(args, username, conv_id):
 
 def _long_close(lid, status, why, username, conv):
     status = "done" if status == "done" else "paused"
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         got = db.execute("UPDATE loops SET status=?, why=?, next_fire=0, lease_until=NULL WHERE id=? AND status='active'",
                          (status, why[:1000], lid))
         steps = db.execute("SELECT cycles_done FROM loops WHERE id=?", (lid,)).fetchone()
@@ -147,7 +147,7 @@ def _long_start(username, body):
     except (TypeError, ValueError, OverflowError):
         return 400, {"error": "max_steps must be between 1 and %d, and hours between 1 and %d" % (LONG_STEPS_MAX, LONG_HOURS_MAX)}
     now = time.time()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         row = db.execute("SELECT user_id FROM conversations WHERE id=?", (conv,)).fetchone()
         if row is None or row[0] != username:
@@ -185,7 +185,7 @@ def _long_start(username, body):
 def _long_after(L, ok, res):
     """What follows on a step: the next one, a pause or the end."""
     said, now = _long_said.pop(L["id"], None) or {}, time.time()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.row_factory = sqlite3.Row
         row = db.execute("SELECT * FROM loops WHERE id=? AND lease_token=? AND status='active'", (L["id"], L["lease_token"])).fetchone()
         if row is None:
@@ -242,7 +242,7 @@ def _long_boot():
     """After a restart the step that was cut off is not waited for."""
     if _ha_on() and not _ha_active():
         return
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         db.execute("UPDATE loops SET lease_until=NULL, next_fire=MIN(next_fire, ?) WHERE goal IS NOT NULL AND status='active' AND lease_until IS NOT NULL",
                    (time.time() + 20,))
@@ -251,7 +251,7 @@ def _long_boot():
 def _long_working():
     """True while a long task runs that began less than a day ago."""
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _u44_ensure(db)
             return db.execute("SELECT 1 FROM loops WHERE goal IS NOT NULL AND status='active' AND created_at>?",
                               (time.time() - _F20_JOB_AGE,)).fetchone() is not None
@@ -259,7 +259,7 @@ def _long_working():
         return False
 
 def _u44_record(loop_id, lease_token, ok, res, when=None):
-    """Record a finished cycle. V16 lease-token discipline: the update rides
+    """Record a finished cycle. lease-token discipline: the update rides
     the claim's token, so a record that lands after the lease expired can
     never stomp a newer fire's state. A LANDED record releases the lease —
     the lease means 'a worker may still be running', not 'wait until expiry'
@@ -269,7 +269,7 @@ def _u44_record(loop_id, lease_token, ok, res, when=None):
     a late cycle result — the whole record is dropped)."""
     close = 1 if (res or "").startswith("conversation is gone") else 0
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _u44_ensure(db)
             db.execute(
                 "UPDATE loops SET last_fire=?, last_result=?, lease_until=NULL,"
@@ -281,13 +281,13 @@ def _u44_record(loop_id, lease_token, ok, res, when=None):
                  close, loop_id, lease_token))
             db.commit()
     except Exception:
-        log.exception("U44: cycle record failed (loop %s; lease expiry self-heals)", loop_id)
+        log.exception("cycle record failed (loop %s; lease expiry self-heals)", loop_id)
 
 def _u44_cycle(L):
     """One loop cycle = a real agent turn IN THE LOOP'S CONVERSATION. Returns
     (ok, result_str). NEVER raises. Unlike _f18_task_turn the conversation
     MUST exist (a loop is bound to a chat, it never silently spawns one) and
-    the turn carries U42 blocks. Label carries the cycle number as posted, so
+    the turn carries blocks. Label carries the cycle number as posted, so
     history shows exactly which cycle spoke."""
     owner = L["owner"]; conv_id = L["conv_id"]
     # claim-before-fire already advanced cycles_done, so the row value at
@@ -295,7 +295,7 @@ def _u44_cycle(L):
     cyc = max(1, int(L["cycles_done"] or 1)); mx = L["max_cycles"]
     now = time.time()
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT id FROM conversations WHERE id=? AND user_id=?",
                              (conv_id, owner)).fetchone()
             if row is None:
@@ -310,14 +310,14 @@ def _u44_cycle(L):
             history = db.execute(
                 "SELECT id, role, content, attachments, stopped FROM messages "
                 "WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL "
-                "AND length(trim(content)) > 0 ORDER BY ts, rowid",  # F28/C1 + U37a
+                "AND length(trim(content)) > 0 ORDER BY ts, rowid",
                 (conv_id,)).fetchall()
             db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
             db.commit()
         cfg, err = model_config(owner, override=_f21_conv_override(conv_id))
         if cfg is None:
             return False, "model unavailable: " + (err or "?")
-        # Same fences as a scheduled task (P1-A/C1 + P1-C/F7): the cycle runs
+        # Same fences as a scheduled task: the cycle runs
         # at the OWNER's privilege on an ACTIVE account, or it talks to no
         # tools at all. A loop never mints power its owner lacks.
         _tu = registry_get_user(owner)
@@ -337,7 +337,7 @@ def _u44_cycle(L):
         def _sink(ev_type, data):
             if ev_type == "error":
                 errs.append(str(data)[:200])
-        # U42 recorder: hand-built rec (never registered in _STREAMS — v1
+        # Recorder: hand-built rec (never registered in _STREAMS — v1
         # loops do not live-stream, the pill polls) so the cycle persists
         # real chronology. Dispatch still takes _SSE_LOCK = correct.
         rec = {"content": [], "reasoning": [], "tools": [], "listeners": [],
@@ -360,7 +360,7 @@ def _u44_cycle(L):
                 blocks_json = json.dumps(_bl)
         except Exception:
             blocks_json = None
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             if text or L.get("goal") and tool_log:
                 db.execute(
                     "INSERT INTO messages (id, conv_id, role, content, reasoning,"
@@ -385,7 +385,7 @@ def _u44_cycle(L):
     except SpendingLimit as e:
         return False, str(e)
     except Exception as e:
-        log.exception("U44: loop cycle failed")
+        log.exception("loop cycle failed")
         return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180]
 
 def _u44_tick(now=None):
@@ -394,7 +394,7 @@ def _u44_tick(now=None):
     claimed at most once per instant; the lease holds while a cycle runs."""
     now_e = time.time() if now is None else float(now)
     due = []
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         cols = ("id", "owner", "name", "conv_id", "prompt", "interval_secs",
                 "max_cycles", "cycles_done", "next_fire", "status", "created_at", "goal", "notes", "ends")
@@ -422,7 +422,7 @@ def _u44_tick(now=None):
                     continue   # a live cycle of THIS loop suppresses refire
             _tou = registry_get_user(L["owner"])
             if not _tou or _tou["status"] != "active":
-                continue       # F7: a non-active account's agent stops talking
+                continue       # A non-active account's agent stops talking
             token = str(uuid.uuid4())
             iv = max(int(L["interval_secs"] or U44_MIN_INTERVAL), U44_MIN_INTERVAL)
             cur = db.execute(
@@ -467,7 +467,7 @@ def _u44_tick(now=None):
             try:
                 ok, res = _u44_cycle(_L)
             except Exception:
-                log.exception("U44: cycle worker failed")
+                log.exception("cycle worker failed")
                 ok, res = False, "worker crashed"
             finally:
                 with _u44_inflight_lock:
@@ -479,25 +479,25 @@ def _u44_tick(now=None):
         except Exception:
             with _u44_inflight_lock:
                 _u44_inflight.discard(L["id"])
-            log.exception("U44 submit failed; lease expires, cycle stays spent (recoverable)")
+            log.exception("submit failed; lease expires, cycle stays spent (recoverable)")
     return fired
 
 def _u44_start(pool):
-    """Called from _f18_start() on the success path ONLY: loops ride the
+    """Called from _f18_start on the success path ONLY: loops ride the
     f18-scheduler thread, so if that thread dies loops die with it and say
     so — no half-armed engine."""
     global _u44_pool
     _u44_pool = pool
     try:
         _long_boot()
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _u44_ensure(db)
             db.commit()
-        log.info("U44 loop scheduler armed (tick rides f18-scheduler,"
+        log.info("loop scheduler armed (tick rides f18-scheduler,"
                  " pool=%s)", "shared-f18" if pool is not None else "serial")
     except Exception:
         _u44_pool = None
-        log.exception("U44 loops failed to arm - loops will NOT fire (tasks unaffected)")
+        log.exception("loops failed to arm - loops will NOT fire (tasks unaffected)")
 
 # ── API (route elifs call these with the handler) ────────────────────────
 def _u44_guard(h):
@@ -512,7 +512,7 @@ def _u44_guard(h):
     return u
 
 def _u44_api_get(h):
-    # U45 (PATCH62): thin adapter over _u45_get_core - same codes/messages.
+    # Thin adapter over _u45_get_core - same codes/messages.
     u = _u44_guard(h)
     if u is None:
         return
@@ -526,7 +526,7 @@ def _u44_api_get(h):
     code, payload = _u45_get_core(u["username"], conv)
     h._json(code, payload)
 def _u44_api_start(h):
-    # U45 (PATCH62): thin adapter over the cores - same codes/messages.
+    # Thin adapter over the cores - same codes/messages.
     u = _u44_guard(h)
     if u is None:
         return
@@ -541,15 +541,9 @@ def _u44_api_start(h):
     else:
         code, payload = _u45_start_core(u["username"], body)
     h._json(code, payload)
-# U44-END
-# U45-BEGIN
 # ---------------------------------------------------------------------------
-# U45 (PATCH62, K80 blanket parity greenlight 2026-10-09): agent-facing loop
-# tools. Agora's agent can start/stop/inspect its own loops; until now the
-# U44 engine was UI-only. The proven _u44_api_* validation now lives in the
-# PURE CORES below (identical codes and messages - the REST handlers became
-# thin adapters, re-proven every run by the u44-http suite), and three agent
-# tools ride the same cores: start_loop / stop_loop / list_loops.
+# Tools with which the agent starts, stops and lists its own loops. The checks are the plain functions
+# below, and the REST handlers use the same ones: start_loop / stop_loop / list_loops.
 # Fences unchanged: loop owner = conversation user_id = the principal running
 # the turn (share principals fail that match by construction); the cycle then
 # runs on the conversation owner's model/tools via the same scheduler tick.
@@ -577,7 +571,7 @@ def _u45_start_core(username, body):
     if len(prompt) > U44_PROMPT_CHARS:
         return 400, {"error": "prompt too long (max %d chars)" % U44_PROMPT_CHARS}
     now_e = time.time()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         crow = db.execute("SELECT user_id FROM conversations WHERE id=?", (conv,)).fetchone()
         if crow is None:
@@ -610,7 +604,7 @@ def _u45_stop_core(username, conv):
     conv = str(conv or "").strip()
     if not conv:
         return 400, {"error": "conv_id required"}
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         ids = [row[0] for row in db.execute("SELECT id FROM loops WHERE conv_id=? AND owner=? AND goal IS NOT NULL"
                                             " AND status IN ('active','paused')", (conv, username))]
@@ -627,7 +621,7 @@ def _u45_stop_core(username, conv):
     log_event(username, "loop.stop", conv_id=conv)
     return 200, {"ok": True, "stopped": cur.rowcount}
 def _u45_get_core(username, conv):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.row_factory = sqlite3.Row
         _u44_ensure(db)
         rows = db.execute(
@@ -644,7 +638,7 @@ def _u45_get_core(username, conv):
         out.append(d)
     return 200, {"loops": out, "now": time.time()}
 def _u45_loop_tool(name, args, username, conv_id):
-    """Agent tool front for the U44 engine (Agora parity). Every failure
+    """Agent tool front for the engine (same as in the app). Every failure
     returns a clean string - the turn survives, the fence stays shut."""
     if not username:
         return "Error: loop tools need a signed-in principal"
@@ -665,5 +659,3 @@ def _u45_loop_tool(name, args, username, conv_id):
     if code >= 400:
         return "Error (HTTP %d): %s" % (code, payload.get("error", "failed"))
     return json.dumps(payload, separators=(",", ":"))
-# U45-END
-# F22-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)

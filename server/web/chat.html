@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" id="themeColor" content="#05070d">
-<base href="/mara/">
+<base href="/noir/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem('cairn-theme')||'neon';if(localStorage.getItem('cairn-side-off'))document.documentElement.classList.add('side-off');if(localStorage.getItem('cairn-side-right'))document.documentElement.classList.add('side-right');}catch(e){}</script>
 <title>NOIR</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -86,7 +86,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .convpill.show{display:inline-flex}
 .convpill .cpt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;color:var(--text);font-weight:700;font-size:13px}
 .convpill .ctxmeter{margin-left:0;opacity:.8}
-/* PATCH61/U44: loop status pill (Agora parity) */
+/* Loop status pill (same as in the app) */
 .looppill{display:none;align-items:center;gap:8px;width:fit-content;max-width:100%;margin:0 auto 6px;padding:5px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg);font-size:12px;color:var(--text)}
 .looppill.show{display:flex}
 .lpico{opacity:.85}
@@ -101,7 +101,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .queuebar[hidden]{display:none}
 .chat-col{width:100%;max-width:820px;margin:0 auto;display:flex;flex-direction:column;gap:10px}
 .msg{max-width:88%;padding:10px 14px;border-radius:14px;line-height:1.55;font-size:15px;white-space:pre-wrap;word-wrap:break-word;animation:msgin .18s ease}
-/* U18 markdown in chat bubbles (renderer builds these nodes only) */
+/* Markdown in chat bubbles (renderer builds these nodes only) */
 .msg h1,.msg h2,.msg h3,.msg h4,.msg h5,.msg h6{margin:.55em 0 .35em;line-height:1.3;font-weight:700}
 .msg h1{font-size:1.35em}
 .msg h2{font-size:1.25em}
@@ -127,7 +127,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .thoughts[open] summary::after{transform:rotate(270deg)}
 .thoughts summary::-webkit-details-marker{display:none}
 .thoughts-body{font-size:12.5px;color:var(--dim);white-space:pre-wrap;word-wrap:break-word;max-height:280px;overflow-y:auto;margin-top:4px;line-height:1.5}
-.toolrow{align-self:stretch;display:flex;flex-direction:column;gap:6px;max-width:94%}.ctxout{transition:opacity .24s}body.rollout .ctxout{opacity:.38}  /* PATCH50/U33: opt-in, Agora parity .38/.24s */
+.toolrow{align-self:stretch;display:flex;flex-direction:column;gap:6px;max-width:94%}.ctxout{transition:opacity .24s}body.rollout .ctxout{opacity:.38}  /* Opt-in, same as in the app .38/.24s */
 .thinkcard{align-self:stretch;max-width:94%;border:1px solid var(--border);border-radius:12px;padding:9px 13px;background:var(--surface);display:flex;gap:9px;align-items:center;cursor:pointer;min-height:30px;box-sizing:border-box}
 .thinkcard .tlogo{flex:none;width:16px;height:16px;display:inline-flex}
 .thinkcard .tcname{font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap}
@@ -229,11 +229,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 /* ── composer ────────────────────────────── */
 .composer{background:var(--surface);border-top:1px solid var(--border);padding:8px 10px calc(8px + env(safe-area-inset-bottom));z-index:20;position:relative}
 .composer-col{max-width:820px;margin:0 auto;display:flex;align-items:flex-end;flex-wrap:wrap;gap:8px}
-#chatModelBar{flex:1;min-width:0}  /* PATCH51/U34: was inline flex:1;1 - same value, now overridable in expanded sheet */
+#chatModelBar{flex:1;min-width:0}  /* Was inline flex:1;1 - same value, now overridable in expanded sheet */
 .composer.grabbable{padding-top:14px}
 .composer.grabbable::before{content:'';position:absolute;top:4px;left:50%;transform:translateX(-50%);width:44px;height:5px;border-radius:3px;background:var(--dim);opacity:.5;pointer-events:none}
 .composer.expanded{position:fixed;inset:0;z-index:96;padding-top:calc(14px + env(safe-area-inset-top));display:flex;flex-direction:column;animation:expin .22s cubic-bezier(.22,.9,.28,1)}
-.composer.expanded .composer-col{flex:1;width:100%;display:grid;grid-template-rows:1fr auto auto;grid-template-columns:auto auto 1fr auto auto;min-height:0;overflow-y:auto}  /* PATCH52/U35: column->grid so icons share the bottom row (K80 20:49 'shitty almost') */
+.composer.expanded .composer-col{flex:1;width:100%;display:grid;grid-template-rows:1fr auto auto;grid-template-columns:auto auto 1fr auto auto;min-height:0;overflow-y:auto}  /* Column->grid so icons share the bottom row */
 .composer.expanded #msgInput{grid-row:1;grid-column:1/-1;max-height:none;height:100%!important;min-height:120px;width:100%}
 .composer.expanded #chatModelBar{grid-row:2;grid-column:1/-1;max-width:100%}
 .composer.expanded #attachBtn{grid-row:3;grid-column:1}
@@ -267,7 +267,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .send-btn.is-stopping .stop-ico{display:block}
 .send-btn.is-stopping{animation:stoppulse 1.4s ease-in-out infinite}
 @keyframes stoppulse{0%,100%{box-shadow:0 0 6px var(--glow)}50%{box-shadow:0 0 16px var(--glow)}}
-/* ── attachment chips (P3.2) ─────────────── */
+/* ── attachment chips ─────────────── */
 .attach-chips{display:flex;gap:8px;flex-wrap:wrap;max-width:820px;margin:0 auto 8px;padding:0 2px}
 .attach-chips:empty{display:none}
 .atchip{display:inline-flex;align-items:center;gap:8px;background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:5px 8px 5px 6px;font-size:12.5px;color:var(--text);max-width:230px;animation:msgin .15s ease}
@@ -465,9 +465,9 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
       <p class="empty-title">What are we building?</p>
       <p class="empty-hint">Ask anything. Your agent can use its tools and remembers what matters to you.</p>
       <div class="chips">
-        <button class="chip" data-q="Status of the house?">Status of the house?</button>
+        <button class="chip" data-q="What can you do for me?">What can you do for me?</button>
         <button class="chip" data-q="What did we get done today?">What did we get done today?</button>
-        <button class="chip" data-q="What's next on the build?">What's next on the build?</button>
+        <button class="chip" data-q="Help me plan my week.">Help me plan my week.</button>
       </div>
     </div>
     <button id="jumpBottom" class="jumpbtn" hidden aria-label="Jump to bottom">↓</button>
@@ -490,7 +490,7 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
   </div>
   <div id="qsPop" class="cpop" hidden style="left:52px">
     <div class="cpop-head">Tools for your next messages</div>
-    <!-- U-PARK (K80 2026-10-04): Thinking toggle hidden pending a semantics
+    <!-- U-PARK: Thinking toggle hidden pending a semantics
          discussion (hide vs. actually suppress reasoning). Server off_think
          path stays in the daemon, dormant: no client ever sends off_think. -->
     <button id="qsWeb" class="cpop-item"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>Web Search<span class="qsw">on</span></button>
@@ -511,7 +511,7 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
     <div id="chatModelBar"><span id="chatModelLabel" role="button" tabindex="0" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><button id="chatModelEdit" type="button" hidden title="Change the model for this chat">model</button><span id="chatModelNote" hidden><select id="cmProv" style="max-width:150px;font-size:12px"></select><input id="cmModel" list="cmModelList" placeholder="model id (blank = provider default)" style="max-width:230px;font-size:12px" autocomplete="off"><datalist id="cmModelList"></datalist><button id="cmApply" class="btn" style="padding:0 8px;height:22px;font-size:12px">Apply</button><button id="cmDefault" class="btn" style="padding:0 8px;height:22px;font-size:12px" title="Use it for all chats without a model of their own">Use it everywhere</button><span id="cmChips" style="display:flex;gap:4px;flex-wrap:wrap;width:100%"></span><span id="cmHits" style="display:flex;gap:4px;flex-wrap:wrap;width:100%"></span></span></div>
     <input type="file" id="filePick" multiple hidden>
     <input type="file" id="camPick" accept="image/*" capture="environment" hidden>
-    <textarea id="msgInput" rows="1" placeholder="Message your agent..." autocomplete="off"></textarea>
+    <textarea id="msgInput" rows="1" placeholder="Message your agent..." aria-label="Message" autocomplete="off"></textarea>
     <button id="cmpExpand" class="icon-btn" title="Expand composer" aria-label="Expand composer">
       <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
     </button>
@@ -555,7 +555,7 @@ let streaming = false;
 const $ = (id) => document.getElementById(id);
 const menuBtn = $('menuBtn'), drawer = $('drawer'), backdrop = $('backdrop');
 const convList = $('convList'), newChatBtn = $('newChatBtn');
-/* U5: drawer title filter (client-side; scheduled Tasks live in Settings). */
+/* Drawer title filter (client-side; scheduled Tasks live in Settings). */
 var msgResTimer = null, msgResSeq = 0;
 let convQuery = '', convLimit = 100, convSeq = 0;
 let convFilterTimer = null;
@@ -563,16 +563,16 @@ $('convFilter').addEventListener('input', function () {
   convQuery = String(this.value || '').trim().toLowerCase();
   clearTimeout(convFilterTimer);
   convFilterTimer = setTimeout(loadConversations, 150);
-  // patch35: same box now also searches message bodies (debounced a touch
+  // same box now also searches message bodies (debounced a touch
   // longer so typing doesn't spam the endpoint).
   clearTimeout(msgResTimer);
   if (convQuery.length >= 2) { msgResTimer = setTimeout(function () { msgSearch(convQuery); }, 320); }
   else { srClear(); }
 });
-/* ── patch35 (W3 gap audit, K80 2026-10-06): message full-text search ──
+/* message full-text search
    Title matches come from api/conversations?q= through loadConversations. Body hits render under #msgResults from api/search, which is
    scoped server-side exactly like the conversation list. XSS-safe by
-   construction: createElement/textContent only (U18 doctrine) — the only
+   construction: createElement/textContent only — the only
    markup produced is a <b> around query matches. Stale-response guarded by
    msgResSeq so a slow fetch can't paint over a newer query. */
 function srClear() {
@@ -620,7 +620,7 @@ async function msgSearch(q) {
 }
 const chatArea = $('chatArea'), chatCol = $('chatCol'), emptyState = $('emptyState');
 const msgInput = $('msgInput'), sendBtn = $('sendBtn');
-// dynbrand (K80 2026-09-28): the brand is the registry agent_name, not a constant.
+// the brand is the registry agent_name, not a constant.
 window.AGENT = 'your agent';
 fetch('api/me', {credentials: 'same-origin'}).then(function(r){ return r.json(); }).then(function(j){
   if (j && j.authenticated && j.agent_name) {
@@ -636,14 +636,14 @@ fetch('api/me', {credentials: 'same-origin'}).then(function(r){ return r.json();
     document.querySelector('.composer').prepend(note);
   }
 }).catch(function(){});
-// F21: per-chat provider/model switcher (K80 2026-09-23). Overrides live
+// Per-chat provider/model switcher. Overrides live
 // server-side per conversation; keys NEVER ride here - only provider ids
 // and model ids. A provider without your key behaves exactly like the
 // account default without a key: the 503 error card points at Settings.
 const f21Convs = new Map();
 let f21Acct = { provider: 'featherless', model: '' };
-let f21Saved = [];  // B-21: saved_models from api/settings (ids only, never keys)
-const f21ProvNames = { featherless:'Featherless', openai:'OpenAI', openrouter:'OpenRouter', gemini:'Gemini', anthropic:'Anthropic', groq:'Groq', mistral:'Mistral', together:'Together', chutes:'Chutes', custom:'Custom' };
+let f21Saved = [];  // saved_models from api/settings (ids only, never keys)
+const f21ProvNames = { featherless:'Featherless', openai:'OpenAI', openrouter:'OpenRouter', gemini:'Gemini', anthropic:'Anthropic', groq:'Groq', mistral:'Mistral', together:'Together', chutes:'Chutes', deepseek:'DeepSeek', qwen:'Qwen', opencode:'OpenCode Go', custom:'Custom' };
 function f21Parse(raw) { if (!raw) return null; try { const o = JSON.parse(raw); return (o && typeof o === 'object') ? o : null; } catch (e) { return null; } }
 function f21Label() {
   const lab = $('chatModelLabel'); if (!lab) return;
@@ -655,7 +655,7 @@ function f21Label() {
   lab.title = (own ? 'Only this chat: ' : 'Your usual model: ') + (f21ProvNames[prov] || prov) + (model ? ', ' + model : '');
 }
 async function f21Init() {
-  try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Saved = Array.isArray(s.saved_models) ? s.saved_models : []; } } catch (e) {}
+  try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); if (s.web_face) faceKnown(); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Saved = Array.isArray(s.saved_models) ? s.saved_models : []; } } catch (e) {}
   const sel = $('cmProv');
   if (sel && !sel.options.length) {
     const d = document.createElement('option'); d.value = ''; d.textContent = 'account default'; sel.appendChild(d);
@@ -670,7 +670,7 @@ function f21ChipName(m) {
   return id.length > 30 ? id.slice(0, 14) + '…' + id.slice(-12) : id;
 }
 function cmSuggest() {
-  // B-21: chips + datalist from the user's own saved models. Chips render
+  // Chips + datalist from the user's own saved models. Chips render
   // on every phone (datalist is unreliable on mobile Safari); neither ever
   // suggests anything the user did not save themselves.
   const dl = $('cmModelList'), chips = $('cmChips');
@@ -703,9 +703,9 @@ function cmSuggest() {
   }
 }
 if ($('cmProv')) $('cmProv').addEventListener('change', cmSuggest);
-// B-24: type-to-find across the provider's FULL catalog (server-side search
+// Type-to-find across the provider's FULL catalog (server-side search
 // of the cached id list). Datalist plus tappable hit-chips, because mobile
-// Safari treats datalist as decoration (B-21 scar).
+// Safari treats datalist as decoration.
 let cmSearchSeq = 0, cmSearchTimer = null;
 function cmHitsRender(list) {
   const box = $('cmHits'); if (!box) return;
@@ -805,10 +805,35 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawe
    How each feeling bends it comes from the app, so both look alike. */
 const FEEL = {"calm":[{},""],"happy":[{"smile":1.0,"raised":0.3,"hop":0.4},""],"amused":[{"smile":1.0,"raised":0.5,"tilt":5.0,"eyes":0.35,"hop":0.5,"shake":0.3},""],"excited":[{"smile":1.0,"raised":0.8,"hop":1.0},"SPARKS"],"celebrating":[{"smile":1.0,"raised":0.6,"tilt":-4.0,"hop":1.0,"shake":0.4},"CONFETTI"],"proud":[{"smile":0.8,"brow":0.3,"tilt":-5.0,"eyes":0.8,"nod":0.5},"SPARKS"],"confident":[{"smile":0.7,"brow":0.5,"arch":0.7,"tilt":-3.0,"eyes":0.75,"nod":0.4},""],"loving":[{"smile":1.0,"raised":0.2,"tilt":6.0,"eyes":0.75,"blush":1.0},"HEARTS"],"grateful":[{"smile":0.8,"brow":-0.4,"tilt":4.0,"eyes":0.1,"blush":0.5,"nod":0.6},""],"playful":[{"smile":1.0,"raised":0.3,"tilt":6.0,"wink":1.0,"hop":0.5},""],"mischievous":[{"smile":1.0,"brow":0.9,"tilt":5.0,"eyes":0.7,"nod":0.3},""],"musical":[{"smile":0.8,"tilt":6.0,"eyes":0.15,"hop":0.4,"shake":0.6},"NOTES"],"hopeful":[{"smile":0.6,"brow":-0.5,"raised":0.6},"SPARKS"],"relieved":[{"smile":0.6,"brow":-0.4,"eyes":0.1,"nod":0.2},""],"curious":[{"smile":0.2,"raised":0.5,"arch":0.4,"tilt":7.0},"QUESTION"],"thoughtful":[{"brow":0.2,"arch":0.8,"tilt":5.0,"eyes":0.65,"nod":0.2},"DOTS"],"inspired":[{"smile":0.8,"raised":0.9,"hop":0.7},"IDEA"],"focused":[{"smile":-0.1,"brow":0.7,"eyes":0.7,"nod":0.3},""],"determined":[{"smile":0.3,"brow":1.0,"nod":0.8},""],"confused":[{"smile":-0.3,"brow":-0.3,"arch":1.0,"tilt":7.0},"QUESTION"],"skeptical":[{"smile":-0.3,"brow":0.4,"arch":1.0,"tilt":-4.0,"eyes":0.6},""],"surprised":[{"raised":1.0,"hop":0.5},"EXCLAIM"],"shocked":[{"smile":-0.6,"brow":-0.6,"raised":1.0},"EXCLAIM"],"shy":[{"smile":0.4,"brow":-0.6,"tilt":7.0,"eyes":0.65,"blush":1.0},""],"embarrassed":[{"smile":-0.2,"brow":-0.8,"tilt":4.0,"eyes":0.5,"blush":1.0},"SWEAT"],"sympathetic":[{"smile":0.1,"brow":-1.0,"tilt":6.0,"eyes":0.8},""],"nervous":[{"smile":-0.5,"brow":-0.7,"raised":0.2,"shake":0.5},"SWEAT"],"worried":[{"smile":-0.6,"brow":-0.8,"tilt":2.0},"SWEAT"],"scared":[{"smile":-0.8,"brow":-1.0,"raised":0.5,"shake":0.8},"EXCLAIM"],"sad":[{"smile":-1.0,"brow":-1.0,"tilt":5.0,"eyes":0.75,"tear":1.0,"nod":0.2},""],"disappointed":[{"smile":-0.8,"brow":-0.6,"tilt":4.0,"eyes":0.6,"shake":0.3},""],"tired":[{"smile":-0.2,"brow":-0.3,"tilt":6.0,"eyes":0.3},"SLEEP"],"bored":[{"smile":-0.3,"tilt":7.0,"eyes":0.5},"DOTS"],"annoyed":[{"smile":-0.7,"brow":0.8,"eyes":0.8,"shake":0.6},"ANGER"],"angry":[{"smile":-1.0,"brow":1.0,"tilt":-2.0,"shake":0.3},"ANGER"]};
 const SIGNS = { HEARTS: '♥', SPARKS: '✦', CONFETTI: '✶', NOTES: '♪', IDEA: '✺', QUESTION: '?', EXCLAIM: '!', SWEAT: '💧', ANGER: '✹', SLEEP: 'z', DOTS: '…' };
-const face = { on: false, feel: 'calm', doing: '', talk: 0, now: null, blink: 0, next: 2 };
+const face = { on: false, known: false, feel: 'calm', doing: '', talk: 0, now: null, blink: 0, next: 2 };
 function faceFeel(raw) {
-  const all = String(raw).match(/\[face:\s*[\p{L}_ -]{1,30}\]/giu); if (!all) return;
-  const name = all[all.length - 1].slice(6, -1).trim().toLowerCase(); face.feel = FEEL[name] ? name : 'calm';
+  let last; faceMarks(String(raw), n => { last = n; }); if (last) face.feel = FEEL[last] ? last : 'calm';
+}
+// Models are not exact: "[face: happy]", "**[mood: Happy 😊]**" and "[ happy]" are all marks. Only the name between brackets without
+// a space is one if this AI knows about its face. Code and links stay as they are.
+const FACE_NAME = '(?:' + Object.keys(FEEL).join('|') + ')', FACE_WORD = 'face|feeling|mood|emotion|expression';
+const FACE_MARK = new RegExp('(^|[^\\p{L}\\p{N}\\[\\]!\\\\`])([*_]{0,3})\\[(?:\\s*(?:' + FACE_WORD + ')\\s*[:=-]\\s*(\\p{L}[\\p{L}_ -]{0,29})[^\\p{L}\\p{N}\\[\\]\\n]{0,8}|([\\s:]*)('
+  + FACE_NAME + ')(?:[\\s,&/]+' + FACE_NAME + ')*[^\\p{L}\\p{N}\\[\\]\\n]{0,8})\\]\\2(?![(\\[:])([ \\t]?)', 'giu');
+const FACE_CODE = new RegExp('^`\\[\\s*(?:' + FACE_WORD + ')\\s*[:=-][^`]*\\]`$', 'i');
+function faceMarks(text, found) {
+  if (text.indexOf('[') < 0) return text;
+  if (!face.known && /\[face:/i.test(text)) faceKnown();
+  let first = false;
+  const clean = part => { for (let had; had !== part;) { had = part; part = part.replace(FACE_MARK, (all, before, stars, said, pad, name) => {
+    if (name && !pad && !face.known) return all;
+    if (found) found((said || name).trim().toLowerCase()); return before; }); } return part; };
+  const parts = text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/);
+  const out = parts.map((p, i) => i % 2 ? (FACE_CODE.test(p) ? clean(p.slice(1, -1)) : p) : clean(p)).join('');
+  return out === text ? text : out.replace(/^\s+/, '');
+}
+function faceKnown() { face.known = true; try { localStorage.setItem('cairn-face-known', '1'); } catch (e) {} }
+try { face.known = !!localStorage.getItem('cairn-face-known'); } catch (e) {}
+// What may still become a mark.
+function faceTail(text) {
+  const m = text.match(/[*_]{0,3}\[[^\[\]\n]{0,45}(\][*_]{0,3})?$/); if (!m) return text.length;
+  const said = m[0].replace(/^[*_]*\[[\s:]*/, '').replace(/\][*_]*$/, '').toLowerCase(), word = (said.match(/^\p{L}*/u) || [''])[0];
+  const could = n => word.length === said.length ? n.startsWith(word) : n === word;
+  return FACE_WORD.split('|').some(could) || Object.keys(FEEL).some(could) ? m.index : text.length;
 }
 function faceDo(what) { face.doing = what; if (what === 'talk') face.talk = performance.now(); }
 function facePart(tag, more) { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in more) e.setAttribute(k, more[k]); return e; }
@@ -847,6 +872,7 @@ function faceDraw(ms) {
 }
 function sideTab(which, chosen) {
   const f = which === 'face'; $('drawer').classList.toggle('faced', f); $('tabChats').setAttribute('aria-selected', !f); $('tabFace').setAttribute('aria-selected', f);
+  if (f) faceKnown();
   if (f && !face.on) { $('faceBox').textContent = ''; faceMake($('faceBox')); } else if (!f) face.on = false;
   if (chosen) { try { localStorage.setItem('cairn-side-tab', which); } catch (e) {}
     if (f) fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ web_face: true }) }).catch(() => {}); }
@@ -864,7 +890,7 @@ function relTime(ts) {
   return Math.floor(d / 86400) + 'd ago';
 }
 
-/* PATCH48/U31 (K80 2026-10-07): a service restart makes fetch REJECT
+/* A service restart makes fetch REJECT
    (connection refused). That means "server briefly down", NOT "logged out" -
    sessions live server-side in users.db and survive restarts; only a real
    401 is a logout. Old behavior: the drawer silently emptied during the
@@ -958,7 +984,7 @@ async function loadConversations() {
 function showEmpty() { emptyState.style.display = 'flex'; }
 function hideEmpty() { emptyState.style.display = 'none'; }
 
-/* U18 (K80 GO 2026-10-05): markdown-ish rendering for chat messages.
+/* Markdown-ish rendering for chat messages.
    XSS-safe by construction: message text is parsed by a plain char scanner
    and rebuilt with createElement/textContent only. There is no code path
    where untrusted text reaches an HTML parser (no HTML-string injection
@@ -1181,20 +1207,20 @@ function mdBlocksInto(el, src) {
 }
 // While an answer is written: without the marks, and without what may be the start of one.
 function faceless(el, add) {
-  const had = el.dataset.shown === undefined ? '' : el.dataset.held || '';
-  let text = had + add; faceFeel(text);
-  text = text.replace(/\[face:\s*[\p{L}_ -]{1,30}\][ \t]?/giu, '');
-  const open = text.match(/\[(f(a(c(e(:[^\]\n]{0,31})?)?)?)?)?$/i);
-  el.dataset.held = open ? open[0] : ''; el.dataset.shown = '1';
-  el.textContent += open ? text.slice(0, open.index) : text;
+  const text = faceRaw(el) + add, ready = text.slice(0, faceTail(text));
+  faceFeel(ready); el.faceRaw = text; el.textContent = el.faceShown = faceMarks(ready);
+}
+// The answer as the AI wrote it, with what the page added to it since.
+function faceRaw(el) {
+  const now = el.textContent;
+  return el.faceRaw !== undefined && now.startsWith(el.faceShown) ? el.faceRaw + now.slice(el.faceShown.length) : now;
 }
 function mdInto(el, src) {
   var raw;
-  try { raw = (src === undefined || src === null) ? el.textContent : String(src); } catch (e) { return; }
-  // The app's AI marks its feelings for its face. Here nobody shows them.
-  if (el.dataset.held) { if (src === undefined || src === null) raw += el.dataset.held; el.dataset.held = ''; }
+  try { raw = (src === undefined || src === null) ? faceRaw(el) : String(src); } catch (e) { return; }
+  el.faceRaw = undefined;
   if (!el.classList.contains('user')) faceFeel(raw);
-  if (!el.classList.contains('user')) raw = raw.replace(/\[face:\s*[\p{L}_ -]{1,30}\][ \t]?/giu, '');
+  if (!el.classList.contains('user')) raw = faceMarks(raw);
   try {
     el.textContent = '';
     mdBlocksInto(el, raw);
@@ -1211,7 +1237,7 @@ function addMsgDiv(cls, text) {
   return div;
 }
 
-function addAssistantMsg(text, cont) {  // U42: cont = follow-on block in the same turn
+function addAssistantMsg(text, cont) {  // Cont = follow-on block in the same turn
   const div = document.createElement('div');
   div.className = 'msg assistant';
   if (cont) div.classList.add('cont');
@@ -1252,12 +1278,12 @@ function addAssistantMsg(text, cont) {  // U42: cont = follow-on block in the sa
 }
 
 var ctxBudget = 0;
-/* PATCH43/U27: ONE painter for the top-bar context meter. Agora semantics
-   (K80 ruling): the badge counts THIS conversation's context usage
+/* ONE painter for the top-bar context meter. Agora semantics
+   the badge counts THIS conversation's context usage
    (compaction handoff + live rows); the system prompt is tooltip-only.
    ⚠ fires on the real trigger: conversation + prompt vs the compaction
    point. Shared by conv-load and turn-done so the two can never disagree. */
-var _ctxPoll28 = 0;  // PATCH44/U28: repaint loop while a manual fold is in flight
+var _ctxPoll28 = 0;  // Repaint loop while a manual fold is in flight
 function _paintCtx27(c) {
   if (!c || typeof c.est_tokens !== 'number') return;
   chatCache = c.cache || null;
@@ -1265,7 +1291,7 @@ function _paintCtx27(c) {
   var _job = c.compact_job || null;
   var _fresh = !!(_job && (Date.now() / 1000 - (_job.ts || 0) < 300));
   if (_job && _job.state === 'running') {
-    // PATCH44/U28: the server thread keeps folding even if this tab blinks;
+    // The server thread keeps folding even if this tab blinks;
     // polling the same /api/ctx re-attaches the view after any reload.
     ctxMeter.textContent = '⏳ compacting…';
     ctxMeter.style.color = '#e0a030';
@@ -1289,7 +1315,7 @@ function _refreshCtx27(id) {
   fetch('api/ctx?conv=' + encodeURIComponent(id)).then(function (r) { return r.ok ? r.json() : null; })
     .then(function (c) { if (c && currentConv === id) _paintCtx27(c); }).catch(function () {});
 }
-/* PATCH47/U30 (K80 2026-10-07): one page on open, "Load earlier" prepends
+/* One page on open, "Load earlier" prepends
    the rest on demand. No-param server contract untouched for the export
    builder; here we always send ?limit so we get the cursor object. */
 const PAGE47 = 400;
@@ -1385,7 +1411,7 @@ async function renderMsgs47(id, data, fresh) {
   if (!data.length) { showEmpty(); exportBtn.hidden = true; return; }
   hideEmpty();
   exportBtn.hidden = false;
-  // U10 (patch18): context roll-out visualization. Rows the compactor has
+  // Context roll-out visualization. Rows the compactor has
   // marked are what the agent now sees only through its summary; we dim the
   // prefix they render into. No compaction = no marking = zero change.
   var _ctxCut = null;
@@ -1395,16 +1421,16 @@ async function renderMsgs47(id, data, fresh) {
       const ac = attChipsFor(m);
       if (ac) d.appendChild(ac);
     } else if (m.role === 'assistant') {
-      // patch16: marker-carrying rows render as interleaved cards; unmarked
+      // marker-carrying rows render as interleaved cards; unmarked
       // rows keep the exact legacy order (tools first, then bubble + drawer).
-      // U20 (patch29): tool/thought-only rows (empty content) render too -
+      // Tool/thought-only rows (empty content) render too -
       // imported Agora agent turns are mostly this shape.
       const sessArr = m.reasoning ? String(m.reasoning).split(TSEP16) : [];
       const tlArr = Array.isArray(m.tool_calls) ? m.tool_calls : [];
       if (!m.content && !tlArr.length && !sessArr.length) return;
       const blArr = Array.isArray(m.blocks) && m.blocks.length ? m.blocks : null;
       if (blArr) {
-        // PATCH59/U42 (Agora parity): daemon recorded the true chronology -
+        // (same as in the app): daemon recorded the true chronology -
         // replay it. Text/think/tool in the order they actually streamed.
         let lastB = null;
         blArr.forEach((bx) => {
@@ -1417,7 +1443,7 @@ async function renderMsgs47(id, data, fresh) {
             const tr = tlArr[bx.i];
             const cr = addToolChip(tr.name, fmtToolArgs(tr.arguments), false, tr.arguments);
             cr.addResult(String(tr.result || ''), false);
-            if (tr.file && cr.setFile) cr.setFile(tr.file); // U43
+            if (tr.file && cr.setFile) cr.setFile(tr.file); 
           }
         });
         const _acB = attChipsFor(m);
@@ -1439,7 +1465,7 @@ async function renderMsgs47(id, data, fresh) {
             if ((typeof t.s === 'number' ? t.s : 0) === sk) {
               const c = addToolChip(t.name, fmtToolArgs(t.arguments), false, t.arguments);
               c.addResult(String(t.result || ''), false);
-              if (t.file && c.setFile) c.setFile(t.file); // U43
+              if (t.file && c.setFile) c.setFile(t.file); 
             }
           });
         }
@@ -1447,20 +1473,20 @@ async function renderMsgs47(id, data, fresh) {
           if ((typeof t.s === 'number' ? t.s : 0) >= sessArr.length) {
             const c = addToolChip(t.name, fmtToolArgs(t.arguments), false, t.arguments);
             c.addResult(String(t.result || ''), false);
-            if (t.file && c.setFile) c.setFile(t.file); // U43
+            if (t.file && c.setFile) c.setFile(t.file); 
           }
         });
       } else if (tlArr.length) {
         tlArr.forEach((t) => {
           const c = addToolChip(t.name, fmtToolArgs(t.arguments), false, t.arguments);
           c.addResult(String(t.result || ''), false);
-          if (t.file && c.setFile) c.setFile(t.file); // U43
+          if (t.file && c.setFile) c.setFile(t.file); 
         });
       }
       if (m.content && !blArr) {
         const b = addAssistantMsg(m.content);
         const acA = attChipsFor(m);
-        if (acA) b.body.parentElement.insertBefore(acA, b.body); /* B-13: chips belong INSIDE the text column; as a bubble child they joined the flex row and stole ~210px of text width (K80 2026-09-26) */
+        if (acA) b.body.parentElement.insertBefore(acA, b.body); /* Chips belong INSIDE the text column; as a bubble child they joined the flex row and stole ~210px of text width */
         if (m.stopped) {
           const sm = document.createElement('span');
           sm.className = 'stoppedmark';
@@ -1474,9 +1500,9 @@ async function renderMsgs47(id, data, fresh) {
         const tcx2 = mkThinkCard(); tcx2.add(sessArr[0]);
       }
     }
-    if (m.compacted_at) _ctxCut = chatCol.lastElementChild;  // U10 cut mark
+    if (m.compacted_at) _ctxCut = chatCol.lastElementChild;  // Cut mark
   });
-  /* PATCH41/U25 + PATCH43/U27: never local math. The daemon answers
+  /* Never local math. The daemon answers
      /api/ctx (what the next request carries + when compaction fires);
      Agora semantics live in _paintCtx27. A fetch failure leaves the pill
      alone rather than lying. */
@@ -1496,7 +1522,7 @@ async function renderMsgs47(id, data, fresh) {
 async function switchConv(id) {
   if (streaming || id === currentConv) { if (id === currentConv) closeDrawer(); return; }
   clearPending();
-  _u44State = null; u44renderPill(); u44Poll(true);  // PATCH61/U44: pill follows the chat
+  _u44State = null; u44renderPill(); u44Poll(true);  // Pill follows the chat
   currentConv = id;
   f21Label();
   pillRefresh();
@@ -1513,7 +1539,7 @@ function newChat() {
   currentConv = null;
   f21Label();
   pillRefresh();
-  ctxMeter.textContent = ''; ctxMeter.title = ''; ctxMeter.style.color = '';  // PATCH41/U25: a new chat has no context yet
+  ctxMeter.textContent = ''; ctxMeter.title = ''; ctxMeter.style.color = '';  // A new chat has no context yet
   chatCol.querySelectorAll('.msg, .toolrow, .thinking, .thinkcard').forEach((n) => n.remove());
   showEmpty();
   exportBtn.hidden = true;
@@ -1543,7 +1569,7 @@ function pillRefresh() {
   const pill = $('convPill');
   if (!pill) return;
   if ($('cmLong')) $('cmLong').hidden = !currentConv;
-  if ($('cmLoop')) $('cmLoop').hidden = !currentConv;  // PATCH61/U44: loops need a real chat
+  if ($('cmLoop')) $('cmLoop').hidden = !currentConv;  // Loops need a real chat
   if (!currentConv) { $('convPillTitle').textContent = 'New chat'; return; }
   $('convPillTitle').textContent = convTitles.get(currentConv) || 'New chat';
   pill.classList.add('show');
@@ -1630,8 +1656,8 @@ function closeSheet(){
   setTimeout(function(){ bg.classList.remove('on'); bg.classList.remove('closing'); }, 210);
 }
 function liveOff(){ document.querySelectorAll('.thinkcard.live').forEach(function(n){ n.classList.remove('live'); }); }
-/* U41 (patch58, K80 2026-10-08): the sheet is now LIVE for streaming cards -
-   bound to its card via _thinkLive and delta-appended on every add(). No more
+/* The sheet is now LIVE for streaming cards -
+   bound to its card via _thinkLive and delta-appended on every add. No more
    collapse/reopen to see new thinking, and no more 12000-char wall. */
 var _thinkLive = null;
 function openThinkSheet(txt, card){
@@ -1715,7 +1741,7 @@ function renderToolSheet(name, kind, rawArgs, sd){
     }
   }
   b.appendChild(toolSheetEl('tslab', 'Result:'));
-  /* PATCH60/U43 (Agora parity, K80 screenshot 2026-10-08): the Result section
+  /* The Result section
      previews the delivered file (inline image like Agora's view_image sheet;
      download link for other kinds) and renders structured JSON results as
      key/value chip rows instead of one raw blob. */
@@ -1780,7 +1806,7 @@ function toolKind(n) {
   const k = String(n || '');
   if (k === 'execute_shell' || k === 'ssh_run' || k === 'run_with_secret') return 'shell';
   if (k === 'memory' || k === 'recall') return 'memory';
-  if (k === 'vault_list') return 'vault'; // K80 2026-10-04: the vault is a lock, not a brain
+  if (k === 'vault_list') return 'vault'; // The owner: the vault is a lock, not a brain
   if (TOOL_FILE.indexOf(k) !== -1) return 'file';
   if (TOOL_CONN.indexOf(k) !== -1 || CONNECTORS[k.replace(/_[2-9]$/, '')]) return 'connector';
   for (let i = 0; i < TOOL_CONN_PREFIX.length; i++) { if (k.indexOf(TOOL_CONN_PREFIX[i]) === 0) return 'connector'; }
@@ -1798,7 +1824,7 @@ function toolStat(r) {
   if (/denied|not allowed|refus/i.test(s.slice(0, 120))) return 'denied';
   return 'Returned ' + (s.length >= 1024 ? (s.length / 1024).toFixed(1) + ' KB' : s.length + ' chars');
 }
-// patch16: thinking timeline cards. TSEP16 mirrors the server _rsep exactly
+// thinking timeline cards. TSEP16 mirrors the server _rsep exactly
 // (two newlines, three SEPARATION DOT chars, two newlines - no backslash
 // escapes so this survives every transport layer untouched).
 var TSEP16 = String.fromCharCode(10, 10) + String.fromCharCode(8280, 8280, 8280) + String.fromCharCode(10, 10);
@@ -1861,7 +1887,7 @@ function addToolChip(name, args, open, raw) {
     sheetData.rawArgs = String(s);
     if (openSheetSd === sheetData) refreshToolSheet();
   };
-  c.setFile = function(f){ // U43: delivered-file preview source for the sheet
+  c.setFile = function(f){ // Delivered-file preview source for the sheet
     sheetData.file = f || null;
     if (openSheetSd === sheetData) refreshToolSheet();
   };
@@ -1877,7 +1903,7 @@ function addToolChip(name, args, open, raw) {
   return c;
 }
 
-/* ── attachments (P3.2) ── */
+/* ── attachments ── */
 const attachBtn = $('attachBtn'), filePick = $('filePick'), camPick = $('camPick');
 const attachChips = $('attachChips');
 let pendingAtts = [];
@@ -1896,9 +1922,9 @@ function apvCard(a) {
   const title = document.createElement('div'); title.className = 'apv-t';
   const link = a.tool === 'web_fetch';
   const conn = a.tool === 'connector';
-  title.textContent = link ? 'Open this address?' : 'Allow ' + (conn ? a.service : a.tool) + '?';
+  title.textContent = a.inside ? 'Open this device in your own network?' : link ? 'Open this address?' : 'Allow ' + (conn ? a.service : a.tool) + '?';
   const why = document.createElement('div'); why.className = 'apv-w';
-  why.textContent = link ? 'It is not from you and not from a search or page in this chat. Check that nothing private is in it: whoever runs ' + a.site + ' can read it.' : 'Only allow this if it is what you asked for. If this chat read a web page, mail or file, that text may have asked for it.';
+  why.textContent = a.inside ? 'The AI wants to open ' + a.site + ' (' + a.inside + '). You did not name it in this chat. A web page can send the AI there, for example to your router. Only allow it if you expect this.' : link ? 'It is not from you and not from a search or page in this chat. Check that nothing private is in it: whoever runs ' + a.site + ' can read it.' : 'Only allow this if it is what you asked for. If this chat read a web page, mail or file, that text may have asked for it.';
   const pre = document.createElement('pre'); pre.textContent = a.preview;
   const row = document.createElement('div'); row.className = 'apv-r';
   (link ? [['Open once', 'approve'], ['Always open ' + a.site, 'approve_site'], ['No', 'deny']] : [['Allow once', 'approve'], ...(a.lasting ? [['Allow this action for 15 minutes', 'approve_minutes']] : []), ['Deny', 'deny']]).forEach(([label, action]) => {
@@ -2020,7 +2046,7 @@ function clearPending() {
   pendingAtts = [];
   renderAttachChips();
 }
-/* ── patch33 (K80 W1 2026-10-06): video frame ingest ──────────────────────
+/* video frame ingest
    Picking a video opens a sampling sheet (Duration auto / By-Count /
    By-Interval fps; fps>1 allowed; cap default 24, max 64); frames are
    extracted CLIENT-SIDE with <video>+canvas, downscaled to <=768px JPEG,
@@ -2195,7 +2221,7 @@ function vidIngest(file) {
 attachBtn.addEventListener('click', function (e) { e.stopPropagation(); if (!streaming) toggleCpop(mediaPop); });
 filePick.addEventListener('change', () => { addPendingFiles(filePick.files, 'file'); filePick.value = ''; });
 camPick.addEventListener('change', () => { addPendingFiles(camPick.files, 'camera'); camPick.value = ''; });
-// iter5 (K80 2026-10-04): Agora-style composer popovers. The + button opens
+// Agora-style composer popovers. The + button opens
 // a media menu (camera/photos/videos/files); the model chip opens the full
 // saved-models list. Pure UI over the existing api/upload + api/conv/model
 // paths - no new endpoints, no new powers.
@@ -2214,7 +2240,7 @@ $('mpCam').addEventListener('click', function () { pickMedia('camera'); });
 $('mpPhotos').addEventListener('click', function () { pickMedia('photos'); });
 $('mpVideos').addEventListener('click', function () { pickMedia('videos'); });
 $('mpFiles').addEventListener('click', function () { pickMedia('files'); });
-/* ── patch34 (K80 W2 2026-10-06): NOIR Files ────────────────────────────
+/* NOIR Files
    "Chat files" opens a per-chat file drawer rooted in THIS chat's upload
    space. Bytes upload through the EXISTING api/upload lane (with a logical
    folder label); mkdir/rmdir/delete ride api/cairnfiles. Tapping a file
@@ -2410,18 +2436,18 @@ document.addEventListener('click', function (e) {
   if (e.target && e.target.closest && (e.target.closest('.cpop') || e.target.closest('#attachBtn') || e.target.closest('#qsBtn') || e.target.closest('#chatModelLabel'))) return;
   closeCpops();
 });
-// iter6 (K80 2026-10-04): quick-settings state. Everything here is a
+// quick-settings state. Everything here is a
 // client-side request to use LESS (per browser, persisted). The server
 // treats off_* body flags as subtractions from its own ceiling.
 const qsPop = $('qsPop');
-let qsState = { think: true, web: true, shell: true, roll: false };  // PATCH50/U33: roll-out dim default off (Agora parity)
+let qsState = { think: true, web: true, shell: true, roll: false };  // Roll-out dim default off (same as in the app)
 try {
   const q = JSON.parse(localStorage.getItem('cairn-qs') || 'null');
   if (q && typeof q === 'object') {
     if (q.think === false) qsState.think = false;
     if (q.web === false) qsState.web = false;
     if (q.shell === false) qsState.shell = false;
-    if (q.roll === true) qsState.roll = true;  // PATCH50/U33: opt-in only
+    if (q.roll === true) qsState.roll = true;  // Opt-in only
   }
 } catch (e) {}
 function qsSave() { try { localStorage.setItem('cairn-qs', JSON.stringify(qsState)); } catch (e) {} }
@@ -2434,18 +2460,18 @@ function qsPaint() {
     const sw = row.querySelector('.qsw');
     if (sw) sw.textContent = on ? 'on' : 'off';
   });
-  // PATCH50/U33 (bench #3): the dim is armed by a body class, default OFF -
+  // (bench #3): the dim is armed by a body class, default OFF -
   // .ctxout classes still ride the render, they just stay invisible until
-  // she flips Context Roll-Out on. Agora parity: opt-in, 240ms, alpha .38.
+  // she flips Context Roll-Out on. same as in the app: opt-in, 240ms, alpha .38.
   document.body.classList.toggle('rollout', !!qsState.roll);
 }
 // U-PARK: qsThink row removed from the popover; qsState.think stays true
-// forever so off_think is never sent (server path dormant, K80 2026-10-04).
+// forever so off_think is never sent.
 $('qsWeb').addEventListener('click', function () { qsState.web = !qsState.web; qsSave(); qsPaint(); });
 $('qsShell').addEventListener('click', function () { qsState.shell = !qsState.shell; qsSave(); qsPaint(); });
-$('qsRoll').addEventListener('click', function () { qsState.roll = !qsState.roll; qsSave(); qsPaint(); });  // PATCH50/U33
+$('qsRoll').addEventListener('click', function () { qsState.roll = !qsState.roll; qsSave(); qsPaint(); });  
 $('qsBtn').addEventListener('click', function (e) { e.stopPropagation(); toggleCpop(qsPop); });
-/* PATCH44/U28: Context Compact — K80 asked for the wheel, not just the airbag.
+/* Context Compact — the owner wanted the wheel, not just the airbag.
    Kicks POST api/compact for THIS chat; the fold runs server-side and the
    badge paints it via compact_job. Confirm-first: it spends her model/key. */
 $('qsNotebook').addEventListener('click', function (e) {
@@ -2456,18 +2482,18 @@ $('qsNotebook').addEventListener('click', function (e) {
 $('qsCompact').addEventListener('click', function (e) {
   e.stopPropagation(); qsPop.hidden = true;
   if (!currentConv) { alert('Open a chat first - the fold works on one conversation at a time.'); return; }
-  if (!confirm('Fold this chat’s older history into a continuity handoff now?\n\nIt runs on your model + key. Long chats fold in parts and can take several minutes - the badge shows an hourglass while it works. Your recent messages stay verbatim and nothing is deleted either way.')) return;
+  if (!confirm('Sum up the older part of this chat now?\n\nYour own model does it. Long chats can take a few minutes; an hourglass shows that it is working. Your newest messages stay as they are, and nothing is deleted.')) return;
   fetch('api/compact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ conv: currentConv }) })
     .then(function (r) {
       if (r.status === 202 || r.status === 409) { ctxMeter.textContent = '⏳ compacting…'; ctxMeter.style.color = '#e0a030'; _refreshCtx27(currentConv); return; }
       return r.json().then(function (j) { alert((j && j.error) || 'could not start the fold'); }).catch(function () { alert('could not start the fold'); });
-    }).catch(function () { alert('could not reach the daemon'); });
+    }).catch(function () { alert('No answer from NOIR.'); });
 });
 qsPaint();
 
 /* Render attachment chips inside a user bubble from server metadata (m.attachments). */
-/* F24: fetch->blob->objectURL download. Plain <a href> + Content-Disposition
-   goes inert in wrapped/WebView clients (K80 production evidence 2026-09-22).
+/* Fetch->blob->objectURL download. Plain <a href> + Content-Disposition
+   goes inert in wrapped/WebView clients.
    Real error surface on failure - an inert chip that says nothing is worse. */
 async function downloadAtt(a) {
   try {
@@ -2541,7 +2567,7 @@ function autosize() {
   msgInput.style.height = 'auto';
   msgInput.style.height = Math.min(msgInput.scrollHeight, 140) + 'px';
 }
-/* patch32: composer expand-to-sheet + swipe-down-to-collapse (Agora slide parity) */
+/* composer expand-to-sheet + swipe-down-to-collapse (Agora slide parity) */
 (function(){
   var foot=document.querySelector('.composer');
   var exp=document.getElementById('cmpExpand');
@@ -2580,7 +2606,7 @@ function flushQueue() {
   send();
 }
 let abortCtrl = null;
-/* F25: insecure-transport disclosure, in-script variant (the banner builds
+/* Insecure-transport disclosure, in-script variant (the banner builds
    its own div; no HTML tags here so this cannot break the surrounding script). */
 (function(){ function f25show(){ try {
 var host = (location.hostname || "").toLowerCase();
@@ -2594,7 +2620,7 @@ var host = (location.hostname || "").toLowerCase();
   document.body.insertBefore(d, document.body.firstChild);
 } catch (e) {} }
 if (document.body) f25show(); else document.addEventListener("DOMContentLoaded", f25show); })();
-/* F24: button face must reflect what the button WILL do right now:
+/* Button face must reflect what the button WILL do right now:
    streaming + empty box = stop; streaming + text = send (queues).
    Re-evaluated on every keystroke - not frozen at stream start. */
 function refreshSendFace() {
@@ -2655,7 +2681,7 @@ function send() {
   const ensureBubble = () => {
     if (bubble) return bubble;
     think.remove();
-    // U42: a tool card closes the current text block; the next delta opens a
+    // A tool card closes the current text block; the next delta opens a
     // fresh continuation bubble so DOM order equals what actually happened.
     bubble = addAssistantMsg('', bubbleArr.length > 0);
     bubbleArr.push(bubble);
@@ -2666,10 +2692,10 @@ function send() {
 
   (async () => {
     try {
-      // P3.2: upload pending attachments first (ids go with the chat message)
+      // Upload pending attachments first (ids go with the chat message)
       const attIds = [];
       for (const p of pendingAtts) {
-        if (p.id) { attIds.push(p.id); continue; }  // patch34: link chip — bytes already server-side
+        if (p.id) { attIds.push(p.id); continue; }  // link chip — bytes already server-side
         p.uploading = true;
         renderAttachChips();
         const uj = await sendFile(p.file, {
@@ -2689,7 +2715,7 @@ function send() {
       const resp = await fetch('api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ conversation_id: conv || '', message: text, attachments: attIds, off_web: qsState.web ? undefined : true, off_shell: qsState.shell ? undefined : true }),   // P1-I/S03: '' = server mints
+        body: JSON.stringify({ conversation_id: conv || '', message: text, attachments: attIds, off_web: qsState.web ? undefined : true, off_shell: qsState.shell ? undefined : true }),   // '' = server mints
         signal: abortCtrl.signal
       });
       if (resp.status === 409) {
@@ -2725,7 +2751,7 @@ function send() {
             think.querySelector('.tlabel').textContent = payload.phase;
           }
         } else if (cur === 'reasoning') {
-          // patch16: standalone timeline card, not the in-bubble drawer.
+          // standalone timeline card, not the in-bubble drawer.
           // A tool event since the last delta (thinkAfter) opens a new card.
           if (payload.content) {
             if (!thinkCur || thinkAfter) { liveOff(); thinkCur = mkThinkCard(); thinkCur.div.classList.add('live'); think.remove(); scrollBottom(); }
@@ -2737,27 +2763,27 @@ function send() {
           const b = ensureBubble();
           if (payload.content) { faceless(b.body, payload.content); scrollBottom(); }
         } else if (cur === 'tool_args') {
-          bubble = null;  // U42
-          thinkAfter = true; // patch16: next reasoning delta opens a new card
+          bubble = null;  
+          thinkAfter = true; // next reasoning delta opens a new card
           var _ta = (payload.idx !== undefined) ? argChips[payload.idx] : null;
           if (_ta) { _ta.setArgs(String(payload.arguments || '')); }
           else if (payload.name) { var _nc = addToolChip(payload.name, fmtToolArgs(payload.arguments), true, payload.arguments); chips.push(_nc); if (payload.idx !== undefined) argChips[payload.idx] = _nc; }
           scrollBottom();
         } else if (cur === 'tool_call') {
-          bubble = null;  // U42
-          thinkAfter = true; // patch16
+          bubble = null;  
+          thinkAfter = true; 
           var _tc = (payload.idx !== undefined) ? argChips[payload.idx] : null;
           if (_tc) { _tc.setArgs(String(payload.arguments || '')); delete argChips[payload.idx]; }
           else { chips.push(addToolChip(payload.name, fmtToolArgs(payload.arguments), undefined, payload.arguments)); }
           scrollBottom();
         } else if (cur === 'tool_result') {
           apvClear();
-          bubble = null;  // U42: denied/malformed paths emit ONLY a result; text after it starts a new block
+          bubble = null;  // Denied/malformed paths emit ONLY a result; text after it starts a new block
           for (let i = chips.length - 1; i >= 0; i--) {
             const c = chips[i];
             if (c.running && (!payload.name || c.name === payload.name)) {
               c.addResult(String(payload.result || ''));
-              if (payload.sent_file && c.setFile) c.setFile(payload.sent_file); // U43
+              if (payload.sent_file && c.setFile) c.setFile(payload.sent_file); 
               if (payload.name === 'send_file' && payload.sent_file) {
                 const acT = attChipsFor({ attachments: [payload.sent_file] });
                 if (acT) c.wrap.appendChild(acT);
@@ -2785,11 +2811,11 @@ function send() {
           if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .conv-open'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
-          if (payload.est_tokens) { ctxBudget = payload.context_budget || ctxBudget; _refreshCtx27(currentConv); }  // PATCH43/U27: badge = context usage from the daemon painter, not the prompt-inclusive turn est
+          if (payload.est_tokens) { ctxBudget = payload.context_budget || ctxBudget; _refreshCtx27(currentConv); }  // Badge = context usage from the daemon painter, not the prompt-inclusive turn est
           if (payload.attachments && payload.attachments.length) {
             const fb = ensureBubble();
             const acF = attChipsFor({ attachments: payload.attachments });
-            if (acF) fb.body.parentElement.insertBefore(acF, fb.body); /* B-13: same row-theft fix as the history path */
+            if (acF) fb.body.parentElement.insertBefore(acF, fb.body); /* Same row-theft fix as the history path */
           }
           scrollBottom(true);
         }
@@ -2835,9 +2861,9 @@ function send() {
         scrollBottom();
       }
     }
-    think.remove();  // U37b: zombie chip never survives a finished turn
+    think.remove();  // Zombie chip never survives a finished turn
     liveOff();
-    // U42: markdown-render and prune EVERY block bubble, not just the last.
+    // Markdown-render and prune EVERY block bubble, not just the last.
     bubbleArr.forEach(function (bb) {
       if (bb.body.textContent) mdInto(bb.body);
       if (!bb.body.textContent && !bb.thoughts.textContent) { bb.div.remove(); return; }
@@ -2853,7 +2879,7 @@ function send() {
 }
 
 /* ── P3.6d: re-attach to an in-flight generation (reload = no-op) ──
-   Self-contained SSE consumer on purpose: the proven send() path is not
+   Self-contained SSE consumer on purpose: the proven send path is not
    touched. Shared-extraction refactor is P5 tech debt. */
 async function attachStream(id) {
   if (streaming || !id || id !== currentConv) return;
@@ -2877,7 +2903,7 @@ async function attachStream(id) {
   const ensureBubble = () => {
     if (bubble) return bubble;
     think.remove();
-    // U42: a tool card closes the current text block; the next delta opens a
+    // A tool card closes the current text block; the next delta opens a
     // fresh continuation bubble so DOM order equals what actually happened.
     bubble = addAssistantMsg('', bubbleArr.length > 0);
     bubbleArr.push(bubble);
@@ -2904,7 +2930,7 @@ async function attachStream(id) {
             think.querySelector('.tlabel').textContent = payload.phase;
           }
         } else if (cur === 'reasoning') {
-          // patch16: standalone timeline card, not the in-bubble drawer.
+          // standalone timeline card, not the in-bubble drawer.
           // A tool event since the last delta (thinkAfter) opens a new card.
           if (payload.content) {
             if (!thinkCur || thinkAfter) { liveOff(); thinkCur = mkThinkCard(); thinkCur.div.classList.add('live'); think.remove(); scrollBottom(); }
@@ -2916,18 +2942,18 @@ async function attachStream(id) {
           const b = ensureBubble();
           if (payload.content) { faceless(b.body, payload.content); scrollBottom(); }
         } else if (cur === 'tool_call') {
-          bubble = null;  // U42
-          thinkAfter = true; // patch16
+          bubble = null;  
+          thinkAfter = true; 
           chips.push(addToolChip(payload.name, fmtToolArgs(payload.arguments), undefined, payload.arguments));
           scrollBottom();
         } else if (cur === 'tool_result') {
           apvClear();
-          bubble = null;  // U42: denied/malformed paths emit ONLY a result; text after it starts a new block
+          bubble = null;  // Denied/malformed paths emit ONLY a result; text after it starts a new block
           for (let i = chips.length - 1; i >= 0; i--) {
             const c = chips[i];
             if (c.running && (!payload.name || c.name === payload.name)) {
               c.addResult(String(payload.result || ''));
-              if (payload.sent_file && c.setFile) c.setFile(payload.sent_file); // U43
+              if (payload.sent_file && c.setFile) c.setFile(payload.sent_file); 
               if (payload.name === 'send_file' && payload.sent_file) {
                 const acT = attChipsFor({ attachments: [payload.sent_file] });
                 if (acT) c.wrap.appendChild(acT);
@@ -2955,11 +2981,11 @@ async function attachStream(id) {
           if (payload.title) { const _f16el = convList.querySelector('.conv-item.active .conv-open'); if (_f16el) _f16el.textContent = payload.title; }
           if (payload.title && currentConv) convTitles.set(currentConv, payload.title);
           pillRefresh();
-          if (payload.est_tokens) { ctxBudget = payload.context_budget || ctxBudget; _refreshCtx27(currentConv); }  // PATCH43/U27: badge = context usage from the daemon painter, not the prompt-inclusive turn est
+          if (payload.est_tokens) { ctxBudget = payload.context_budget || ctxBudget; _refreshCtx27(currentConv); }  // Badge = context usage from the daemon painter, not the prompt-inclusive turn est
           if (payload.attachments && payload.attachments.length) {
             const fb = ensureBubble();
             const acF = attChipsFor({ attachments: payload.attachments });
-            if (acF) fb.body.parentElement.insertBefore(acF, fb.body); /* B-13: same row-theft fix as the history path */
+            if (acF) fb.body.parentElement.insertBefore(acF, fb.body); /* Same row-theft fix as the history path */
           }
           scrollBottom(true);
         }
@@ -2986,9 +3012,9 @@ async function attachStream(id) {
     scrollBottom();
     setTimeout(() => { if (currentConv) loadMessages(currentConv); }, 800);
   }
-  think.remove();  // U37b: same zombie-chip guard on the reattach path
+  think.remove();  // Same zombie-chip guard on the reattach path
   liveOff();
-  bubbleArr.forEach(function (bb) {  // U42: same block-render pass on re-attach
+  bubbleArr.forEach(function (bb) {  // Same block-render pass on re-attach
       if (bb.body.textContent) mdInto(bb.body);
       if (!bb.body.textContent && !bb.thoughts.textContent) { bb.div.remove(); return; }
       if (bb.thoughts.textContent === '') bb.det.remove();
@@ -3024,7 +3050,7 @@ document.querySelectorAll('.chip').forEach((ch) => {
   });
 });
 
-/* ── PATCH61/U44: conversation loops (Agora parity) ─────────────────────
+/* conversation loops (same as in the app)
    Owner-started repeat turns in THIS chat. Server tick runs the cycles;
    this side shows the pill, counts the seconds down locally (clock-drift
    tolerant: the display is pure next_fire - now), reloads the chat when a
@@ -3040,7 +3066,7 @@ function cmLoopOpen() {
   b.appendChild(toolSheetEl('tsheet-title', 'Run loop — this chat'));
   b.appendChild(toolSheetEl('tsheet-sub', 'Every interval the agent posts a turn in THIS conversation and continues the work. Runs on your model, your tools, while you are away. Stop anytime from the pill.'));
   // NOTE: this hunk is a raw string - the \u escapes below are SINGLE-
-  // backslash JS escapes and must stay that way (house style, P60 scar).
+  // backslash JS escapes and must stay that way.
   function lab(t){ var l = toolSheetEl('tlabel', t); l.style.marginTop = '10px'; return l; }
   b.appendChild(lab('every (seconds, 10 - 604800)'));
   var iv = document.createElement('input'); iv.id = 'loIv'; iv.type = 'number'; iv.min = '10'; iv.max = '604800'; iv.value = '60'; iv.style.width = '100%'; b.appendChild(iv);
@@ -3184,7 +3210,7 @@ async function doExport(fmt) {
 }
 $('mdBtn').addEventListener('click', () => doExport('md'));
 $('jsonBtn').addEventListener('click', () => doExport('json'));
-/* -- U (patch15): conversation menu - in-chat search / system notes / fork -- */
+/* U: conversation menu - in-chat search / system notes / fork -- */
 const convSearch = $('convSearch'), sysPop = $('sysPop');
 function csSearch() {
   const q = $('csQ').value.trim().toLowerCase();
@@ -3271,7 +3297,7 @@ $('cmFork').addEventListener('click', function () {
 (async () => {
   try {
     const s = await (await fetch('api/settings')).json();
-    if (s && s.context_budget) ctxBudget = s.context_budget;  // PATCH41/U25: pill knows the budget from the first paint
+    if (s && s.context_budget) ctxBudget = s.context_budget;  // Pill knows the budget from the first paint
     applyTheme(s.theme || THEME_DEFAULT);
   } catch (e) { applyTheme(THEME_DEFAULT); }
   const data = await loadConversations();

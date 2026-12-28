@@ -1,8 +1,8 @@
 # The first start. A part of NOIR: noir.py says how the parts belong together.
 
 # ============================================================================
-# F19 BEGIN (first-boot setup wizard + NOIR public help. K80 ruling
-# 2026-09-23: lives IN the daemon, opens only while the registry holds zero
+# BEGIN (first-boot setup wizard + NOIR public help. by design
+# lives IN the daemon, opens only while the registry holds zero
 # accounts, welded shut by the first account's existence - never by a flag.
 # Steps: mandatory AI-authority risk acceptance -> owner creation ->
 # model/key -> optional extras. The installer phase just opens this page.
@@ -10,43 +10,27 @@
 # (they contain zero instance data); the per-user Instance Logs page stays
 # session-gated. NOIR-HELP.md = single-file download of every static topic.)
 # ============================================================================
-import hashlib as _f19_hashlib  # F18 scar honored: this block owns its imports
+import hashlib as _f19_hashlib  # Scar honored: this block owns its imports
 import json as _f19_json
 import html as _f19_html
 from threading import Lock as _f19_Lock
-import secrets as _f19_secrets  # R9-B4/N1: one-time setup token (block owns its imports, F18 scar)
-import urllib.parse as _f19_up  # R9-B4: ?t= token read
-from datetime import datetime as _f19_dt, timezone as _f19_tz  # U33 scar: block owns EVERY named symbol - core imports datetime but NOT timezone; a bare timezone here NameErrors straight into a silent try/except
+import secrets as _f19_secrets  # One-time setup token
+import urllib.parse as _f19_up  # ?t= token read
+from datetime import datetime as _f19_dt, timezone as _f19_tz
 
-_SETUP_RISK_TEXT = """THE THINGS YOU ARE AGREEING TO, IN PLAIN LANGUAGE
+_SETUP_RISK_TEXT = """WHAT YOU AGREE TO
 
-1. This daemon runs as a real program with real permissions on this machine.
-   The owner and admin tiers can be given tools - shell, files, scheduled
-   tasks, credentials vault, connectors - that the agent then uses WITHOUT
-   asking you again mid-turn. Approving the agent's authority is approving
-   what it decides to do with it.
-2. Scheduled tasks run unattended. A task you wrote at noon runs at midnight
-   with the same tools and the same trust as if you were watching.
-3. Your conversations are sent to the model provider YOU configure (BYOK).
-   The prompts and memory files that describe you travel there. Choose an
-   endpoint you trust; that endpoint is a copy of your data you do not hold.
-4. Secrets use a vault: sealed ciphertext the daemon can use but never show.
-   Its master key can live on a second machine (recommended). WITHOUT that
-   key server, the key file sits on the same machine as the data - whoever
-   roots this box roots everything in it. That blast radius is stated here
-   on purpose; running without a key server is YOUR security decision,
-   made knowingly.
-5. No system here is magic. Root on this box is the documented bottom of
-   every trust story above. Keep it that way: firewall, updates, and a
-   key server are the difference between a home and a host.
+1. NOIR is a program with real permissions on this machine. You can give your agent tools: commands, files, tasks, saved passwords, connections. It then uses them by itself. NOIR asks you first where that is risky, for example before a command in a chat that has read a web page. You can switch these questions off. Then nobody checks what the agent does.
+2. Scheduled tasks run without you, with the tools that you gave them.
+3. Your chats, and what your agent remembers about you, go to the model provider that you choose. Choose one that you trust, or run your own model.
+4. Saved passwords are encrypted. If their key is on this machine as well, somebody who controls this machine can read them. Safer places are a second machine or a USB stick.
+5. AI makes mistakes. Keep backups, install updates, and use a firewall.
 
-By creating the owner account below you state that you read this, you
-understand the agent acts on its own once trusted, and you accept these
-consequences as the operator."""
+By creating the owner account you say that you have read this, and that you are responsible for this server."""
 _F19_RISK_SHA = _f19_hashlib.sha256(_SETUP_RISK_TEXT.encode("utf-8")).hexdigest()
 _F19_LOCK = _f19_Lock()  # serializes the zero-registry weld check + insert
-# T-C13/R10-10: door slugs that collide with routes. Own-slug prefix stripping
-# (T-A6) turned a collision into a broken account (agent "Settings" can never
+# Door slugs that collide with routes. Own-slug prefix stripping
+# turned a collision into a broken account (agent "Settings" can never
 # open /settings; agent "API" gets HTML for every absolute /api/ call).
 _RESERVED_SLUGS = frozenset(("api", "share", "shares", "help", "static", "setup",
                              "login", "signup", "logout", "oauth", "update", "v1",
@@ -55,9 +39,9 @@ _RESERVED_SLUGS = frozenset(("api", "share", "shares", "help", "static", "setup"
 def _slug_reserved(slug):
     return slug in _RESERVED_SLUGS or slug.startswith("share-")
 
-_SETUP_TOKEN = None  # R9-B4/N1: one-time first-boot claim token (non-loopback bind only)
+_SETUP_TOKEN = None  # One-time first-boot claim token (non-loopback bind only)
 def _f19_no_owner():
-    # R9-B4: the weld predicate is "no ACTIVE OWNER", not "no rows". One
+    # The weld predicate is "no ACTIVE OWNER", not "no rows". One
     # anonymous signup used to weld /setup shut forever on a fresh box. Any DB
     # error returns False: the wizard must not open a second owner-creation
     # window just because the registry blipped (same fail-closed stance as the
@@ -72,7 +56,7 @@ _F19_PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto"
                       "Forwarded", "X-Real-IP", "CF-Connecting-IP", "True-Client-IP",
                       "X-Cairn-Slug")
 def _f19_direct_local(h):
-    """R10-01: the ONLY token-free claim is a browser on this box talking
+    """The ONLY token-free claim is a browser on this box talking
     straight to the socket: loopback peer, loopback Host, and none of the
     headers a reverse proxy or tunnel adds. A loopback BIND proves nothing -
     the documented Caddy front and every tunnel forward from loopback."""
@@ -87,7 +71,7 @@ def _f19_direct_local(h):
     except Exception:
         return False
 def _f19_setup_token_init():
-    """main(): mint while no ACTIVE owner exists, on EVERY bind (R10-01).
+    """main: mint while no ACTIVE owner exists, on EVERY bind.
     Printed once to the journal and kept 0600 at STATE/setup-token."""
     global _SETUP_TOKEN
     if _f19_no_owner():
@@ -99,15 +83,15 @@ def _f19_setup_token_init():
                 _fh.write(_SETUP_TOKEN + "\n")
         except OSError:
             pass
-        # AUDIT/B2: the old line said "no token needed there" - true for
-        # RENDERING the page on-box, false for the claim since R11-01. Print
+        # The old line said "no token needed there" - true for
+        # RENDERING the page on-box, false for the claim. Print
         # the full link so the token rides into the claim by itself.
         log.warning("SETUP TOKEN (first boot, one use): %s - open http://127.0.0.1:%d/setup?t=%s "
                     "on this machine, or <your front>/setup?t=<token> (the owner claim always "
                     "needs the token; the wizard also offers a field to paste it)",
                     _SETUP_TOKEN, PORT, _SETUP_TOKEN)
 def _f19_setup_token_ok(presented, h=None, claim=False):
-    # R11-01: a reverse proxy (stock nginx `proxy_pass` with no
+    # A reverse proxy (stock nginx `proxy_pass` with no
     # `proxy_set_header Host`) rewrites Host to the loopback upstream, so
     # _f19_direct_local cannot tell a same-host browser from a same-host
     # proxy - the loopback-Host "direct" signal is forgeable from the wire.
@@ -143,8 +127,8 @@ def _f19_setup_page():
 def _f19_setup_owner(h):
     global _SETUP_TOKEN
     # The only account-creation path that answers to an anonymous visitor,
-    # open only while NO ACTIVE OWNER exists (R9-B4). On a non-loopback first
-    # boot it also needs the one-time journal token (N1). Everything else
+    # open only while NO ACTIVE OWNER exists. On a non-loopback first
+    # boot it also needs the one-time journal token. Everything else
     # about account lifecycle stays behind signup+approval.
     if not _rate_allow("setup|" + _client_ip(h), 6, 2):
         h._json(429, {"error": "too many attempts - slow down"})
@@ -161,12 +145,12 @@ def _f19_setup_owner(h):
         h._json(400, {"error": "JSON body must be an object"})
         return
     if not _f19_setup_token_ok(body.get("setup_token") or _f19_token_from_req(h), h, claim=True):
-        # R11-01: the claim always needs the token - a reverse proxy makes a
+        # The claim always needs the token - a reverse proxy makes a
         # remote request indistinguishable from an on-box browser at the HTTP
         # layer, so "looks local" can never be trusted to mint the owner. The
         # token is printed to the daemon console/journal on first boot and the
         # /setup?t=<token> link shown there carries it into this request.
-        h._json(403, {"error": "setup token required - it was printed to the daemon console/journal on first boot (also in state/setup-token); open the /setup?t=<token> link shown there"})
+        h._json(403, {"error": "The setup token is missing. NOIR printed a link with it at its first start (/setup?t=<token>). The token is also in state/setup-token"})
         return
     if body.get("risk_ack") is not True or str(body.get("risk_sha") or "") != _F19_RISK_SHA:
         # The ack must reference THIS build's risk text. A stale wizard tab
@@ -185,22 +169,22 @@ def _f19_setup_owner(h):
     agent_name = (body.get("agent_name") or "").strip()
     slug = re.sub(r"[^a-z0-9]+", "-", agent_name.lower()).strip("-")
     if not agent_name or len(agent_name) > 32 or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,30}", slug):
-        h._json(400, {"error": "agent name: 1-32 chars; door needs 2-31 chars, lowercase letters/digits/hyphen"})
+        h._json(400, {"error": "The name of the agent needs 2 to 31 letters, digits or hyphens"})
         return
     if _slug_reserved(slug):
-        h._json(400, {"error": "agent name %r would take the reserved door /%s/ - pick another name" % (agent_name, slug)})
+        h._json(400, {"error": "The name %r cannot be used, because /%s/ is an address of NOIR itself. Choose another name" % (agent_name, slug)})
         return
     with _F19_LOCK:
         with _reg_db() as db:
             try:
                 db.execute("BEGIN IMMEDIATE")
             except Exception:
-                h._json(503, {"error": "registry busy - try again in a moment"})
+                h._json(503, {"error": "The server is busy. Try again in a moment"})
                 return
             try:
                 n = db.execute("SELECT COUNT(*) FROM users WHERE role='owner' AND status='active'").fetchone()[0]
                 if n:
-                    # The weld, re-checked inside the transaction (R9-B4: the
+                    # The weld, re-checked inside the transaction (the
                     # owner predicate - a pending signup row must NOT block the
                     # claim): two racing browsers cannot both mint an owner.
                     db.execute("ROLLBACK")
@@ -226,7 +210,7 @@ def _f19_setup_owner(h):
     except Exception:
         pass
     log_event(username, "setup.owner_created", role="owner", risk_sha=_F19_RISK_SHA[:12])
-    # R1: this instance's owner just STARTED existing. Promote the module global from
+    # This instance's owner just STARTED existing. Promote the module global from
     # whatever pre-wizard resolution happened (neutral placeholder / empty registry) to
     # the human who just finished the wizard, then refresh import-time artifacts.
     if globals().get("DAEMON_OWNER") != username:
@@ -237,7 +221,7 @@ def _f19_setup_owner(h):
             log.exception("R1: post-wizard memory migration failed (non-fatal)")
         reload_identity()                 # SYSTEM_PROMPT + _SP_CACHE re-derived
         log.info("R1: DAEMON_OWNER promoted to wizard owner %r", username)
-    _SETUP_TOKEN = None  # N1: one use - the claim is spent the moment an owner exists
+    _SETUP_TOKEN = None  # One use - the claim is spent the moment an owner exists
     try:
         os.unlink(str(STATE / "setup-token"))
     except OSError:
@@ -250,11 +234,11 @@ def _f19_setup_owner(h):
 # by design). A slice that invents an event code must register it here or the
 # paper trail it promises does not exist.
 LOG_CATALOG["setup.owner_created"] = ("basic", "info", "Owner account created by the first-boot wizard (wizard is now closed)", "role, risk_sha")
-LOG_CATALOG["vault.key_created"] = ("basic", "info", "Vault master key generated by the lockbox step (key bytes are NEVER recorded)", "scope")
-LOG_CATALOG["vault.key_skipped"] = ("basic", "info", "Owner chose lockbox-off at setup; vault stays 503 until a key exists", "-")
-LOG_CATALOG["vault.key_adopted"] = ("basic", "info", "Owner adopted an existing 4096-byte key file via the lockbox check (path recorded, bytes NEVER recorded)", "path")
+LOG_CATALOG["vault.key_created"] = ("basic", "info", "The key of the vault was made (the key itself is never recorded)", "scope")
+LOG_CATALOG["vault.key_skipped"] = ("basic", "info", "The key of the vault was left for later", "-")
+LOG_CATALOG["vault.key_adopted"] = ("basic", "info", "The vault uses an existing key file (only its path is recorded)", "path")
 
-# ---- F19 public help: two new static topics (generic, no topology) --------
+# public help: two new static topics (generic, no topology) --------
 HELP_INDEX.append(("hardening", "Make the server safer", "a checklist for the machine that NOIR runs on"))
 HELP_BODIES["hardening"] = """
 <ol>
@@ -309,13 +293,13 @@ def _f19_help_md():
         parts.append("\n---\n\n## " + _t + "\n")
         parts.append(re.sub(r"(?s)<(script|style)>.*?</\1>", "", HELP_BODIES.get(_s, "")).strip())
     return "\n".join(parts) + "\n"
-# F19 END
+# END
 
 WEB_UI_SETUP = _web("setup.html")
 
 
 
 NOIR_EXPORT_VERSION = 4
-# P1-I/S04 (round-9): these two are EXACT names, not prefixes - the manifest
+# These two are EXACT names, not prefixes - the manifest
 # tells the truth now: no live credential leaves in a plain .cairn archive.
 EXPORT_SECRET_PREFIXES = ("model_key_", "search_key_")

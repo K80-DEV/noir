@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 ledger/data/ledger-index.sqlite
 noir_native.so
+ledger/data/
+ledger/proposals/

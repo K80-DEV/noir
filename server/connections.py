@@ -1,6 +1,6 @@
 # The connections, see the folder connectors. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Connections --------------------------------------------------------------
+# Connections --------------------------------------------------------------
 # What a service can do is in the folder "connectors" next to this file: one JSON file per service,
 # engine.py turns actions into requests, net.py sends them. Here is what belongs to the accounts:
 # the saved connections, their secrets in the vault, what the user allows, and the questions.
@@ -164,7 +164,7 @@ def _cx_signed_in(username, cid, scope):
 def _cx_list(username):
     """The connections of one account, without secrets."""
     catalogue, engine, _net = _cx()
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         sealed = {r[0] for r in db.execute("SELECT name FROM vault WHERE username=?", (username,))}
     saved, out = _cx_saved(username), []
     for cid in list(_CX_OLD) + sorted(set(saved) - set(_CX_OLD)):
@@ -615,7 +615,7 @@ def _cx_certificate(net, address, pin=""):
 
 
 def _cx_backup(username, cid):
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         row = db.execute("SELECT * FROM vault WHERE username=? AND name=?", (username, _cx_vault_name(cid))).fetchone()
     keys = [k for k in _CX_OLD.get(cid, ("", "", ""))[1:] if k]
     return row, {k: get_setting(k, "", username) or "" for k in keys}, _cx_saved(username).get(cid)
@@ -623,7 +623,7 @@ def _cx_backup(username, cid):
 
 def _cx_restore(username, cid, old):
     row, settings, about = old
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db, db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db, db:
         db.execute("DELETE FROM vault WHERE username=? AND name=?", (username, _cx_vault_name(cid)))
         if row:
             db.execute("INSERT INTO vault VALUES (%s)" % ",".join("?" * len(row)), row)
@@ -638,14 +638,11 @@ def _cx_restore(username, cid, old):
         _CX_SESSIONS.pop((username, cid), None)
 
 
-# --- P1-I/S08: staged restore ------------------------------------------------
-# Round-9 S03-class risk: f22_apply swapped live DB files and copied identity/
-# secrets/upload trees BETWEEN REQUESTS of a running daemon - mid-run failure
-# could leave a mixed epoch, and connections held old inodes. K80 ruling
-# 2026-09-23 ("sooner than later"): the HTTP path now VERIFIES AND STAGES
-# ONLY - the encrypted container lands under state/ with a sidecar manifest,
-# nothing else is touched. Applying stays the CLI's job (maintenance window:
-# daemon stopped, REPLACE typed, snapshot taken, supervised swap), or of a
+# staged restore ------------------------------------------------
+# Swapping live databases and files between the requests of a running server could leave half of the
+# old state and half of the new one. So the request only checks the backup and lays it ready: the
+# encrypted file lands under state/ with a small manifest, and nothing else is touched. The command
+# line applies it (server stopped, REPLACE typed, snapshot taken), or a
 # process that the website's restore starts in place of the daemon (_f22_boot).
 # Staged files are STILL fully encrypted (CBK1); the stage
 # buys no plaintext to any attacker - only the password opens it.
@@ -673,7 +670,7 @@ def _p1i_stage_sidecar(manifest, owner_name, nbytes):
     _p1i_owner_only_file(side)
     return str(side)
 
-# --- P1-I/S01(b): encoding-aware command screening for run_with_secret ------
+# Encoding-aware command screening for run_with_secret ------
 # The old leak guard was an honest substring check on OUTPUT and the help page
 # admitted base64 defeats it "by construction". Screening the COMMAND (before
 # it ever runs) is different: we know the secret's bytes, so we can list the
@@ -716,6 +713,4 @@ def _p1i_cmd_says_secret(command, secret):
         if form in command:
             return True
     return False
-# P1I-END
 
-# F14-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)

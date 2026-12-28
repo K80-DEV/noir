@@ -1,19 +1,18 @@
 # Import: NOIR, Agora, ChatGPT, Claude. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── U21 (patch36, K80 2026-10-07 "make the GUI as identical as possible,
+# ───, the owner "make the GUI as identical as possible,
 # including secrets import"): the perfect-mirror extras behind the EXISTING
-# S4f7 doors. Design rules, learned the hard way on the CLI mirror chain:
-# - chats/memory/settings were native already; what the door could NOT carry
+# doors. Design rules, learned the hard way on the CLI mirror chain:
+# chats/memory/settings were native already; what the door could NOT carry
 #   was skills (skill_db/ walked past the memory_db-only loop), the prompts
 #   library (only sps[0] ever landed — and sps[0] is NOT the active prompt in
 #   a real export), Agora-NAMED settings (the safe-allowlist compares NOIR
 #   names, so an .agora settings.json matched nothing), and api_keys.json
-#   (locked out by the S4f7 contract).
-# - Secrets ride their OWN flag, principal-only, sealed with the box's own
+# Secrets ride their OWN flag, principal-only, sealed with the box's own
 #   CV1 vault machinery. Existing model keys and seals are NEVER clobbered;
 #   a differing imported key is sealed aside for comparison instead.
-# - Reports carry names, lengths, and 8-hex fingerprints. Never values.
-_IMP21_S_MAP = {  # agora_key -> (cairn_key, transform-or-None)  (S4f8 port)
+# Reports carry names, lengths, and 8-hex fingerprints. Never values.
+_IMP21_S_MAP = {  # agora_key -> (cairn_key, transform-or-None)
     "contextCompactPrompt":           ("compaction_prompt", None),
     "contextCompactRetainCount":      ("compact_keep_recent", None),
     "contextCompactThresholdPercent": ("compaction_threshold", "_pct"),
@@ -83,7 +82,7 @@ def _imp21_identity_extras(zf, username, stats):
             if p is None:
                 st["skills_refused"] += 1
                 continue
-            # AUDIT/F12: R11-03 promised the skill ceilings "at every write
+            # Promised the skill ceilings "at every write
             # site"; this one was missed. Size is checked on the DECLARED
             # member size first, so an oversized member is never inflated.
             try:
@@ -129,7 +128,7 @@ def _imp21_identity_extras(zf, username, stats):
             if isinstance(sps, dict):
                 sps = [sps]
             now = time.time()
-            with sqlite3.connect(DB_PATH) as db:
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                 for p21 in sps:
                     if not isinstance(p21, dict):
                         continue
@@ -139,7 +138,7 @@ def _imp21_identity_extras(zf, username, stats):
                         st["prompts"].append({"name": nm, "state": "no-id-skip"})
                         continue
                     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", pid):
-                        # AUDIT/F4: archive ids are FOREIGN text and became the
+                        # Archive ids are FOREIGN text and became the
                         # primary key verbatim; the Settings prompt library
                         # then built HTML attributes from them. Native ids are
                         # uuid4 and Agora's are UUIDs - anything else is not a
@@ -165,7 +164,7 @@ def _imp21_identity_extras(zf, username, stats):
             aid = _imp21_active_id(zf)
             if aid:
                 try:
-                    with sqlite3.connect(DB_PATH) as db:
+                    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                         hit = db.execute("SELECT 1 FROM prompts WHERE id=? AND username=?", (aid, username)).fetchone()
                     if hit and (get_setting("active_prompt", "", username) or "").strip():
                         st["active_prompt"] = "exists-keep:" + (get_setting("active_prompt", "", username) or "")[:8]
@@ -177,13 +176,13 @@ def _imp21_identity_extras(zf, username, stats):
                 except sqlite3.Error:
                     st["active_prompt"] = "db-error"
     except Exception:
-        log.exception("U21: identity extras failed")
+        log.exception("identity extras failed")
         st["error"] = "see log"
     stats["u21"] = st
 def _imp21_settings_translate(zf, username, stats):
     """restore branch: Agora-NAMED settings keys translated into the allowlist.
     (The native settings restore compares raw archive keys against NOIR names,
-    so a real .agora settings.json matched nothing before U21.) Keep-existing:
+    so a real .agora settings.json matched nothing .) Keep-existing:
     a translated key that NOIR already holds is never overwritten; the live
     value wins and the archive value ships in the report (truncated)."""
     st = []
@@ -221,12 +220,12 @@ def _imp21_settings_translate(zf, username, stats):
                 st.append({"agora": ak, "cairn": ck, "state": "keep-existing",
                            "cairn_val": cur[:40], "agora_val": val[:40]})
         if changed:
-            log.warning("U21 import by %s TRANSLATED-RESTORED SETTINGS KEYS: %s", username, ", ".join(sorted(changed)))
+            log.warning("import by %s TRANSLATED-RESTORED SETTINGS KEYS: %s", username, ", ".join(sorted(changed)))
     except Exception:
-        log.exception("U21: settings translation failed")
+        log.exception("settings translation failed")
     stats["u21_settings_translated"] = st
 def _imp21_secrets(zf, username, stats):
-    """import_secrets door (U21, K80 ruling 2026-10-07): api_keys.json ->
+    """import_secrets door: api_keys.json ->
     model_key_<prov> settings rows + CV1 vault seals. NEVER clobbers a live
     key or seal; values never appear in stats, responses, or logs. Names and
     fingerprints match the proven CLI chain for cross-audit."""
@@ -251,7 +250,7 @@ def _imp21_secrets(zf, username, stats):
         def seal(name, value):
             vb = str(value).encode("utf-8")
             try:
-                with sqlite3.connect(DB_PATH) as db:
+                with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                     # Older imports used the name with agora-. Do not save the same secret twice.
                     if db.execute("SELECT 1 FROM vault WHERE username=? AND name IN (?,?)",
                                   (username, name, name.replace("noir-import-", "agora-import-", 1))).fetchone():
@@ -270,7 +269,7 @@ def _imp21_secrets(zf, username, stats):
                 st["keys"].append({"name": name, "state": "sealed+verified", "bytes": len(vb), "fp": _fp21(vb.decode("utf-8", "replace"))})
                 st["sealed"] += 1
             except Exception:
-                log.exception("U21: vault seal failed for %s", name)
+                log.exception("vault seal failed for %s", name)
                 st["keys"].append({"name": name, "state": "error"})
         for e in (ak.get("apiKeys") or []):
             if not isinstance(e, dict) or not e.get("key"):
@@ -310,12 +309,12 @@ def _imp21_secrets(zf, username, stats):
                 if val:
                     seal("noir-import-dev-%s-%s" % (dn, fld.lower()), val)
         if st["sealed"]:
-            log.warning("U21 import by %s sealed %d vault entries from archive (values never logged)", username, st["sealed"])
+            log.warning("import by %s sealed %d vault entries from archive (values never logged)", username, st["sealed"])
     except Exception:
-        log.exception("U21: secrets import failed")
+        log.exception("secrets import failed")
         st["api_keys"] = "error-see-log"
 
-# PATCH40/U24: run-order restamp. Agora merged answer rows carry the turn's
+# Run-order restamp. Agora merged answer rows carry the turn's
 # START timestamp; per-tool card rows carry later ones. NOIR has no run
 # column and renders ORDER BY ts, so imported merged answers landed ABOVE
 # their own cards. This restamps merged rows (assistant, tool_calls set,
@@ -502,7 +501,7 @@ def _agora_room_records(snapshot):
 
 def _import_cairn_archive(zf, username, restore, restore_identity=False, import_secrets=False,
                           version=None, native_records=None, sync=None):
-    """S4f7: import a .cairn/.agora archive (manifest v1..6) into username's account.
+    """Import a .cairn/.agora archive (manifest v1..6) into username's account.
     Returns (stats, restored). Conversation ids are always new UUIDs (re-import
     = explicit duplicate); FTS stays in sync via the F6 triggers."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0, "mech_skipped": 0}
@@ -526,10 +525,10 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             msgs_by_conv[cid] = active
     else:
         raw = zf.read("conversations.json").decode("utf-8", "replace")
-        seen_top = set()   # P1-F/P (round-5 Finding P): _iter_json_doc yields EVERY
+        seen_top = set()   # _iter_json_doc yields EVERY
         # occurrence of a duplicate top-level key while json.loads keeps only the last
-        # - two readers, one document, different truths. An archive like this is
-        # malformed by intent, not accident: fail closed (M/N posture, round 4.7).
+        # two readers, one document, different truths. An archive like this is
+        # malformed by intent, not accident: fail closed.
         for key, val in _iter_json_doc(raw):
             if key in seen_top:
                 raise ValueError("duplicate top-level key %r in conversations.json" % key)
@@ -551,7 +550,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             if cid in conv_ids:
                 msgs_by_conv.setdefault(cid, []).append(m)
     now = time.time()
-    # A5/V10 (round-9 audit): a tiny archive used to multiply on disk -
+    # A tiny archive used to multiply on disk -
     # every message reference to the SAME zip entry re-read it and wrote
     # another file (output = refs x entry size, unbounded by the archive).
     # Now: read each distinct entry AT MOST once (handler caps bound the
@@ -562,9 +561,9 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
     _entry_bytes = {}
     _written = []
     retired_files = []
-    _db = sqlite3.connect(DB_PATH)
+    _db = sqlite3.connect(DB_PATH, timeout=DB_WAIT)
     try:
-        # A5/V10: ONE transaction for the whole archive - begin once here,
+        # ONE transaction for the whole archive - begin once here,
         # commit once after the loop; any failure rolls back every row and
         # unlinks every staged file (no partial imports).
         _db.execute("BEGIN IMMEDIATE")
@@ -598,7 +597,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     continue   # Written on NOIR since the last sync; its row stays as it is.
                 role = "user" if m.get("participant") == "USER" else "assistant"
                 content = m.get("text") or ""
-                # U20 (patch29): Agora fidelity transform (see _agora_fidelity).
+                # Agora fidelity transform (see _agora_fidelity).
                 _u20_skip, _u20_tc, _u20_reason, _u20_extra = _agora_fidelity(m, role, version)
                 if _u20_skip:
                     stats["mech_skipped"] += 1
@@ -606,7 +605,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                 if _u20_extra:
                     content = (content + "\n\n" + _u20_extra).strip() if content else _u20_extra
 
-                # U20 (patch29b): attachment-carrying USER rows whose text is
+                # Attachment-carrying USER rows whose text is
                 # a bare JSON object with a 'type' key are Agora tool-argument
                 # echoes, not human turns - blank the text, keep the attach.
                 if role == "user" and content.lstrip().startswith("{"):
@@ -650,8 +649,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         if entry not in _entry_bytes:
                             _entry_bytes[entry] = zf.read(entry)
                         _esize = len(_entry_bytes[entry])
-                    name = _safe_upload_name(str(it.get("file_name") or "file"))  # P1-E/J: was dir-strip-only; CR/LF/quote reached the header sink
-                    # A5: the quota budget accrues PER REFERENCE (the report's
+                    name = _safe_upload_name(str(it.get("file_name") or "file"))  # Was dir-strip-only; CR/LF/quote reached the header sink
+                    # The quota budget accrues PER REFERENCE (the report's
                     # cumulative decoded-output budget) - boot hygiene recomputes
                     # user_quota as SUM(a.size) over rows, so the charge must
                     # match the row ledger, not the on-disk dedupe.
@@ -667,7 +666,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     if kind == "video" and it.get("full_video_ms") and it.get("image_index") is None:
                         _full_videos.add(stored)
                     _mitems.append((_ent, stored, name, it.get("mime_type"), _esize, kind))
-                # U22 (patch37, K80 2026-10-07 "keep going lol"): .agora media
+                # .agora media
                 # parity. CLI mirror chain (agora_media.py) landed 527 rows from
                 # the Oct-5 export; this door landed 252. Classifier-proven: the
                 # fidelity skip kills NO media rows; 204 images ride 7 gallery
@@ -689,7 +688,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                         if _p37e not in _entry_bytes:
                             _entry_bytes[_p37e] = zf.read(_p37e)
                         _esize = len(_entry_bytes[_p37e])
-                    # A5: charge per REFERENCE (row ledger), like the native path.
+                    # Charge per REFERENCE (row ledger), like the native path.
                     _conv_total += _esize
                     if _p37e not in _conv_files:
                         _p37n = _safe_upload_name(_p37e.rsplit("/", 1)[-1])
@@ -753,7 +752,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                             fp.write_bytes(_entry_bytes[_ent])
                         else:
                             zf.extract(_ent, fp)
-                        _p1i_owner_only_file(fp)   # P1-I/S09
+                        _p1i_owner_only_file(fp)
                     att_id = str(uuid.uuid4())
                     _db.execute("INSERT INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts, user_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
                                (att_id, new_cid, name, stored, mime, size, "file" if sync is None else "sync",
@@ -787,7 +786,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             _mobile_finalize_archive(_db, sync, sync_sources)
         if version < 5:
             _p40_run_order_fix(_db, stats, before_import_rowid)  # Legacy archives sort by timestamp.
-        _db.commit()   # A5/V10: ONE publish - all conversations or none
+        _db.commit()   # ONE publish - all conversations or none
     except BaseException:
         try:
             _db.rollback()
@@ -810,7 +809,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
     _changed_keys = []
     _identity_written = False
     if restore_identity and version < 5:
-        # P1-D/B2 (round-3 audit): the identity layer (memory files + system
+        # The identity layer (memory files + system
         # prompt) shapes EVERY future turn of the owner's agent, and the
         # .cairn importer's entire purpose is ingesting FOREIGN archives.
         # Writing identity now takes its OWN explicit flag (UI: separate
@@ -820,7 +819,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
         # carry memories/memory_db/<namespace>/<name>.md; pre-R7a archives are
         # flat and land in the DAEMON OWNER's namespace (they came from the
         # one global pool only the owner could ever write). Unsafe namespaces
-        # and names are refused LOUD (S15: no silent skips).
+        # and names are refused LOUD.
         _r7_refused = 0
         for n3 in zf.namelist():
             if n3.startswith("memories/memory_db/") and n3.endswith(".md"):
@@ -839,8 +838,8 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     _r7_refused += 1
                     log.warning("import: refused memory entry %s (unsafe namespace or name)", n3)
                     continue
-                # AUDIT/F12: declared size first (never inflate an oversized
-                # member), and the R11-03 per-principal TOTAL ceiling this
+                # Declared size first (never inflate an oversized
+                # member), and the per-principal TOTAL ceiling this
                 # write site was missing.
                 try:
                     if zf.getinfo(n3).file_size > MEMORY_FILE_CAP:
@@ -872,9 +871,9 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             try:
                 sps = json.loads(zf.read("system_prompts.json"))
                 if isinstance(sps, list) and sps:
-                    # U21 fix: honor the archive's OWN active pointer. In a real
+                    # Fix: honor the archive's OWN active pointer. In a real
                     # export sps[0] is the OLDER library entry (this box's sps[0]
-                    # was Mara v1.1 while the active prompt was Mara1.2) — the
+                    # was the agent v1.1 while the active prompt was Mara1.2) — the
                     # old code woke the wrong instance.
                     _pick21 = sps[0]
                     _aid21 = _imp21_active_id(zf)
@@ -899,7 +898,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             except Exception:
                 log.exception("import: system prompt restore failed")
     if restore:
-        # P1-D/B2: settings restore keeps its own flag (safe keys only -
+        # Settings restore keeps its own flag (safe keys only -
         # _NOIR_SAFE_SETTINGS). No longer coupled to identity writes.
         if "settings.json" in names:
             try:
@@ -908,7 +907,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                     for k3, v2 in s2.items():
                         if str(k3).startswith(EXPORT_SECRET_PREFIXES) or str(k3) in EXPORT_SECRET_NAMES:
                             continue
-                        # P1-C/F11 (round-2 audit): positive allowlist. The old
+                        # Positive allowlist. The old
                         # rule - "everything not secret-prefixed" - let an
                         # imported archive rewrite v1_token or repoint
                         # model_custom. Restore may touch known-safe keys only.
@@ -921,13 +920,13 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
             except Exception:
                 log.exception("import: settings restore failed")
     if _changed_keys:
-        # P1-D/B2 (round-3 audit minimum): an import that DID move settings
+        # An import that DID move settings
         # leaves a named trail - every key, at WARN, and in the response.
         log.warning("cairn import by %s CHANGED SETTINGS KEYS: %s",
                     username, ", ".join(sorted(_changed_keys)))
     stats["settings_keys_changed"] = sorted(_changed_keys)
     stats["identity_restored"] = _identity_written
-    # U21 (patch36): perfect-mirror extras behind the SAME gates (handler 403s
+    # Perfect-mirror extras behind the SAME gates (handler 403s
     # any of these flags for non-principals). Order: identity -> settings
     # translation -> secrets.
     if restore_identity:
@@ -939,7 +938,7 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
     return stats, restored
 
 def _import_chatgpt(convs, username):
-    """S4f7: import ChatGPT-export conversations (mapping tree flattened root->leaf)."""
+    """Import ChatGPT-export conversations (mapping tree flattened root->leaf)."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0}
     now = time.time()
     _plan = []
@@ -966,8 +965,8 @@ def _import_chatgpt(convs, username):
             role = (msg.get("author") or {}).get("role") or ""
             if role not in ("user", "assistant"):
                 continue
-            # AUDIT/B6: three crashes lived in these six lines. (1) a string
-            # content fell through to content_obj.get() below; (2) multimodal
+            # Three crashes lived in these six lines. (1) a string
+            # content fell through to content_obj.get below; (2) multimodal
             # parts are dicts with NO "text" key (image_asset_pointer...), so
             # the join saw None and raised TypeError - any ChatGPT export with
             # one image in it died as a 500 "import failed"; (3) a non-string
@@ -999,18 +998,18 @@ def _import_chatgpt(convs, username):
             try:
                 ts = float(msg.get("create_time") or conv.get("create_time") or now)
             except (TypeError, ValueError):
-                ts = now   # AUDIT/B6: junk timestamps degrade to "now", not a 500
+                ts = now   # Junk timestamps degrade to "now", not a 500
             stopped = 1 if md.get("is_complete") is False else 0
             rows.append((role, text, reasoning, ts, stopped))
         if not rows:
             continue
         title = str(conv.get("title") or rows[0][1][:50] or "Imported conversation")[:200]
         _plan.append((title, rows))
-    # AUDIT/B6: ONE transaction for the whole archive (the .cairn door already
+    # ONE transaction for the whole archive (the .cairn door already
     # works this way, A5/V10). The old per-conversation commit meant a crash
     # on conversation #40 left #1-39 imported behind a 500 - and the natural
     # retry duplicated them.
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         for title, rows in _plan:
             new_cid = str(uuid.uuid4())
             db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",
@@ -1023,7 +1022,7 @@ def _import_chatgpt(convs, username):
     return stats
 
 def _import_claude(convs, username):
-    """S4f7: import Claude-export conversations (chat_messages; attachments are
+    """Import Claude-export conversations (chat_messages; attachments are
     metadata-only in Claude exports - a note is appended so nothing vanishes silently)."""
     stats = {"conversations": 0, "messages": 0, "attachments": 0}
     now = time.time()
@@ -1040,7 +1039,7 @@ def _import_claude(convs, username):
                 sender = "user"
             if sender not in ("user", "assistant"):
                 continue
-            # AUDIT/B6: same type discipline as the ChatGPT door - a non-list
+            # Same type discipline as the ChatGPT door - a non-list
             # "content" or a non-string "text" must not reach iteration/sqlite.
             _cl = m.get("content") if isinstance(m.get("content"), list) else []
             text = m.get("text") if isinstance(m.get("text"), str) else ""
@@ -1065,8 +1064,8 @@ def _import_claude(convs, username):
             continue
         title = str(conv.get("name") or conv.get("summary") or "Imported conversation")[:200]
         _plan.append((title, rows))
-    # AUDIT/B6: one transaction for the whole archive (see _import_chatgpt).
-    with sqlite3.connect(DB_PATH) as db:
+    # One transaction for the whole archive (see _import_chatgpt).
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         for title, rows in _plan:
             new_cid = str(uuid.uuid4())
             db.execute("INSERT INTO conversations (id, title, created_at, updated_at, user_id) VALUES (?,?,?,?,?)",

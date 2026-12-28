@@ -1,6 +1,6 @@
 # Model providers. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── S4e: model provider BYOK (staged 2026-09-17) ───────────────────────────
+# ───: model provider BYOK ───────────────────────────
 # ONE resolver, ONE OpenAI-compat adapter, ONE small Anthropic-native adapter.
 # The shared file key is no longer the default path: provider + write-only key
 # live in per-user settings. No key configured = clean 503 + a pointer to
@@ -9,7 +9,7 @@
 #
 # Wire formats:
 #   OAI-compat (featherless, openai, openrouter, gemini, groq, mistral,
-#   together, chutes, custom): POST {base}/chat/completions, Bearer auth, OAI SSE.
+#   together, chutes, deepseek, qwen, opencode, custom): POST {base}/chat/completions, Bearer auth, OAI SSE.
 #   Anthropic (native): POST {base}/messages, x-api-key + anthropic-version,
 #   Anthropic SSE converted to OAI-shaped chunks on the way in, so the
 #   daemon's battle-tested OAI processing loop is shared, unbranched.
@@ -20,9 +20,9 @@
 # web_fetch) no SSRF private-range guard is applied. Self-hosted endpoints
 # (Ollama, LM Studio) are a supported use case.
 #
-# get_api_key() / KEY_PATH stay defined but unused by the model path — the
+# get_api_key / KEY_PATH stay defined but unused by the model path — the
 # file stays on disk as a documented ROLLBACK seam (revert the daemon and it
-# works again; wiping the file is K80's call).
+# works again; wiping the file is the owner's call).
 
 MODEL_PROVIDERS = (
     ("featherless", "Featherless", "https://api.featherless.ai/v1", False),
@@ -34,14 +34,17 @@ MODEL_PROVIDERS = (
     ("mistral", "Mistral", "https://api.mistral.ai/v1", False),
     ("together", "Together", "https://api.together.xyz/v1", False),
     ("chutes", "Chutes", "https://llm.chutes.ai/v1", False),
+    ("deepseek", "DeepSeek", "https://api.deepseek.com", False),
+    ("qwen", "Qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", False),
+    ("opencode", "OpenCode Go", "https://opencode.ai/zen/go/v1", False),
     ("ollama", "Ollama (local)", "http://127.0.0.1:11434/v1", False),
     ("custom", "Custom", "", False),
 )
 MODEL_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS)
-EMBED_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS if not p[3])  # Anthropic has no embeddings
+EMBED_PROVIDER_IDS = tuple(p[0] for p in MODEL_PROVIDERS if not p[3] and p[0] not in ("deepseek", "opencode"))  # these have no embeddings
 MODEL_KEY_PROVIDERS = tuple(p[0] for p in MODEL_PROVIDERS)  # every provider needs a key
 
-# B-21 (K80 2026-09-26 18:40): per-user model shortcuts ("saved models").
+# Per-user model shortcuts ("saved models").
 # The chat model bar and the Settings Model card both read this list;
 # free-text model ids STAY valid everywhere (a 22k-model Featherless
 # catalog cannot be a bare <select>) - shortcuts just save typing
@@ -49,12 +52,12 @@ MODEL_KEY_PROVIDERS = tuple(p[0] for p in MODEL_PROVIDERS)  # every provider nee
 # settings table: [{"provider": "<id>", "model": "<id>", "label": "..."}]
 # Model ids and provider ids are not secret. Deliberately NOT on
 # _NOIR_SAFE_SETTINGS yet: a .cairn import carrying someone else's
-# shortcut list is harmless but pointless until K80 rules she wants
+# shortcut list is harmless but pointless until the owner rules she wants
 # shortcuts to travel between boxes.
 _SAVED_MODELS_MAX = 40
 _SAVED_MODEL_ID_RE = re.compile(r"[A-Za-z0-9._:/\-\u00a1-\uffff]{1,256}")
 def _saved_models_parse(raw):
-    # All-or-nothing contract (B-18 pattern): a bad SHAPE is an error the
+    # All-or-nothing contract: a bad SHAPE is an error the
     # caller must surface as a 400 - never a half-applied list.
     # Returns (clean_list, "") or (None, "reason").
     if raw is None or str(raw).strip() == "":
@@ -89,11 +92,11 @@ def _saved_models(username):
     # Read path: hand-edited junk in the DB degrades to empty, never 500s.
     lst, err = _saved_models_parse(get_setting("saved_models", "", username) or "")
     return [] if err else (lst or [])
-# S4f2: the S4e 128K floor / 1M cap on context_budget are RETIRED (K80
+# The 128K floor / 1M cap on context_budget are RETIRED (the owner
 # 10:34/11:36 — any model, even local, no matter the size). No floor, no
 # ceiling; the settings page warns when the window is smaller than the
 # prompt instead. The constants go with the two clamps that used them.
-# S4f2: custom model parameters — size cap + reserved keys. The reserved
+# Custom model parameters — size cap + reserved keys. The reserved
 # keys have their own fields (or would break the daemon's own streaming /
 # tool plumbing); rejected at save time, re-filtered at request time.
 MODEL_PARAMS_MAX = 4096
@@ -158,7 +161,7 @@ def _model_of_chat(username, conv_id):
 
 
 def ctx_budget(username, cfg=None):
-    """Per-user context window (default CONTEXT_BUDGET). S4f2: no floor, no
+    """Per-user context window (default CONTEXT_BUDGET). no floor, no
     ceiling — any model, even local, no matter the size. Only structural
     guard: positive; 0/negative falls back to the default, never through.
     With cfg, a limit for that model or its provider comes first."""
@@ -175,11 +178,11 @@ def ctx_budget(username, cfg=None):
     return v if v >= 1 else CONTEXT_BUDGET
 
 
-# ─── P1-J (H09, round-8 audit response 2026-09-25): resolve ONCE, dial ───
+# ───: resolve ONCE, dial ───
 # the IP you vetted. Every SSRF gate in this file answers "may this URL be
 # dialed" from its own getaddrinfo; urllib then resolved AGAIN when the
 # connection was made - a TTL-0 attacker record can answer PUBLIC at the
-# check and 127.0.0.1 at the connect (the P1-A docstring itself called this
+# check and 127.0.0.1 at the connect (the docstring itself called this
 # documented imperfection). These handlers close the window where it is
 # actually exploited: inside the connection. One resolution, every answer
 # vetted, dial vetted IPs in order, while SNI, Host and certificate
@@ -189,8 +192,8 @@ def ctx_budget(username, cfg=None):
 #              and _f17_guard_base; internal hostnames refused)
 #   "lan_ok" - RFC1918 allowed, internal-RESERVED still refused (the
 #              updater's owner LAN dev mode; _f20_guard keeps its posture)
-#   "any"    - owner's own custom base: the local-Ollama door stays open
-#              (K80 design), the win is the single vetted resolution; the
+#   "any" - owner's own custom base: the local-Ollama door stays open
+#              the win is the single vetted resolution; the
 #              metadata-block ranges are refused under EVERY policy
 # Fail closed everywhere: no answers, garbage or policy-missing answers
 # raise before a socket opens. No proxy tunnels on these doors.
@@ -208,10 +211,10 @@ def _p1j_vet(host, port, policy):
         infos = _p1j_sock.getaddrinfo(h, port)
     except Exception:
         raise urllib.error.URLError("pinned connect: " + h + " does not resolve (fail closed)")
-    # R9/B10: keep EVERY answer in resolver order (getaddrinfo RFC 6724
+    # Keep EVERY answer in resolver order (getaddrinfo RFC 6724
     # preference) and dedupe WITHOUT sorting - lexicographic order can put a
     # dead IPv6 literal ahead of a live IPv4. The list IS the contract:
-    # connect() walks it until one address dials.
+    # connect walks it until one address dials.
     ans = []
     for _i in infos:
         _a = _i[4][0]
@@ -228,24 +231,24 @@ def _p1j_vet(host, port, policy):
             raise urllib.error.URLError("pinned connect: internal-reserved address")
         if policy == "public" and not ip.is_global:
             raise urllib.error.URLError("pinned connect: non-public DNS answer")
-    return ans  # R9/B10: every vetted answer, resolver order (list)
+    return ans  # Every vetted answer, resolver order (list)
 _P1J_CONN_CACHE = {}
-# AUDIT/B7: the socket each thread's in-flight provider call is riding, so a
+# The socket each thread's in-flight provider call is riding, so a
 # cancel can actually interrupt it. The P3.6c kill switch used to call
-# resp.close() from the watchdog thread - but the response's BufferedReader
+# resp.close from the watchdog thread - but the response's BufferedReader
 # holds its lock for as long as the agent thread is blocked in a read, so
-# that close() simply WAITED for the read it was meant to interrupt. Measured
+# that close simply WAITED for the read it was meant to interrupt. Measured
 # on the stub provider: Stop during a silent 20 s prefill took effect at
 # second 20, on the first turn and on every later one. (Stop mid-answer
 # worked only because the chunk loop re-checks the event between tokens.)
-# shutdown() on the socket is the one cross-thread call that wakes a blocked
+# shutdown on the socket is the one cross-thread call that wakes a blocked
 # recv. Weak values: an entry disappears with its socket, nothing to sweep.
 import weakref as _b7_weakref
 _P1J_LIVE = _b7_weakref.WeakValueDictionary()   # thread ident -> live provider socket
 def _p1j_abort_thread_call(tid):
     """Wake thread `tid` out of a blocked provider connect/read by shutting
     its socket down at the TCP layer. True when a live socket was signalled.
-    The base-class shutdown is used on purpose: SSLSocket.shutdown() first
+    The base-class shutdown is used on purpose: SSLSocket.shutdown first
     drops its SSL object, which the blocked reader is still standing on."""
     try:
         _s = _P1J_LIVE.get(tid)
@@ -267,7 +270,7 @@ def _p1j_conn_class(base_cls, policy):
     class _P1JPinned(base_cls):
         def connect(self):
             if getattr(self, "_tunnel_host", None):
-                # V05 (v-report): a tunnel means the PROXY picks the ultimate
+                # (v-report): a tunnel means the PROXY picks the ultimate
                 # destination and _p1j_vet never sees that choice. The old
                 # branch deferred to base-class connect under a "none
                 # configured" assumption - the moment the environment hands
@@ -275,10 +278,10 @@ def _p1j_conn_class(base_cls, policy):
                 # these doors are direct-only. If a proxy is ever genuinely
                 # needed, implement a vetted-proxy handler that checks the
                 # ultimate destination and blocks private/link-local (the
-                # V05 alternative) - do NOT re-open this branch.
+                # Alternative) - do NOT re-open this branch.
                 raise urllib.error.URLError("proxy tunnel disallowed by IP policy")
             port = self.port if self.port is not None else (443 if is_https else 80)
-            # R9/B10: walk every vetted answer in resolver order until one
+            # Walk every vetted answer in resolver order until one
             # connects - a dead first address must not fail the whole call.
             sock = None
             last = None
@@ -298,7 +301,7 @@ def _p1j_conn_class(base_cls, policy):
             else:
                 self.sock = sock
             try:
-                _P1J_LIVE[_p1b_threading.get_ident()] = self.sock   # AUDIT/B7
+                _P1J_LIVE[_p1b_threading.get_ident()] = self.sock
             except Exception:
                 pass
     _P1J_CONN_CACHE[key] = _P1JPinned
@@ -322,10 +325,10 @@ def _p1j_build_opener(redirect_guard, policy):
     # {scheme}_open wins - a bare build_opener would keep the default
     # unpinned handlers ahead of ours).
     op = urllib.request.OpenerDirector()
-    # V05: EMPTY proxy map. An env-honoring ProxyHandler hands the dial to
+    # EMPTY proxy map. An env-honoring ProxyHandler hands the dial to
     # the proxy, which then re-resolves the destination on ITS terms -
     # outside every policy above. Direct-only, same posture the NC door
-    # took in V04 (CPython never even registers an empty ProxyHandler, so
+    # took (CPython never even registers an empty ProxyHandler, so
     # nothing in the chain consults the environment).
     for _h in (urllib.request.ProxyHandler({}), urllib.request.UnknownHandler(),
                redirect_guard, _P1J_HTTPHandler(policy), _P1J_HTTPSHandler(policy),
@@ -334,7 +337,7 @@ def _p1j_build_opener(redirect_guard, policy):
         op.add_handler(_h)
     return op
 def _custom_base_blocked(base):
-    """P1-A (K80 ruling 2026-09-22): a NON-owner custom model endpoint may
+    """A NON-owner custom model endpoint may
     only live on the public internet. This is the structural kill-shot for
     the audited chain model_custom -> http://127.0.0.1:8470/v1 (a user
     riding the daemon owner's key and identity through a self-addressed
@@ -359,7 +362,7 @@ def _custom_base_blocked(base):
         try:
             _cips = [i[4][0] for i in _csock.getaddrinfo(_chost, None)]
         except Exception:
-            # P1-C/F2 addendum (round-2 audit): FAIL CLOSED. The old "the call
+            # Addendum: FAIL CLOSED. The old "the call
             # fails on its own" reasoning was a TOCTOU door - a name that does
             # not resolve at the check may resolve to 127.0.0.1 at the call.
             return "endpoint does not resolve"

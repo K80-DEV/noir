@@ -7,7 +7,7 @@ def estimate_tokens(text: str) -> int:
 
 def _msg_text_repr(m: dict) -> str:
     """Text projection of a message for token estimation and compaction.
-    Multimodal user messages (P3.2) carry a list of content parts; _text
+    Multimodal user messages carry a list of content parts; _text
     holds their text-only projection. Each image counts as a flat
     1000-token estimate (4000 chars) — coarse on purpose; it only drives
     the compaction trigger, not billing or correctness. A whole video costs
@@ -99,11 +99,11 @@ def messages_token_count(messages: list) -> int:
         total += estimate_tokens(_msg_text_repr(m)) + 4  # overhead
     return total
 
-# ─── Context Engine (P2: real compaction, verbatim Agora prompt) ─────────────
-# --- S4f9 -> U13: per-user compaction settings (individual level) --------
+# ─── Context Engine ─────────────
+# ->: per-user compaction settings (individual level) --------
 # Blank = the house original: the verbatim Agora prompt is a CODE CONSTANT
 # (COMPACT_PROMPT above), so "reset" is just clearing the settings row -
-# no snapshot needed (unlike the F3 system-prompt editor).
+# no snapshot needed.
 def compaction_prompt_for(username):
     if not username:
         return COMPACT_PROMPT
@@ -180,7 +180,7 @@ def _lg_options(username, conv_id=None):
     """The user's settings, and those of this chat on top."""
     out = dict(_LG_DEFAULT, **_lg_saved(get_setting("notebook", "", username) if username else ""))
     if conv_id:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT notebook FROM conversations WHERE id=?", (conv_id,)).fetchone()
         out.update(_lg_saved(row[0] if row else ""))
     return out
@@ -195,7 +195,7 @@ def _lg_split(answer):
 def _lg_store(conv_id, lines, ids, now=None):
     """ids: the ids of the messages the model saw, by the numbers it saw them with."""
     now, new = now or time.time(), []
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         known = {(r[0], r[1].casefold()) for r in db.execute("SELECT kind, text FROM chat_notes WHERE conv_id=? AND gone IS NULL", (conv_id,))}
         for line in lines[:120]:
             found = _LG_LINE.match(line)
@@ -215,7 +215,7 @@ def _lg_store(conv_id, lines, ids, now=None):
 
 
 def _lg_notes(conv_id, gone=False):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         rows = db.execute("SELECT id, kind, text, message_id, ts, gone, by_user FROM chat_notes WHERE conv_id=?"
                           + ("" if gone else " AND gone IS NULL") + " ORDER BY ts", (conv_id,)).fetchall()
     return [dict(zip(("id", "kind", "text", "message", "ts", "gone", "by_user"), r)) for r in rows]
@@ -229,7 +229,7 @@ def _lg_short(text, limit):
 def _lg_calls(conv_id, limit, query="", compacted=False):
     """The newest tool calls of a chat, oldest first: (message id, when, name, arguments, result)."""
     out, query = [], query.casefold()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         for mid, ts, raw in db.execute(
                 "SELECT id, ts, tool_calls FROM messages WHERE conv_id=? AND tool_calls IS NOT NULL"
                 + (" AND compacted_at IS NOT NULL" if compacted else "") + " ORDER BY ts DESC, rowid DESC", (conv_id,)):
@@ -281,7 +281,7 @@ def _lg_block(conv_id, options, budget=8000):
 def _tool_look_back(args, username=None, conv_id=None):
     if not username or not conv_id:
         return "Error: this only works inside a chat."
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         if not db.execute("SELECT 1 FROM conversations WHERE id=? AND user_id=?", (conv_id, username)).fetchone():
             return "Error: this only works inside a chat."
     what, query = str(args.get("what") or "notebook"), str(args.get("query") or "").strip()[:200]
@@ -295,7 +295,7 @@ def _tool_look_back(args, username=None, conv_id=None):
         key = str(args.get("message") or query).strip()
         if not re.fullmatch(r"[\w-]{4,100}", key):
             return "Error: give the id of the message, as the other lists show it."
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = db.execute("SELECT id, role, content, ts, tool_calls FROM messages WHERE conv_id=? AND substr(id,1,?)=? LIMIT 2",
                               (conv_id, len(key), key)).fetchall()
         if len(rows) != 1:
@@ -315,13 +315,13 @@ def _tool_look_back(args, username=None, conv_id=None):
     elif what == "thinking":
         if not options["thinking"]:
             return "The user has switched off looking at earlier thinking in this chat."
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = db.execute("SELECT id, ts, reasoning FROM messages WHERE conv_id=? AND length(trim(coalesce(reasoning,'')))>0"
                               " ORDER BY ts DESC, rowid DESC LIMIT ?", (conv_id, options["thinking"])).fetchall()
         rows = [r for r in rows if query.casefold() in r[2].casefold()][:limit]
         lines = ["- %s message %s: %s" % (stamp(ts), mid[:12], _lg_short(text, 1500)) for mid, ts, text in reversed(rows)]
     elif what == "messages":
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = db.execute("SELECT id, role, content, ts FROM messages WHERE conv_id=? AND role IN ('user','assistant')"
                               " AND length(trim(content))>0 ORDER BY ts DESC, rowid DESC", (conv_id,)).fetchall()
         words = query.casefold().split()
@@ -385,7 +385,7 @@ def _lg_early(conv_id, username):
         cfg, _ = model_config(username, override=_f21_conv_override(conv_id))
         if cfg is None:
             return False
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = [{"role": r[0], "content": r[1]} for r in db.execute(
                 "SELECT role, content FROM messages WHERE conv_id=? AND role IN ('user','assistant') AND compacted_at IS NULL"
                 " AND length(trim(content))>0", (conv_id,))]
@@ -409,7 +409,7 @@ def _lg_early(conv_id, username):
 
 def _lg_change(username, conv_id, body):
     """What the page of a chat's notebook changes. Returns an error or None."""
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         row = db.execute("SELECT notebook FROM conversations WHERE id=? AND user_id=?", (conv_id, username)).fetchone()
         if row is None:
             return "not found"
@@ -433,7 +433,7 @@ def _lg_change(username, conv_id, body):
     return None
 
 
-def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, username=None, prior_summary="") -> str:  # F28/C2
+def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, username=None, prior_summary="") -> str:
     """
     Compact the OLDER portion of `messages` (already minus system prompt)
     using the verbatim Agora compaction prompt. Stores the handoff in the
@@ -442,29 +442,29 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
     """
     if status:
         status("Compacting long conversation into a continuity handoff — this takes a bit...")
-    _kr46 = compact_keep_recent_for(username)  # PATCH46/U29
+    _kr46 = compact_keep_recent_for(username)
     older = messages[:-_kr46]
     model_cfg = compaction_config(username, model_cfg)
     _book = bool(username) and _lg_options(username, conv_id)["on"]
     _ids, _new_notes = {n: m.get("_mid") for n, m in enumerate(older, 1)}, []
     t0 = time.time()
-    # PATCH42/U26: windowed chained compaction (K80 2026-10-07). Fresh
+    # Windowed chained compaction. Fresh
     # Agora-style imports carry the FULL uncompacted history at once (lore
     # convs here run 1.5M-9.2M chars). One-shot compaction of a transcript
     # bigger than the model's own window dies at the provider, the except
     # path then hard-trims to COMPACT_KEEP_RECENT, and the user quietly
     # loses their older context with no summary. Window the transcript so
     # every call fits, and chain the parts through the prior-summary merge
-    # lane F28/C2 already proved in production. Single-window conversations
+    # lane already proved in production. Single-window conversations
     # build a byte-identical request to the pre-patch code.
-    # PATCH55/U38b (K80 2026-10-08 "I think the 503s have to do with it
+    # (the owner "I think the 503s have to do with it
     # trying to compact more than 256k" - she was right): the window must fit
     # the COMPACTION MODEL's own context, not 55% of the chat budget. Two
     # compounding bugs: estimate_tokens is len//4 (English-ish) and imported
     # tool/JSON corpora tokenize ~2x denser, AND the chained prior summary
     # (up to COMPACT_MAX_TOKENS) plus the compaction prompt ride the SAME
     # request but were never subtracted. Observed: three identical-data folds
-    # on K80's "building me" conv died at 196/192/191s with HTTP 503 while
+    # on the owner's "building me" conv died at 196/192/191s with HTTP 503 while
     # normal turns succeeded minutes apart = deterministic, data-dependent.
     # New cap: 35% of budget minus summary+prompt headroom (floor 15k).
     # At her 262,144 budget: 57,750 est/chunk; even at 2x estimate density
@@ -497,8 +497,8 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                 status("Compacting long conversation into a continuity handoff - part %d of %d..." % (_i26 + 1, len(_chunks26)))
             _have = _new_notes_text(conv_id, _new_notes) if _book else ""
             payload = {
-                # AUDIT/B3: model_cfg["model"] is the single source of truth
-                # (same rule agent_loop documents for F21). Re-reading the
+                # model_cfg["model"] is the single source of truth
+                # Re-reading the
                 # caller's own "model" row sent the WRONG id whenever the
                 # provider in model_cfg was not that row's provider: per-chat
                 # overrides, family accounts and share clones (no row at all
@@ -507,10 +507,10 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                 "model": (model_cfg or {}).get("model") or get_setting("model", DEFAULT_MODEL, username),
                 "messages": [
                     {"role": "user", "content": compact_content(compaction_prompt_for(username) + (_LG_ASK if _book else "") + "\n\n" + _have +
-                     # F28/C2: chain the handoff. When an earlier compaction
+                     # Chain the handoff. When an earlier compaction
                      # exists it rides the transcript as a labeled section, so
                      # this run MERGES the old continuity instead of silently
-                     # replacing it. PATCH42/U26: chained windows ride this
+                     # replacing it. chained windows ride this
                      # same lane as the running summary.
                      ((("--- PREVIOUS CONTINUITY HANDOFF (a compaction of even older history. "
                         "Merge it into your output so nothing is lost; it is compressed "
@@ -522,15 +522,15 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                 "temperature": 0.3,
                 "max_tokens": COMPACT_MAX_TOKENS,
             }
-            # S4e: the provider layer builds the request (URL + auth + native
+            # The provider layer builds the request (URL + auth + native
             # body conversion). The shared file key is not consulted.
-            # U37c: transient provider weather (503 today) gets two patient
+            # Transient provider weather (503 today) gets two patient
             # retries before the old trim fallback; hard errors raise straight through.
             for _t54 in range(3):
                 try:
                     req = build_model_request(model_cfg, dict(payload, side_job=True))
-                    with _provider_urlopen(model_cfg, req, timeout=300) as resp:  # P1-C/F2
-                        result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "provider"))  # P1-H/W
+                    with _provider_urlopen(model_cfg, req, timeout=300) as resp:
+                        result = json.loads(_p1h_read(resp, _P1H_PROVIDER_BODY_CAP, "provider"))
                     _usage_note(model_cfg, payload["model"], result.get("usage"))
                     break
                 except urllib.error.URLError as _e54:  # HTTPError is a URLError subclass
@@ -548,10 +548,10 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
                 raise RuntimeError("empty compaction summary")
             _new_notes += _lines
     except Exception as e:
-        # PATCH55/U38c: a bare "HTTP Error 503" cannot distinguish provider
+        # A bare "HTTP Error 503" cannot distinguish provider
         # overload from a context-length refusal, and that distinction IS the
         # diagnosis (this exact ambiguity cost a wrong "provider weather" call
-        # on 2026-10-08). Capture a capped slice of the provider error body.
+        # on). Capture a capped slice of the provider error body.
         _body38 = ""
         try:
             if hasattr(e, "read"):
@@ -562,11 +562,11 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
         return ""
 
     now = time.time()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.execute("INSERT INTO compactions (id, conv_id, summary, msg_count, ts) VALUES (?,?,?,?,?)",
                    (str(uuid.uuid4()), conv_id, summary, len(older), now))
         ids = [m.get("_mid") for m in older if m.get("_mid")]
-        # F28/C3: chunked mark. A single giant IN() over a 30k-message
+        # Chunked mark. A single giant IN over a 30k-message
         # conversation would breach SQLite's host-parameter ceiling and die
         # mid-compaction (summary stored, rows never marked, thrash forever).
         for _i in range(0, len(ids), 500):
@@ -586,7 +586,7 @@ def run_compaction(conv_id: str, messages: list, model_cfg: dict, status=None, u
 # P3.6e: model-facing annotation appended to assistant rows that were
 # stopped mid-generation (stored content stays pristine)
 STOPPED_SCAR = "[stopped by user mid-generation - this answer is incomplete]"
-# ─── PATCH44/U28: manual "Context Compact" (K80 2026-10-07: "I need to be
+# ───: manual "Context Compact" (the owner: "I need to be
 # able to initiate a compaction as well.") — POST /api/compact folds THIS
 # conversation on a daemon thread; /api/ctx carries the job so the badge
 # shows it and a reloaded tab re-attaches. A manual fold NEVER trims: if the
@@ -601,13 +601,13 @@ def _u28_compact_worker(conv_id, username, job):
         if cfg is None:
             job["state"] = "failed"; job["detail"] = err or "no model key configured"
             return
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             _row = db.execute("SELECT summary FROM compactions WHERE conv_id=? ORDER BY ts DESC LIMIT 1",
                               (conv_id,)).fetchone()
             db.row_factory = sqlite3.Row
             _rows = db.execute(
                 "SELECT id, role, content, attachments, stopped FROM messages WHERE conv_id=? "
-                "AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",  # U37a
+                "AND role IN ('user','assistant') AND compacted_at IS NULL AND length(trim(content)) > 0 ORDER BY ts, rowid",
                 (conv_id,)).fetchall()
         # Same row shape build_api_messages builds (STOPPED_SCAR + attachment
         # parts), so the manual fold sees exactly what a real turn would see.
@@ -625,7 +625,7 @@ def _u28_compact_worker(conv_id, username, job):
                     if isinstance(parts, list):
                         msg["_text"] = text_repr
             msgs.append(msg)
-        _kr46 = compact_keep_recent_for(username)  # PATCH46/U29
+        _kr46 = compact_keep_recent_for(username)
         if len(msgs) <= _kr46:
             job["state"] = "failed"; job["detail"] = "nothing to fold yet - this chat already fits its window"
             return
@@ -634,11 +634,11 @@ def _u28_compact_worker(conv_id, username, job):
                                  username=username, prior_summary=(_row[0] if _row and _row[0] else ""))
         if summary:
             job["state"] = "done"; job["detail"] = "handoff saved (" + str(len(summary)) + " chars)"
-            log.info("U28: manual compaction landed for conv %s", conv_id)
+            log.info("manual compaction landed for conv %s", conv_id)
         else:
             job["state"] = "failed"; job["detail"] = "the model returned no handoff - history untouched"
     except Exception as e:
-        log.exception("U28: manual compaction crashed for conv %s", conv_id)
+        log.exception("manual compaction crashed for conv %s", conv_id)
         job["state"] = "failed"; job["detail"] = "error: " + str(e)[:200]
     finally:
         job["ts"] = time.time()

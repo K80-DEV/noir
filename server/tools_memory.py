@@ -1,18 +1,18 @@
 # Memory and looking through old chats. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── S4f5: memory tool (the agent's own memory files) ───────────────────────
-# R7a: files are PER PRINCIPAL (identity/memory/<username>/*.md) and reach
+# ───: memory tool (the agent's own memory files) ───────────────────────
+# Files are PER PRINCIPAL (identity/memory/<username>/*.md) and reach
 # the prompt via system_prompt_for(username). This tool is how the agent keeps
-# them current (the living facts file, S3m). Writes are locked, capped,
+# them current. Writes are locked, capped,
 # and reloaded so the next request sees them.
-# K80 2026-09-17 17:03: 32KB is a WARNING threshold, not a wall - the
-# house pattern (F2/F3): warn with the consequence (the file ships in
+# The owner: 32KB is a WARNING threshold, not a wall - the
+# house pattern: warn with the consequence (the file ships in
 # the system prompt on EVERY request and eats the context budget). The
 # 256KB per-file ceiling is the structural OOM guard, same class as the
 # editor's 8MB.
 MEMORY_FILE_WARN = 32768   # 32KB - warn with the consequence
 MEMORY_FILE_CAP = 262144   # 256KB per-file structural ceiling (reject)
-# R11-03 (M26): per-principal TOTAL ceiling across all of a principal's .md
+# Per-principal TOTAL ceiling across all of a principal's .md
 # files. Without it any resident (memory is a user-tier tool) can fill the
 # disk and inflate every future prompt without bound. 8 MB is already far
 # past any sane memory set; the whole set ships in the system prompt.
@@ -35,7 +35,7 @@ def _store_total_bytes(d, exclude=None):
 _MEMORY_LOCK = Lock()
 
 def _memory_file_path(name, username=None):
-    """S4f5 + R7a: (file name, principal) -> a path inside THAT principal's
+    """(file name, principal) -> a path inside THAT principal's
     namespace, or None if unsafe. Basename only, .md required, no dotfiles,
     no path separators, sane length - and the namespace comes from the
     authenticated principal (or a re-validated import string), NEVER from
@@ -52,7 +52,7 @@ def _memory_file_path(name, username=None):
     return d / name
 
 def _memory_warn(size):
-    """S4f5: the consequence line for files over the soft threshold."""
+    """The consequence line for files over the soft threshold."""
     if size <= MEMORY_FILE_WARN:
         return ""
     return (" NOTE: this file is now %d bytes (~%d est. tokens). Memory files "
@@ -61,7 +61,7 @@ def _memory_warn(size):
             "conversation and push older history into compaction sooner. "
             "Keep it signal, not transcript." % (size, size // 4))
 
-# U50 (Agora MemoryManager parity): per-directory description sidecar, same
+# (Agora MemoryManager parity): per-directory description sidecar, same
 # file name Agora uses (memory_meta.json, sits beside the .md files). It NEVER
 # rides the system prompt - every projection/import/list path globs *.md only,
 # so a .json beside the files is invisible to them by construction. Corrupt or
@@ -83,7 +83,7 @@ def _mem_meta_write(d, values):
     except Exception as e:
         log.warning("memory meta write failed in %s: %s", d, e)
 def _mem_count(hay, needle):
-    """U50: Agora's countOccurrences - NON-OVERLAPPING exact matches. Empty
+    """Agora's countOccurrences - NON-OVERLAPPING exact matches. Empty
     needle returns 0 by contract (callers must refuse it; an unguarded find
     would loop forever)."""
     if not needle:
@@ -97,7 +97,7 @@ def _mem_count(hay, needle):
         n += 1
         start = i + len(needle)
 def _mem_layer_bytes(d, exclude=None):
-    """U50: summed *.md bytes in one active share layer (the append-path
+    """Summed *.md bytes in one active share layer (the append-path
     ceiling loop lifted verbatim, plus exclude for whole-file rewrites)."""
     used = 0
     if d.is_dir():
@@ -112,7 +112,7 @@ def _mem_layer_bytes(d, exclude=None):
 def _tool_memory(args: dict, username=None, conv_id=None) -> str:
     """Execute a memory operation and return the result as a string.
 
-    NOIR ledger wrapper (T9 E1, 2026-12-22): recorded curation — every memory
+    NOIR ledger wrapper: recorded curation — every memory
     state change lands as a memory.edit row with before/after content-hash
     receipts (sha256[:16]) and, when the caller supplied one, the description
     as evidence. Fail-open. Only ACTUAL state changes are recorded (identical
@@ -173,7 +173,7 @@ def _tool_memory(args: dict, username=None, conv_id=None) -> str:
                      mark={"verified": (_after9 is None) if _action9 == "delete" else (_after9 is not None),
                            "artifact": "memory-file-sha16:%s" % (_after9 or "absent"),
                            "verifier": "_tool_memory"})
-        # scar 2026-12-22 (T9 E2E): delete originally marked verified=False
+        # scar: delete originally marked verified=False
         # because after=None; a successful delete read as unverified. Fixed:
         # delete verified <=> absence observed; writes verified <=> receipt exists.
     except Exception:
@@ -182,21 +182,21 @@ def _tool_memory(args: dict, username=None, conv_id=None) -> str:
 
 
 def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
-    """S4f5 + R7a: the agent's own memory files, NAMESPACED PER PRINCIPAL.
+    """The agent's own memory files, NAMESPACED PER PRINCIPAL.
     list | read | append | create | replace | prepend | patch | rename |
     describe | delete (U50, Agora MemoryToolProvider parity - NOIR keeps its
     proven single-tool dispatch instead of Agora's six definitions; the
     operations are Agora's, the fences are NOIR's). Every action is scoped
     to that principal's
-    directory - a resident's Mara can neither read nor write the owner's
-    memory, and the owner's Mara cannot reach into a resident's."""
+    directory - a resident's the agent can neither read nor write the owner's
+    memory, and the owner's the agent cannot reach into a resident's."""
     action = str(args.get("action") or "list").strip().lower()
     name = str(args.get("name") or "").strip()
-    # S06 (0.6s): the allow_memory box OFF means a share clone gets NO memory
+    # The allow_memory box OFF means a share clone gets NO memory
     # plane at all - not the projection (gated in load_system_prompt), not
     # reads, not writes. Polite in-band decline, not a schema error, so the
     # agent can tell the guest instead of hallucinating a memory.
-    # U50: the fence stopped enumerating actions - a share clone with memory
+    # The fence stopped enumerating actions - a share clone with memory
     # OFF gets NO memory plane for ANY action, present or future. Fail-closed
     # by shape, not by list membership.
     if _is_share_principal(username) and not _share_memory_allowed(username):
@@ -204,7 +204,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
                 "both directions, but nothing is remembered between "
                 "conversations here.")
     if _is_share_principal(username):
-        # B5: a share clone's memory plane is LAYERED (seed read-only, room
+        # A share clone's memory plane is LAYERED (seed read-only, room
         # while history is ON, one private partition per visit while it is
         # OFF). The gid comes from the conversation's own stamp - never from
         # the request. Fail-closed: no valid write layer, no write.
@@ -221,7 +221,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
                     f.name, f.stat().st_size,
                     (" - " + _mm50[f.name]) if _mm50.get(f.name) else "") for f in files)
         return "No memory files yet. Create one with action=append."
-    # U50 (Agora read_memory_file parity): names[] multi-read does NOT require
+    # (Agora read_memory_file parity): names[] multi-read does NOT require
     # a single 'name' (Agora: name optional when names is present) - resolved
     # ahead of the single-name guard. A bad or missing entry is reported in
     # place; the rest still ships.
@@ -265,7 +265,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
                         "longer matters, and write the result back with "
                         "action=replace (or action=patch to edit in place)."
                         % (name, size, MEMORY_FILE_CAP))
-            # R11-03 (M26): per-principal total ceiling across all memory files.
+            # Per-principal total ceiling across all memory files.
             if _store_total_bytes(md, exclude=name) + size > MEMORY_TOTAL_CAP:
                 return ("Error: append refused - your memory store would top %d "
                         "bytes total. Delete or trim other memory files first "
@@ -276,7 +276,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
             reload_identity()
             return ("Appended %d bytes to %s (%d bytes total). It is now part of "
                     "your system prompt.%s" % (len(content), name, size, _memory_warn(size)))
-    # U50 (Agora MemoryToolProvider parity): the full edit plane. Agora's
+    # (Agora MemoryToolProvider parity): the full edit plane. Agora's
     # agent got create/edit(replace|patch|rename|describe)/delete from day
     # one; NOIR's had APPEND ONLY - the cap-error text told it to "trim what
     # no longer matters" with no way to obey. Same fences as append:
@@ -417,7 +417,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
         return "Deleted %s. It is out of your system prompt from the next request." % name
     return "Error: unknown action %r (use list, read, append, create, replace, prepend, patch, rename, describe, or delete)" % action
 def _share_memory_tool(args, action, name, username, conv_id):
-    """B5: the memory tool for SHARE principals. Layers (see
+    """The memory tool for SHARE principals. Layers (see
     _share_mem_read_dirs): seed (the creation-time copy, read-only FOREVER -
     appends file under the visit, they never mutate the seed), room (the
     write layer only while history is ON), visits/<gid> (this conversation's
@@ -454,7 +454,7 @@ def _share_memory_tool(args, action, name, username, conv_id):
         if not pp.is_file():
             return "Memory file not found: %s" % nm
         return pp.read_text()
-    # U50: Agora names[] multi-read needs no single 'name' (Agora: name
+    # Agora names[] multi-read needs no single 'name' (Agora: name
     # optional when names is present) - resolved ahead of the single-name
     # guard; per-entry shape validation applies. Seed-first per file.
     if action == "read" and isinstance(args.get("names"), list) \
@@ -499,7 +499,7 @@ def _share_memory_tool(args, action, name, username, conv_id):
                         "action=replace (or action=patch to edit in place)."
                         % (name, size, MEMORY_FILE_CAP))
             # B5 seed immutability: the write layer is room/ or visits/<gid>/
-            # - NEVER the seed base. A same-name append beside a seed file
+            # NEVER the seed base. A same-name append beside a seed file
             # lands in the active layer; the seed copy keeps its bytes.
             # VISIT_MAX_BYTES bounds the whole active layer in BOTH modes
             # (room mode included - the ceiling is per active layer).
@@ -521,7 +521,7 @@ def _share_memory_tool(args, action, name, username, conv_id):
             reload_identity()
             return ("Appended %d bytes to %s (%d bytes total). It is now part of "
                     "your system prompt.%s" % (len(content), name, size, _memory_warn(size)))
-    # U50 (Agora edit plane, share shape): the writable surface is the ACTIVE
+    # (Agora edit plane, share shape): the writable surface is the ACTIVE
     # LAYER only. The seed stays read-only FOREVER - replace/patch/rename/
     # describe/delete refuse seed-only files; a layer file (even one shadowing
     # a seed name) is fully yours. Fail-closed on no active layer, exactly how
@@ -645,14 +645,14 @@ def _share_memory_tool(args, action, name, username, conv_id):
     return "Error: unknown action %r (use list, read, append, create, replace, prepend, patch, rename, describe, or delete)" % action
 
 
-# ─── S4f6: recall tool (FTS5 over the principal's own chat history) ──
+# ───: recall tool ──
 # Index = external-content FTS5 maintained by triggers (see init_db).
 # Scope is server-side: c.user_id must equal the logged-in principal.
 # No user parameter in the tool signature, so cross-user recall is
-# structurally impossible (S3n design line, same class as memory).
+# structurally impossible.
 RECALL_DEFAULT_LIMIT = 8
 RECALL_MAX_LIMIT = 20
-# U51 (patch68): Agora RagToolProvider parity - browse caps mirror the
+# Agora RagToolProvider parity - browse caps mirror the
 # schema (list 1-50 default 20, read 1-100 default 50). The char ceilings
 # are NOIR house style (Agora returns raw text; we protect the context
 # window): 4000 chars per message, 24000 chars per page.
@@ -662,7 +662,7 @@ READCONV_DEFAULT_LIMIT = 50
 READCONV_MAX_LIMIT = 100
 READCONV_MSG_CAP = 4000
 READCONV_PAGE_CAP = 24000
-# ── U11 (patch19, K80 ask 2026-10-05): semantic conversation search ──
+# semantic conversation search
 # Embeddings-backed recall (Agora Conversation Search parity). Vector cache
 # lives in msg_vec (normalized float32, one row per message per model). The
 # embedding call goes to the provider chosen for it (embed_provider; empty =
@@ -700,7 +700,7 @@ def _embed_conf(username):
         return None
     return {"base": EMBED_BASES.get(cfg.get("provider"), cfg["base"]), "key": cfg["key"], "model": m,
             "native": bool(cfg.get("native")),
-            # AUDIT/F1: the provider door needs to know whose endpoint this is
+            # The provider door needs to know whose endpoint this is
             # (owner keeps the local door; everyone else gets the public wall).
             "username": cfg.get("username"), "provider": cfg.get("provider")}
 EMB_MIN_DIM = 8   # sanity floor: a "vector" smaller than this is a bad response
@@ -765,7 +765,7 @@ def _embed_pull(username, conf, model):
             if not finished:
                 raise ValueError("the download stopped early; start it again to go on")
         except Exception as e:
-            log.info("U11: %s model download failed: %.140s", username, str(e))
+            log.info("%s model download failed: %.140s", username, str(e))
             state["error"] = str(e)[:200] if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError) \
                 else "Ollama did not finish the download"
         state["running"] = False
@@ -801,8 +801,8 @@ def _embed_ask(conf, texts):
     req = urllib.request.Request(conf["base"] + "/embeddings", data=payload,
                                  headers=model_headers({"native": conf["native"], "key": conf["key"]}),
                                  method="POST")
-    # AUDIT/F1: this was the one provider call still on a BARE urlopen - the
-    # exact shape P1-C/F2 and P1-J/H09 removed everywhere else ("there is
+    # This was the one provider call still on a BARE urlopen - the
+    # exact shape removed everywhere else ("there is
     # deliberately NO fallback path to a bare urlopen"). A resident's custom
     # base passed model_config's config-time check and was then dialed with a
     # second, unvetted DNS answer; redirects were followed anywhere (loopback,
@@ -870,7 +870,7 @@ def _vec_near(qv):
     return lambda b: sum(map(operator.mul, struct.unpack("<%df" % len(qv), b), qv))
 def _vec_pending(username, conf, cap):
     # Oldest un-embedded messages first; cache fills from the beginning.
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         rows = db.execute(
             "SELECT m.id, m.conv_id, m.role, m.ts, m.content FROM messages m "
             "JOIN conversations c ON c.id = m.conv_id "
@@ -885,10 +885,10 @@ def _vec_pending(username, conf, cap):
     try:
         vecs = _embed_texts(conf, [_embed_form(conf["model"], (e or "").strip()[:4000]) for (a, b, e) in rows])
     except Exception as e:
-        log.info("U11: %s top-up embed failed: %.140s", username, str(e))
+        log.info("%s top-up embed failed: %.140s", username, str(e))
         return -1
     now = time.time()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         for (mid, cid, cbody), vec in zip(rows, vecs):
             nv = _embed_norm(vec)
             if nv is None:
@@ -901,7 +901,7 @@ def _vec_pending(username, conf, cap):
 _embed_lock = threading.Lock()
 _embed_jobs = {}   # username -> {"running": bool, "error": str, "again": bool}
 def _embed_count(username, model):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         return db.execute("SELECT COUNT(*) FROM msg_vec WHERE username=? AND model=?", (username, model)).fetchone()[0]
 def _embed_fill(username):
     """Reads all messages that are not in the index yet, in the background. One run per user."""
@@ -922,7 +922,7 @@ def _embed_fill(username):
                 n = _vec_pending(username, conf, EMBED_BTN_BATCH)
                 if _embed_conf(username) != conf:
                     # Another model or provider was chosen meanwhile: these vectors do not fit it.
-                    with sqlite3.connect(DB_PATH) as db:
+                    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
                         db.execute("DELETE FROM msg_vec WHERE username=?", (username,))
                         db.commit()
                     continue
@@ -937,7 +937,7 @@ def _embed_fill(username):
                 if n < EMBED_BTN_BATCH or _embed_count(username, conf["model"]) <= before:
                     break
         except Exception as e:
-            log.info("U11: %s index run failed: %.140s", username, str(e))
+            log.info("%s index run failed: %.140s", username, str(e))
             job["error"] = "the index could not be built"
         with _embed_lock:
             job["running"] = False
@@ -955,7 +955,7 @@ def _semantic_recall(username, q, limit, conv_id=None):
     _gf11 = ""
     _ga11 = ()
     if _is_share_principal(username) and not _share_history_allowed(username):
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             crow = db.execute("SELECT guest_id FROM conversations WHERE id=?",
                               (conv_id or "",)).fetchone()
         _gf11 = " AND c.guest_id = ? "
@@ -978,7 +978,7 @@ def _semantic_recall(username, q, limit, conv_id=None):
         # One row at a time, and the texts only of what is shown: a long
         # history with large vectors would not fit into memory at once.
         nearness = _vec_near(qv)
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             near = heapq.nlargest(limit, ((d, cid, mid) for (d, cid, mid) in (
                 (nearness(vb), cid, mid) for (cid, mid, vb) in db.execute(
                     "SELECT v.conv_id, v.message_id, v.vec FROM msg_vec v JOIN messages m ON m.id = v.message_id "
@@ -991,7 +991,7 @@ def _semantic_recall(username, q, limit, conv_id=None):
                 if row:
                     scored.append((d, cid, mid) + row)
     except Exception as e:
-        log.info("U11: %s semantic recall failed: %.140s", username, str(e))
+        log.info("%s semantic recall failed: %.140s", username, str(e))
         return None
     lines = []
     total = 0
@@ -1018,7 +1018,7 @@ def _tool_recall(args: dict, username=None, conv_id=None) -> str:
         limit = _p1i_bint(args.get("limit"), 1, RECALL_MAX_LIMIT, RECALL_DEFAULT_LIMIT)
     except (TypeError, ValueError):
         limit = RECALL_DEFAULT_LIMIT
-    # U11: semantic-first when the user opted in; every failure path returns
+    # Semantic-first when the user opted in; every failure path returns
     # None and falls through to the keyword FTS path below, untouched.
     if (get_setting("conv_search", "keyword", username) or "keyword") == "semantic" \
             and not _is_share_principal(username):
@@ -1033,16 +1033,16 @@ def _tool_recall(args: dict, username=None, conv_id=None) -> str:
     _gf03 = ""
     _ga03 = ()
     if _is_share_principal(username) and not _share_history_allowed(username):
-        # C03 (0.6v): history off => recall searches ONLY this visit's
+        # History off => recall searches ONLY this visit's
         # threads. The identity is inherited from the executing conversation's
         # own stamp (a guest can only run inside its own thread anyway); no
         # stamp to inherit (legacy conv edge) => match nothing, fail closed.
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             crow = db.execute("SELECT guest_id FROM conversations WHERE id=?",
                               (conv_id or "",)).fetchone()
         _gf03 = " AND c.guest_id = ? "
         _ga03 = (crow[0] if crow and crow[0] is not None else "__sealed__",)
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         try:
             rows = db.execute(
                 "SELECT c.id, c.title, m.role, m.ts, m.compacted_at, "

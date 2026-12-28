@@ -1,19 +1,19 @@
 # Commands that use a secret. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# F12.5 Credential shell - "full featured" per K80 ruling 2026-09-22.
+# Credential shell - "full featured" per by design.
 # Vault-held credentials become USABLE by commands without ever becoming
 # visible:
-#   ssh_run           - run a command on a host using an ssh key sealed in the
+#   ssh_run - run a command on a host using an ssh key sealed in the
 #                       vault. The key is written to a 0600 file on tmpfs
 #                       (/dev/shm), handed to ssh -i, and unconditionally
 #                       removed. The key never appears in argv, output, or logs.
-#   run_with_secret   - run a shell command with vault entries exported as
+#   run_with_secret - run a shell command with vault entries exported as
 #                       environment variables for that one child process
 #                       (curl -H "Authorization: Bearer $TOKEN_A" style).
 #                       Leak guard: if the command prints the secret, the
 #                       whole result is refused (sans trace).
-#   vault_list        - names/types/sizes only. There is deliberately NO
+#   vault_list - names/types/sizes only. There is deliberately NO
 #                       vault_get tool: values flow vault -> child process,
 #                       never vault -> model -> chat.
 # The existing _tool_shell is untouched (sacred, working). These tools are
@@ -47,7 +47,7 @@ _VAULT_OWN = ("vaultwarden-login", "backup-nextcloud")
 
 def vault_list(username):
     """Names/types/sizes of this user's vault entries. Values never leave."""
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         rows = db.execute("SELECT name, vtype, bytes, updated FROM vault"
                           " WHERE username=? ORDER BY name", (username,)).fetchall()
     rows = [row for row in rows if row[0] not in _VAULT_OWN]
@@ -91,7 +91,7 @@ def _ssh_run(username, args):
     if not key_name:
         return ("Error: ssh_run needs key_name - the vault entry holding the private key"
                 " (see vault_list; seal keys with the NOIR vault tooling, never in chat)")
-    timeout = _p1i_bint(args.get("timeout"), 5, CS_TIMEOUT_MAX, 60)  # P1-I/B02
+    timeout = _p1i_bint(args.get("timeout"), 5, CS_TIMEOUT_MAX, 60)
     dest = (user + "@") if user else ""
     dest += host
     def use(key_text):
@@ -105,7 +105,7 @@ def _ssh_run(username, args):
                     "-o", "BatchMode=yes",
                     "-o", "StrictHostKeyChecking=accept-new",
                     "-o", "ConnectTimeout=15",
-                    "-p", str(port), "--", dest, command]  # R11-C2: -- fences the destination
+                    "-p", str(port), "--", dest, command]  # Fences the destination
             try:
                 r = _cs_sp.run(argv, capture_output=True, text=True, timeout=timeout,
                                stdin=_cs_sp.DEVNULL)
@@ -143,15 +143,15 @@ def _run_with_secret(username, args):
         if not re.fullmatch(_CS_ENV_RE, env):
             return "Error: env var name must be [A-Z][A-Z0-9_] - got %r" % env[:40]
         resolved.append((vname, env))
-    # P1-I/S01b: a command must reference secrets by ENV VAR, never carry the
+    # A command must reference secrets by ENV VAR, never carry the
     # value (or a cheap transposition of it) inside its own text. Screening
     # happens per secret INSIDE run_chain below - same vault_use discipline.
-    timeout = _p1i_bint(args.get("timeout"), 5, CS_TIMEOUT_MAX, 60)  # P1-I/B02
+    timeout = _p1i_bint(args.get("timeout"), 5, CS_TIMEOUT_MAX, 60)
     def run_chain(i, env):
         if i < len(resolved):
             vname, var = resolved[i]
             def got(secret):
-                # P1-I/S01b: refuse BEFORE executing anything if the command
+                # Refuse BEFORE executing anything if the command
                 # text carries this secret's bytes in any cheap encoding.
                 if _p1i_cmd_says_secret(command, secret):
                     return ("Error: command text embeds the secret value for "
@@ -164,8 +164,8 @@ def _run_with_secret(username, args):
         full_env = dict(os.environ)
         full_env.update(env)
         try:
-            # AUDIT/F11: same real-timeout runner as execute_shell (the old
-            # run() killed only the shell: the command's children ran on past
+            # Same real-timeout runner as execute_shell (the old
+            # run killed only the shell: the command's children ran on past
             # the timeout with the secret still in their environment).
             _rc, _so, _se = _shell_run_bounded(command, timeout, env=full_env)
         except _cs_sp.TimeoutExpired:
@@ -180,9 +180,9 @@ CRED_ARGS_ALLOWED = {
     "ssh_run": frozenset(("host", "user", "port", "key_name", "command", "timeout")),
     "run_with_secret": frozenset(("command", "secrets", "secret_name", "env_var", "timeout")),
 }
-CRED_PREVIEW_MAX = 2600   # T-A2 (0.6w): the owner must see EVERY byte they approve
+CRED_PREVIEW_MAX = 2600   # The owner must see EVERY byte they approve
 def _p1i_cred_canon(name, clean):
-    """T-A2 (0.6w, R9 A2 / V-report V02): freeze ONE canonical argument
+    """Freeze ONE canonical argument
     object BEFORE the record exists. Rejects keys no executor reads, mirrors
     _run_with_secret's legacy secret_name/env_var branch into secrets[], and
     pre-validates shapes the executor validates - so the frozen JSON the
@@ -248,4 +248,3 @@ def execute_cred_tool(name, args, username):
     if name == "run_with_secret":
         return _run_with_secret(username, args)
     return "Error: unknown credential-shell tool %r" % name
-# CREDSHELL-END

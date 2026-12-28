@@ -1,15 +1,15 @@
 # Media tools and files the agent hands out. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# F14 local media tools (K80 canon 08:28 CDT 2026-09-22: "let's get cron,
+# Local media tools (by design CDT: "let's get cron,
 # image gen and title gen as well as whisper/OCR taken care of ;)").
 # OCR = tesseract, transcription = whisper.cpp. Both are box binaries called
 # as argv-list subprocesses (the grep_files pattern, no shell=True) - the
 # daemon stays stdlib-pure and the toolchain stays outside the Python supply
-# chain (apt + a source build, see build log 2026-09-22).
+# chain.
 # Role gate: PATH mode is owner/admin only (it can read anything the daemon
 # user can read - same privilege class as the shell tool, so it is gated the
-# same way users decided in F12.5). ATTACHMENT mode is self-only: the file
+# same way users decided ). ATTACHMENT mode is self-only: the file
 # must belong to a conversation the caller owns.
 # Transcripts/OCR text flow to the model as tool results only; nothing media
 # related is cached in the NOIR DB. Temp conversions go to a Temporary-
@@ -34,7 +34,7 @@ _F14_AUDIO_LANG_RE = _f14_re.compile(r"^[a-z]{2}$")
 
 
 def _f14_privileged(username):
-    """owner/admin registry role (sqlite3.Row: subscript, never .get())."""
+    """owner/admin registry role (sqlite3.Row: subscript, never .get)."""
     try:
         urow = registry_get_user(username)
     except Exception:
@@ -50,7 +50,7 @@ def _f14_input(user, args, max_bytes):
     if aid and raw:
         return None, None, "Error: give attachment_id or path, not both"
     if aid:
-        con = sqlite3.connect(str(DB_PATH))
+        con = sqlite3.connect(str(DB_PATH), timeout=DB_WAIT)
         con.row_factory = sqlite3.Row
         try:
             arow = con.execute(
@@ -69,7 +69,7 @@ def _f14_input(user, args, max_bytes):
     elif raw:
         if not _f14_privileged(user):
             return None, None, "Error: path mode requires owner/admin role"
-        # AUDIT/F15: absolute path, so a model-supplied relative name that
+        # Absolute path, so a model-supplied relative name that
         # starts with "-" can never be read as an option by tesseract/ffmpeg.
         fp = Path(os.path.abspath(str(raw)))
         name = fp.name
@@ -162,17 +162,15 @@ def execute_f14_tool(name, args, username):
     if name == "transcribe_audio":
         return _tool_transcribe_audio(username, args)
     return "Error: unknown media tool %r" % name
-# F14-END
-# F15-BEGIN  (E2E extracts this block verbatim: shipped code, not a reimplementation)
 # ---------------------------------------------------------------------------
-# F15 agent file-serving (K80 canon 08:45 CDT 2026-09-22: "OH!!!! We need the
+# Agent file-serving (by design CDT: "OH!!!! We need the
 # agent to be able to serve completed files IN CHAT."). send_file copies a
 # file from daemon disk into the CURRENT conversation's upload dir, inserts an
 # attachments row with source='agent', and hands the chip metadata to the
 # stream turn's files_sink. The stream handler stores that JSON on the
 # assistant message (messages.attachments) and includes it in the SSE "done"
 # event; the frontend renderer (attChipsFor) was already role-agnostic.
-# Role gate mirrors F14 path mode: owner/admin only (it reads daemon-disk
+# Role gate mirrors path mode: owner/admin only (it reads daemon-disk
 # files). Self-only defense in depth: the conv must belong to the caller.
 # SECURITY scar: the serving route inlines anything stored as image/*, so
 # SVG (vector for same-origin script exec) is forced to octet-stream here.
@@ -225,7 +223,7 @@ def _tool_send_file(user, args, conv_id=None, files_sink=None):
         return "Error: file is empty"
     if size > F15_FILE_MAX:
         return "Error: file too large (%d bytes, cap %d)" % (size, F15_FILE_MAX)
-    with sqlite3.connect(str(DB_PATH)) as c:
+    with sqlite3.connect(str(DB_PATH), timeout=DB_WAIT) as c:
         c.row_factory = sqlite3.Row
         crow = c.execute(
             "SELECT user_id FROM conversations WHERE id=?",
@@ -240,10 +238,10 @@ def _tool_send_file(user, args, conv_id=None, files_sink=None):
     cdir.mkdir(parents=True, exist_ok=True)
     dst = cdir / stored
     shutil.copyfile(str(src), str(dst))
-    _p1i_owner_only_file(dst)   # P1-I/S09
+    _p1i_owner_only_file(dst)
     mime, kind = _f15_kind_mime(disp)
     att_id = str(uuid.uuid4())
-    with sqlite3.connect(str(DB_PATH)) as c:
+    with sqlite3.connect(str(DB_PATH), timeout=DB_WAIT) as c:
         c.execute(
             "INSERT INTO attachments (id, conv_id, name, stored_name, mime,"
             " size, source, kind, ts) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -252,7 +250,7 @@ def _tool_send_file(user, args, conv_id=None, files_sink=None):
         c.commit()
     files_sink.append({"id": att_id, "name": disp, "stored_name": stored,
                        "mime": mime, "size": size, "kind": kind})
-    log.info("F15 send_file: %s -> conv %s (%s, %d bytes)", disp, conv_id,
+    log.info("send_file: %s -> conv %s (%s, %d bytes)", disp, conv_id,
              kind, size)
     return "Sent %s (%s, %d bytes) to this chat. The user sees it as an attachment on your reply." % (disp, kind, size)
 
@@ -264,19 +262,17 @@ def execute_f15_tool(name, args, username, conv_id=None, files_sink=None):
         return _tool_send_file(username, args, conv_id=conv_id,
                                files_sink=files_sink)
     return "Error: unknown file tool %r" % name
-# F15-END
-# F17-BEGIN  (E2E extracts this block verbatim from the staged file)
 # ---------------------------------------------------------------------------
-# F17 media generation framework (K80 canon 10:00 CDT 2026-09-22).
+# Media generation framework.
 # Per-modality door, same shape as text generation: OFF | CURRENT (reuse the
 # chat provider's base+key) | CUSTOM (own base URL + own BYOK key, or the
 # Cloudflare Workers AI native API). Image + speech ship; video is a registry
 # slot with ZERO blind adapters - the Featherless lesson was a tool pointed at
 # an endpoint that never existed; we do not repeat that without a live probe.
-# Outputs land as chat attachments through the F15 files_sink, so they render
+# Outputs land as chat attachments through the files_sink, so they render
 # as chips (images inline) exactly like send_file. Owner/admin tier only:
 # the user-tier frozenset excludes these automatically. Every transport call
-# sends a non-python User-Agent (Cloudflare 1010 scar, F17 investigation doc).
+# sends a non-python User-Agent.
 # ---------------------------------------------------------------------------
 import base64 as _f17_b64
 import ipaddress as _f17_ip
@@ -287,10 +283,10 @@ import urllib.parse as _f17_up
 import urllib.request as _f17_ur
 
 F17_UA = "okhttp/4.12.0"  # CF guards api.* hosts against bare python UAs
-F17_MEDIA_MAX = 25 * 1024 * 1024    # default transport cap (K80 10:10 CDT:
+F17_MEDIA_MAX = 25 * 1024 * 1024    # default transport cap (the owner CDT:
 F17_MEDIA_CEIL = 512 * 1024 * 1024  # "limit for broken provider, nothing a
                                     # reasonable generation falls into")
-F17_IMAGE_TIMEOUT = 600   # U48/P65: Agora parity — Constants.
+F17_IMAGE_TIMEOUT = 600   # Same as in the app — Constants.
                                     # IMAGE_GENERATION_TIMEOUT_MS is
                                     # 600_000L; gpt-image-1 high quality
                                     # legitimately runs minutes. 180s cut
@@ -304,7 +300,7 @@ _F17_CURRENT_IMAGE = ("openai", "together", "custom")
 _F17_CURRENT_SPEECH = ("openai", "together", "custom", "featherless", "gemini", "openrouter", "groq", "mistral", "chutes")
 
 def _f17_media_max():
-    """Owner-decided transport cap (K80 ruling: owner settings, not hard
+    """Owner-decided transport cap (by design: owner settings, not hard
     code). Stored on the owner row exactly like oauth_redirect_base; the
     clamp is anti-fat-finger, not policy. Timeouts stay hardcoded - those
     are 'when to give up on a deaf provider', not capacity limits."""
@@ -341,11 +337,11 @@ def _f17_unconfigured(username):
     return out
 
 class _F17NoRedirect(_f17_ur.HTTPRedirectHandler):
-    # P1-C/L4 (round-2 audit): provider image URLs are fetched exactly once.
+    # Provider image URLs are fetched exactly once.
     # A redirect is a polite 'no' - following it would re-validate nothing.
     # NOTE: raise ValueError, NOT urllib.error.HTTPError - this block aliases
     # urllib.request as _f17_ur and _f17_ur.error does not exist as an attr.
-    # P1-D/D2 (round-3 audit, PROVEN): the old class overrode http_error_301/
+    # The old class overrode http_error_301/
     # 302/303/307 but NOT http_error_308 - urllib has carried http_error_308
     # since 3.11, and the INHERITED parent version followed 308s straight
     # through the L4 fence. Hook redirect_request instead: every
@@ -357,12 +353,11 @@ class _F17NoRedirect(_f17_ur.HTTPRedirectHandler):
         raise ValueError("redirects are refused for provider image URLs")
 
 
-_f17_dl_opener = _f17_ur.build_opener(_F17NoRedirect())   # kept for importers of the block; no longer dialed
 _F17_DL_PINNED = [None]
 def _f17_dl_pinned_opener():
-    """AUDIT/F16: the provider-named image URL is vetted by _f17_guard_base and
+    """The provider-named image URL is vetted by _f17_guard_base and
     was then fetched through a plain opener that resolved the host AGAIN - the
-    DNS-rebinding window P1-J/H09 closed on every other door. Same pinned
+    DNS-rebinding window closed on every other door. Same pinned
     public-only connection class as the media POST; redirects still refused.
     Lazy: _p1j_build_opener is defined further down the file."""
     if _F17_DL_PINNED[0] is None:
@@ -383,7 +378,7 @@ def _f17_guard_base(base):
         if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
             return "base URL may not point at internal hostnames"
         def bad(ip):
-            # P1-A/M1: is_global IS the whole fence here - private, loopback,
+            # is_global IS the whole fence here - private, loopback,
             # link-local, reserved, multicast, unspecified AND CGNAT 100.64/10
             # (which is_private missed on this Python - proven, 3.13.5).
             return not ip.is_global
@@ -410,11 +405,11 @@ def _f17_http(url, body_bytes, headers, timeout, max_bytes):
     """One POST, capped response. Returns (bytes, None) or (None, err)."""
     req = _f17_ur.Request(url, data=body_bytes, headers=headers)
     try:
-        with _f17_post_opener().open(req, timeout=timeout) as r:   # P1-G/R
+        with _f17_post_opener().open(req, timeout=timeout) as r:
             raw = r.read(max_bytes + 1)
     except _f17_ur.HTTPError as e:
         try:
-            snippet = e.read(4097).decode("utf-8", "replace")[:300]   # P1-I/S17
+            snippet = e.read(4097).decode("utf-8", "replace")[:300]
         except Exception:
             snippet = ""
         return None, "provider returned HTTP %d%s" % (e.code, (": " + snippet) if snippet else "")
@@ -510,7 +505,7 @@ def _f17_gen_image(username, args, conv_id, files_sink):
     if not _f17_re.fullmatch(r"\d{2,5}x\d{2,5}", size):
         size = str(get_setting("imagegen_size", "1024x1024", username) or "1024x1024")
     if kind == "cloudflare":
-        url = base + "/ai/run/" + _f17_up.quote(model, safe="@/")  # LIVE PROBE 2026-09-22: CF v4 router 404s (err 7000) on percent-encoded model paths - @cf/... must stay literal
+        url = base + "/ai/run/" + _f17_up.quote(model, safe="@/")  # LIVE PROBE: CF v4 router 404s (err 7000) on percent-encoded model paths - @cf/... must stay literal
         body = _f17_j.dumps({"prompt": prompt}).encode()
         raw, err = _f17_http(url, body, _f17_headers(key), F17_IMAGE_TIMEOUT, cap)
         if err:
@@ -542,7 +537,7 @@ def _f17_gen_image(username, args, conv_id, files_sink):
             except Exception:
                 return "Error: provider b64_json did not decode"
         elif first.get("url"):
-            # P1-C/L4 (round-2 audit): a hostile BYOK media base can name ANY
+            # A hostile BYOK media base can name ANY
             # URL in the provider result. Same fence as the base URL itself
             # (https + is_global + DNS fail-closed), redirects refused, and
             # the read stays cap+1 so an over-cap body fails without buffering.
@@ -552,7 +547,7 @@ def _f17_gen_image(username, args, conv_id, files_sink):
                 return "Error: provider image URL refused: %s" % _dlg
             dl = _f17_ur.Request(_dlu, headers={"User-Agent": F17_UA})
             try:
-                with _f17_dl_pinned_opener().open(dl, timeout=F17_DL_TIMEOUT) as r:  # AUDIT/F16
+                with _f17_dl_pinned_opener().open(dl, timeout=F17_DL_TIMEOUT) as r:
                     raw = r.read(cap + 1)
             except Exception as e:
                 return "Error: image URL download failed: %s" % type(e).__name__
@@ -593,7 +588,7 @@ def _f17_deliver(name, raw, mime, kind, username, conv_id, files_sink):
         return "Error: nowhere to deliver (internal)"
     if len(files_sink) >= MAX_ATTACH_PER_MSG:
         return "Error: max %d files per reply" % MAX_ATTACH_PER_MSG
-    with sqlite3.connect(str(DB_PATH)) as c:
+    with sqlite3.connect(str(DB_PATH), timeout=DB_WAIT) as c:
         c.row_factory = sqlite3.Row
         crow = c.execute("SELECT user_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
     if crow is None or crow["user_id"] != username:
@@ -602,16 +597,16 @@ def _f17_deliver(name, raw, mime, kind, username, conv_id, files_sink):
     cdir.mkdir(parents=True, exist_ok=True)
     dst = cdir / name
     dst.write_bytes(raw)
-    _p1i_owner_only_file(dst)   # P1-I/S09
+    _p1i_owner_only_file(dst)
     att_id = str(uuid.uuid4())
-    with sqlite3.connect(str(DB_PATH)) as c:
+    with sqlite3.connect(str(DB_PATH), timeout=DB_WAIT) as c:
         c.execute("INSERT INTO attachments (id, conv_id, name, stored_name, mime, size, source, kind, ts)"
                   " VALUES (?,?,?,?,?,?,?,?,?)",
                   (att_id, conv_id, name, name, mime, len(raw), "agent", kind, time.time()))
         c.commit()
     files_sink.append({"id": att_id, "name": name, "stored_name": name,
                        "mime": mime, "size": len(raw), "kind": kind})
-    log.info("F17 media: %s -> conv %s (%s, %d bytes)", name, conv_id, kind, len(raw))
+    log.info("media: %s -> conv %s (%s, %d bytes)", name, conv_id, kind, len(raw))
     return "Generated %s (%s, %d bytes) - delivered to this chat as an attachment." % (name, kind, len(raw))
 
 def execute_f17_tool(name, args, username, conv_id=None, files_sink=None):
@@ -624,5 +619,3 @@ def execute_f17_tool(name, args, username, conv_id=None, files_sink=None):
     if name == "generate_speech":
         return _f17_gen_speech(username, args, conv_id, files_sink)
     return "Error: unknown media tool %r" % name
-# F17-END
-# F18-BEGIN

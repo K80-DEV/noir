@@ -1,8 +1,7 @@
 # Shared agents: what a guest may do. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── S06 Share Clones (0.6q) ────────────────────────────────────────────────
-# Design canon: MaraDen/share-clones-design-20260924.md (sha f55a9ab9e6922a).
-# K80 rulings 2026-09-23: the sharer pays for API + model + tiers ("Period.");
+# ─── S06 Share Clones ────────────────────────────────────────────────
+# By design: the sharer pays for API + model + tiers ("Period.");
 # all boxes OFF by default (pure chat); link + generated password; enable/
 # disable switch; separate namespaces. Grants/inbox/presence dead-man land in
 # 0.6r; memories/history/merge-back in 0.6s. A share is a synthetic registry
@@ -23,7 +22,7 @@ def share_get_by_principal(principal):
     with _reg_db() as db:
         return db.execute("SELECT * FROM shares WHERE principal=?", (principal,)).fetchone()
 def _owns_share_principal(username, principal):
-    # R9/B6: True when `username` is the registered sharer of the share
+    # True when `username` is the registered sharer of the share
     # principal `principal` (a conversation's user_id). This is the
     # sharer/owner half of the destructive-ops fence: owners manage their own
     # share's threads through their OWN sessions. Unknown or deleted share
@@ -35,7 +34,7 @@ def _owns_share_principal(username, principal):
 def _share_alive(sh):
     if sh is None or not int(sh["enabled"] or 0):
         return False
-    # V19: lifecycle state. 'creating' (ceremony in flight) and
+    # Lifecycle state. 'creating' (ceremony in flight) and
     # 'deleting' (tombstone, cleanup retriable) are NOT alive. Join rows
     # that do not carry the column (approval-decide shape) fall through -
     # both non-active states also set enabled=0, so the gate above already
@@ -45,12 +44,12 @@ def _share_alive(sh):
     _exp = sh["expires_at"]
     if _exp and _exp < time.time():
         return False
-    # T-B20 (R9 B20): a share is alive only while its SHARER is an active
+    # A share is alive only while its SHARER is an active
     # account. /break suspends AND disables shares, but every other road to
     # status='suspended' used to leave guests chatting on the owner's
     # provider keys. Owner row missing or non-active -> dead (fail closed:
     # never bill a maybe-suspended purse; if the registry itself cannot be
-    # read, nothing else works either). Shape note: the V11 approval-decide
+    # read, nothing else works either). Shape note: the approval-decide
     # JOIN row carries the owner column as "owner_", plain shares rows as
     # "owner"; a row carrying neither cannot be verified and dies closed.
     try:
@@ -70,7 +69,7 @@ def _share_public_row(sh):
             "state": (str(sh["state"] or "active") if "state" in sh.keys() else "active"),
             "url": "/share/" + sh["id"]}
 def _v19_rmtree_checked(path):
-    """V19: rmtree that REPORTS instead of swallowing. ignore_errors=True let
+    """Rmtree that REPORTS instead of swallowing. ignore_errors=True let
     the old delete eat filesystem failures while the API claimed the share was
     gone. Returns a list of failures; an already-vanished path is success; a
     tree still present after the pass is reported, and the next pass picks up
@@ -102,13 +101,13 @@ def _v19_cleanup_namespace(principal):
     errs = []
     cids = []
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             cids = [r[0] for r in db.execute("SELECT id FROM conversations WHERE user_id=?", (principal,)).fetchall()]
             for cid in cids:
                 db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
                 db.execute("DELETE FROM compactions WHERE conv_id=?", (cid,))
                 try:
-                    # V15: count the bytes, delete the rows, hand the quota
+                    # Count the bytes, delete the rows, hand the quota
                     # back - in that order, per conversation.
                     _w_sz = db.execute(
                         "SELECT COALESCE(SUM(size),0) FROM attachments WHERE conv_id=?",
@@ -131,7 +130,7 @@ def _v19_cleanup_namespace(principal):
                 errs.append("uploads dir " + str(cid) + ": " + str(_e))
     try:
         md = _user_memory_dir(principal)
-        # B5: containment via resolve() - the dir must be a DIRECT real child
+        # Containment via resolve - the dir must be a DIRECT real child
         # of MEMORY_DIR. A symlinked namespace resolves away and is never
         # removed. Covers seed + room/ + visits/ in one rmtree.
         if md is not None and md.resolve().parent == MEMORY_DIR.resolve() and md.exists():
@@ -187,7 +186,7 @@ def share_create(owner_username, label, expires_days, include_mem=False):
     if not sid:
         return None, "could not mint a share id - try again", None
     principal = "share-" + sid
-    # V19: QUOTA CHECK AND ROW INSERT ARE ONE BEGIN IMMEDIATE TRANSACTION
+    # QUOTA CHECK AND ROW INSERT ARE ONE BEGIN IMMEDIATE TRANSACTION
     # (the old flow counted on one connection and inserted on another -
     # parallel creates all saw room). The row is RESERVED as 'creating'
     # with enabled=0: quota is held atomically from this instant, and no
@@ -212,15 +211,15 @@ def share_create(owner_username, label, expires_days, include_mem=False):
                  expires_at, time.time()))
             db.commit()
     except Exception:
-        log.exception("S06: share reserve failed for %s", owner_username)
+        log.exception("share reserve failed for %s", owner_username)
         return None, "share creation failed - nothing was kept", None
     try:
         registry_create_user(principal, pw, display_name=label, agent_name=label,
                              slug=principal, role="guest", status="active",
                              approved_at=time.time())
     except Exception:
-        log.exception("S06: share principal create failed for %s", sid)
-        # V19: the reserved row is the only footprint so far.
+        log.exception("share principal create failed for %s", sid)
+        # The reserved row is the only footprint so far.
         try:
             with _reg_db() as db:
                 db.execute("DELETE FROM shares WHERE id=? AND state='creating'", (sid,))
@@ -235,7 +234,7 @@ def share_create(owner_username, label, expires_days, include_mem=False):
             _tp = _tier1_target(principal)
             if _tp is not None:
                 _tp.parent.mkdir(parents=True, exist_ok=True)
-                # V19: the snapshot carries the owner's personal Tier 1
+                # The snapshot carries the owner's personal Tier 1
                 # into the share namespace - created 0600, never at umask
                 # defaults.
                 _v19_data = _cp.read_bytes()
@@ -246,18 +245,18 @@ def share_create(owner_username, label, expires_days, include_mem=False):
                     os.close(_v19_fd)
                 has_t1 = 1
     except Exception:
-        log.warning("S06: tier1 snapshot failed for share by %s - this share projects the global base", owner_username)
+        log.warning("tier1 snapshot failed for share by %s - this share projects the global base", owner_username)
     _persona = (get_setting("custom_instructions", "", owner_username) or "")
     try:
         if _persona:
             set_setting("custom_instructions", _persona, principal)
-        # S06 (0.6s): the include-memories box (canon ruling 5) - the ONE
+        # The include-memories box - the ONE
         # deliberate exception to an empty share namespace. One-way copy,
         # capped; originals untouched; projection still gated by allow_memory.
         _mem_n = 0
         if include_mem:
             _mem_n = _share_copy_memories_at_creation(share_get(sid), owner_username)
-        # V19 activation - the SECOND transaction. enabled + state flip
+        # Activation - the SECOND transaction. enabled + state flip
         # together; the CAS on state='creating' means a delete that raced
         # the ceremony can never be resurrected by a late activation.
         with _reg_db() as db:
@@ -267,8 +266,8 @@ def share_create(owner_username, label, expires_days, include_mem=False):
         if cur.rowcount != 1:
             raise RuntimeError("share activation lost - row is no longer creating")
     except Exception:
-        log.exception("S06: share create rollback for %s", owner_username)
-        # V19: "nothing was kept" now REALLY means nothing - user row,
+        log.exception("share create rollback for %s", owner_username)
+        # "nothing was kept" now REALLY means nothing - user row,
         # reserved share row, tier1 snapshot, copied memories, settings.
         try:
             with _reg_db() as db:
@@ -317,9 +316,9 @@ def share_set_expiry(sh, days):
     log_event(sh["owner"], "share.expiry", share_id=sh["id"], days=days)
     return None
 def share_delete(sh):
-    """V19 delete ceremony (canon order, lifecycle state machine):
+    """Delete ceremony (canon order, lifecycle state machine):
     REVOKE FIRST - sessions die and in-flight guest turns get the cancel
-    event (B19 machinery). TOMBSTONE SECOND - state='deleting' + enabled=0
+    event. TOMBSTONE SECOND - state='deleting' + enabled=0
     in one immediate transaction closes the gate and the login door
     instantly, and the row survives as the retry anchor. CLEAN THIRD - one
     idempotent pass over the content footprint that REPORTS instead of
@@ -385,10 +384,9 @@ def _share_gate(h, u):
         return True
     return False
 # ── S06 0.6r: grants, approval inbox, presence dead-man ─────────────────────
-# Canon: MaraDen/share-clones-design-20260924.md (0.6r addendum). K80 rulings
-# verbatim: every box OFF by default; 1-minute presence dead-man; approvals
+# Every box OFF by default; 1-minute presence dead-man; approvals
 # land in the inbox, never inline in the sharer's own chat.
-SHARE_PRESENCE_TTL = 60      # K80's "1 minute", dead-man strict
+SHARE_PRESENCE_TTL = 60      # The owner's "1 minute", dead-man strict
 SHARE_APPROVAL_TTL = 86400   # stale pending approvals expire after 24h
 SHARE_ASK_MAX_PENDING = 5    # per share - no inbox spam
 SHARE_ASK_NAME = "ask_sharer_for_tool"
@@ -404,7 +402,7 @@ SHARE_ASK_SCHEMA = {"type": "function", "function": {
         "why": {"type": "string", "description": "one short sentence for the sharer"}},
         "required": ["tool_name"]}}}
 def _share_grants(sh):
-    """Parsed grant columns (all default OFF, K80 ruling 2). Accepts Row or dict."""
+    """Parsed grant columns. Accepts Row or dict."""
     sh = dict(sh)
     try:
         raw = json.loads(sh.get("tools") or "[]")
@@ -415,12 +413,12 @@ def _share_grants(sh):
             "tools": names,
             "allow_memory": int(sh.get("allow_memory") or 0),
             "allow_history": int(sh.get("allow_history") or 0),
-            # B16 (round-9): projection switches, DEFAULT ON (0.6v behavior:
+            # Projection switches, DEFAULT ON (0.6v behavior:
             # Tier-0 + Tier-2 rode every share clone). A missing key (explicit
             # column lists, pre-migration reads) reads as ON = byte preserve.
             "project_tier0": 1 if sh.get("project_tier0") is None else int(sh.get("project_tier0") or 0),
             "project_tier2": 1 if sh.get("project_tier2") is None else int(sh.get("project_tier2") or 0)}
-# C04 (K80 law 2026-09-25, audit round 8): the SHARE-SAFE TOOL FLOOR. A share
+# The SHARE-SAFE TOOL FLOOR. A share
 # clone can only ever carry chat-adjacent tools - the user-tier universe
 # (observed: web_search, web_fetch, memory, recall). Host-global capability
 # (execute_shell, ssh_run, read/write/edit_file, grep/glob, send_file,
@@ -441,8 +439,8 @@ def _share_safe_set():
 def _sharer_tool_ceiling(owner_username):
     """What the CREATOR can do right now (live). A clone is always share.tools
     intersected with THIS - disabling a tool on yourself shrinks every clone.
-    0.6t X (audit round 7, K80-approved): the clone ceiling ALSO passes the
-    SEC4 execution fence (allow_tools_for, P1-A/C1). The live tool list alone
+    0.6t X: the clone ceiling ALSO passes the
+    SEC4 execution fence. The live tool list alone
     let a brain-only creator (e.g. an admin on an owner-tier box) mint a clone
     with tools they cannot personally use through any other door. If the
     creator cannot run tools at all, the clone ceiling is EMPTY by law."""
@@ -450,14 +448,14 @@ def _sharer_tool_ceiling(owner_username):
         u = registry_get_user(owner_username)
         if not allow_tools_for(u):
             return frozenset()
-        # C04: intersect with the share-safe floor AFTER the live-creator
+        # Intersect with the share-safe floor AFTER the live-creator
         # ceiling. Even an owner-tier creator whose own hands include the
         # shell can only offer a clone the chat-adjacent set.
         return frozenset(effective_tool_names(owner_username)) & _share_safe_set()
     except Exception:
         return frozenset()
 def _cancel_runs_for(principals):
-    """C02 immediate halt (K80 hard requirement): fire the cancel event of
+    """Immediate halt: fire the cancel event of
     every in-flight run owned by any principal in the list. Reuses the
     /api/stop registry - same threading.Event, same agent-loop check.
     Best-effort per run: the session kill and the request fence have already
@@ -468,7 +466,7 @@ def _cancel_runs_for(principals):
         return 0
     hits = 0
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             q = ",".join("?" * len(principals))
             rows = db.execute("SELECT id FROM conversations WHERE user_id IN (" + q + ")",
                               principals).fetchall()
@@ -483,7 +481,7 @@ def _cancel_runs_for(principals):
 
 
 def _b19_still_allowed(username, tool_name):
-    """B19/H07: LIVE revocation re-check at every side-effecting tool
+    """LIVE revocation re-check at every side-effecting tool
     dispatch. The turn-start tool set is only a snapshot; this consults
     the registry NOW: status must be active, the role fence must still
     pass for the current row, and the tool must be in the LIVE effective
@@ -514,7 +512,7 @@ def _share_presence_touch(owner_username):
                        (owner_username, time.time()))
             db.commit()
     except Exception:
-        log.warning("S06r: presence touch failed for %s", owner_username)
+        log.warning("presence touch failed for %s", owner_username)
 def _share_presence_fresh(owner_username):
     try:
         with _reg_db() as db:
@@ -529,7 +527,7 @@ def _share_memory_allowed(principal):
 def _share_effective_tools(principal):
     """0.6r: the whole share-tool model in ONE function, behind the same
     choke point as everything else. Grants intersected with the LIVE ceiling,
-    gated by the presence dead-man (K80 ruling 7: away >60s = chat-only, no
+    gated by the presence dead-man (by design 7: away >60s = chat-only, no
     tools at all - not even the tool that asks for tools)."""
     sh = share_get_by_principal(principal)
     if sh is None or not _share_alive(sh):
@@ -550,7 +548,7 @@ def _share_effective_tools(principal):
 # Canon rulings 5 + 8: memories created inside a share stay SEPARATE; merge-back
 # is per-file, human-reviewed, provenance-marked ("learned during a share, not
 # lived experience"). The copy-at-creation box is the one deliberate exception
-# to an empty namespace (K80 checked the box; ruling 5, "document the cliff,
+# to an empty namespace (the owner checked the box; ruling 5, "document the cliff,
 # don't nanny"). Enforcement stays at existing choke points, not new ones.
 SHARE_MEM_PREVIEW_CAP = 8000       # review pane caps at ~8KB per file
 SHARE_MEM_COPY_CAP  = 262144       # total bytes copied at creation (per share)
@@ -587,10 +585,10 @@ def _share_copy_memories_at_creation(sh, owner_username):
         if copied:
             dst.chmod(0o700)
     except Exception:
-        log.warning("S06s: copy-at-creation failed for share %s", sh["id"])
+        log.warning("copy-at-creation failed for share %s", sh["id"])
     return copied
 def _share_mem_list(sh):
-    # B5: the review pane lists every layer under its prefix - seed/, room/,
+    # The review pane lists every layer under its prefix - seed/, room/,
     # visits/<gid>/. Names double as the read/merge keys (layered shapes only;
     # the read path re-validates each one).
     d = _share_mem_dir(sh["principal"])
@@ -618,10 +616,10 @@ def _share_mem_list(sh):
 def _share_mem_read(sh, name):
     """Review pane: read ONE file inside the share namespace, capped. The
     name is validated here, never trusted from the caller otherwise.
-    M21 (audit round 8, 0.6u): reads CAP+1 bytes so truncation is DETECTED
+    Reads CAP+1 bytes so truncation is DETECTED
     not guessed - the merge path refuses truncated files instead of
     shipping a partial 'success'.
-    A8 (round-9): the read opens with O_NOFOLLOW (closes C7's
+    The read opens with O_NOFOLLOW (closes C7's
     exists/resolve/open symlink TOCTOU: no window remains between a check
     and the open) and returns the SHA-256 of the exact bytes read, so a
     merge can be bound to what the owner actually reviewed."""
@@ -629,7 +627,7 @@ def _share_mem_read(sh, name):
     if d is None or not isinstance(name, str) or ".." in name or not name.endswith(".md"):
         return None, False, None
     if "/" in name:
-        # B5: layered review names (seed/x.md, room/x.md, visits/<gid>/x.md).
+        # Layered review names (seed/x.md, room/x.md, visits/<gid>/x.md).
         # Every segment re-validated by _share_mem_layer_path; the open below
         # stays O_NOFOLLOW, so a swapped-in symlink at ANY level still dies.
         p = _share_mem_layer_path(d, name)
@@ -657,7 +655,7 @@ def _share_mem_merge_back(sh, name, decided_by, digest=""):
     """Per-file human-reviewed merge-back into the OWNER's memory namespace,
     provenance-marked, never overwriting (collision gets a numbered suffix).
     Returns (dest_name, None) or (None, error).
-    A8 (round-9): the merge is BOUND to the reviewed bytes. The request must
+    The merge is BOUND to the reviewed bytes. The request must
     carry the digest the review read returned; the file is re-read here under
     O_NOFOLLOW and refused unless the digest still matches, so bytes
     overwritten (or swapped) between review and merge can never ship."""
@@ -665,7 +663,7 @@ def _share_mem_merge_back(sh, name, decided_by, digest=""):
     if content is None:
         return None, "file not found in the share's memory"
     if _trunc:
-        # M21: a truncated preview must never become a "successful" merge.
+        # A truncated preview must never become a "successful" merge.
         return None, ("refusing to merge: file exceeds the %d-character "
                       "review cap (truncated copies are never merged)"
                       % SHARE_MEM_PREVIEW_CAP)
@@ -678,7 +676,7 @@ def _share_mem_merge_back(sh, name, decided_by, digest=""):
     dst_dir = _user_memory_dir(sh["owner"])
     if dst_dir is None:
         return None, "owner namespace unavailable"
-    # B5: a layered review name must never inject "/" into the owner-namespace
+    # A layered review name must never inject "/" into the owner-namespace
     # dest. Seed/room merge to share-<sid>-<base>.md (old shape); visits carry
     # their gid so two visits of one file keep distinct dests.
     _bn = name.rsplit("/", 1)[-1]
@@ -699,8 +697,8 @@ def _share_mem_merge_back(sh, name, decided_by, digest=""):
     try:
         dst_dir.mkdir(parents=True, exist_ok=True)
         dst_dir.chmod(0o700)
-        # A8: O_CREAT|O_EXCL 0600 - the destination is created exactly once,
-        # never clobbers anything, and closes the exists()/write race on the
+        # O_CREAT|O_EXCL 0600 - the destination is created exactly once,
+        # never clobbers anything, and closes the exists/write race on the
         # numbered-collision path.
         fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
@@ -719,7 +717,7 @@ def _share_memories_api_get(h):
     qs = urllib.parse.parse_qs(urllib.parse.urlparse(h.path).query)
     sid = (qs.get("id") or [""])[0]
     sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
-    if sh is None or sh["owner"] != u["username"]:  # C02 self-only
+    if sh is None or sh["owner"] != u["username"]:  # Self-only
         h._json(404, {"error": "not found"})
         return
     h._json(200, {"files": _share_mem_list(sh), "label": sh["label"]})
@@ -740,7 +738,7 @@ def _share_memories_api_post(h):
         return
     sid = str(body.get("id") or "")
     sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
-    if sh is None or sh["owner"] != u["username"]:  # C02 self-only
+    if sh is None or sh["owner"] != u["username"]:  # Self-only
         h._json(404, {"error": "not found"})
         return
     action = body.get("action")
@@ -762,10 +760,10 @@ def _share_memories_api_post(h):
         return
     h._json(400, {"error": "unknown action"})
 def _share_history_allowed(principal):
-    """S06 (0.6s): the guest-side history box (0.6r addendum, enforceable
+    """The guest-side history box (0.6r addendum, enforceable
     now). Fail-closed: anything unparseable means 'not allowed'.
-    NOTE (scar): rows from the registry are sqlite3.Row - NO .get() method.
-    A .get() inside a fail-closed try/except is a silent always-deny bug."""
+    NOTE: rows from the registry are sqlite3.Row - NO .get method.
+    A .get inside a fail-closed try/except is a silent always-deny bug."""
     try:
         sh = share_get_by_principal(principal)
         if sh is None:
@@ -773,8 +771,8 @@ def _share_history_allowed(principal):
         return bool(int(sh["allow_history"] or 0))
     except Exception:
         return False
-# ─── B5 (round-9, 0.6w): per-guest memory while private ─────────────────────
-# C03 stamped conversations by visit but left the MEMORY plane principal-wide:
+# ─── B5: per-guest memory while private ─────────────────────
+# Stamped conversations by visit but left the MEMORY plane principal-wide:
 # with history OFF, guest A's facts rode into guest B's system prompt. The
 # share namespace is layered now: <base> = the seed copy (read-only in every
 # mode), room/ = the write layer while history is ON (group room), and
@@ -833,13 +831,13 @@ def _share_mem_read_dirs(principal, gid):
         out.append((w, "visit/"))
     return out
 def _conv_guest_id(conv_id, username=None):
-    """B5: the executing conversation's OWN guest stamp (STATE db) - exactly
+    """The executing conversation's OWN guest stamp (STATE db) - exactly
     how recall derives visit scope. Empty/mismatched/no row -> None -> the
     write layer fails closed."""
     if not conv_id:
         return None
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             if username is not None:
                 row = db.execute("SELECT guest_id FROM conversations WHERE id=? AND user_id=?",
                                  (conv_id, username)).fetchone()
@@ -906,7 +904,7 @@ def _share_approvals_expire():
                        (time.time(), time.time() - SHARE_APPROVAL_TTL))
             db.commit()
     except Exception:
-        log.warning("S06r: approval expiry sweep failed")
+        log.warning("approval expiry sweep failed")
 def _share_ask_execute(username, args):
     """The ask pseudo-tool: a LETTER TO THE INBOX, not a grant."""
     sh = share_get_by_principal(username)
@@ -923,8 +921,8 @@ def _share_ask_execute(username, args):
         return "the sharer cannot use that tool either - nothing to ask for"
     _share_approvals_expire()
     with _reg_db() as db:
-        # V19: pending-check + insert are ONE BEGIN IMMEDIATE transaction
-        # (same posture as the share quota and the V11 decide path).
+        # Pending-check + insert are ONE BEGIN IMMEDIATE transaction
+        # (same posture as the share quota and the decide path).
         db.execute("BEGIN IMMEDIATE")
         n = db.execute("SELECT COUNT(*) AS c FROM share_approvals"
                        " WHERE share_id=? AND status='pending'", (sh["id"],)).fetchone()["c"]
@@ -964,7 +962,7 @@ def _share_set_grants(sh, allow_tools=None, tools=None, allow_memory=None, allow
                    " project_tier0=?, project_tier2=?"
                    " WHERE id=?", (at, json.dumps(names), am, ah, p0, p2, sh["id"]))
         db.commit()
-    # H13 (audit round 8): grants change the projected prompt (tool list +
+    # Grants change the projected prompt (tool list +
     # memory section). Cache contract says every projection-affecting write
     # evicts - same one-line pattern as share create/delete.
     _sp_clear_principal(sh["principal"])
@@ -975,7 +973,7 @@ def _share_approvals_api_get(h):
     if not u:
         return
     _share_approvals_expire()
-    # C02 (K80 law 2026-09-25): the approval inbox is SELF-ONLY too - staff
+    # The approval inbox is SELF-ONLY too - staff
     # cannot read other peoples shares' requests. The kill switch is the ONLY
     # staff power over foreign shares.
     with _reg_db() as db:
@@ -985,7 +983,7 @@ def _share_approvals_api_get(h):
                           (u["username"],)).fetchall()
     h._json(200, [dict(r) for r in rows])
 def _share_approvals_api_post(h):
-    # NOTE (scar, REWRITTEN 0.6w V11/R9-C5): the pre-ship flat flow ran
+    # NOTE: the pre-ship flat flow ran
     # the grant edit through _share_set_grants (its own connection, its
     # own commit) BEFORE the decision CAS, so a competing deny could win
     # in between: 400 "already decided" while the grant stayed applied -
@@ -1024,7 +1022,7 @@ def _share_approvals_api_post(h):
                          " s.tools, s.allow_tools, s.allow_memory, s.allow_history"
                          " FROM share_approvals a"
                          " JOIN shares s ON s.id = a.share_id WHERE a.id=?", (aid,)).fetchone()
-        if row is None or row["owner_"] != u["username"]:  # C02 self-only
+        if row is None or row["owner_"] != u["username"]:  # Self-only
             db.rollback()
             h._json(404, {"error": "not found"})
             return
@@ -1041,7 +1039,7 @@ def _share_approvals_api_post(h):
             return
         decision = None
         if action == "approve":
-            # share-alive validation now rides INSIDE the txn (V11 report req)
+            # share-alive validation now rides INSIDE the txn
             if not _share_alive(row):
                 db.rollback()
                 h._json(400, {"error": "the share is gone or closed"})
@@ -1082,7 +1080,7 @@ def _share_approvals_api_post(h):
             return
         db.commit()
     if decision == "approved":
-        # cache evict + presence AFTER commit (V11; H13 cache contract)
+        # cache evict + presence AFTER commit
         _sp_clear_principal(row["principal_"])
         _share_presence_touch(row["owner_"])
     log_event(row["owner_"], "share.approval.decided", share_id=row["sid"],
@@ -1095,7 +1093,7 @@ def _share_presence_post(h):
     _share_presence_touch(u["username"])
     h._json(200, {"ok": True})
 def _share_persona_note(username):
-    """K80 ruling 10: the agent must know WHO IS WHO. Code-injected, outside
+    """By design 10: the agent must know WHO IS WHO. Code-injected, outside
     every editable tier, so no prompt edit can erase it. 0.6r: the tools line
     is state-aware (grants + live ceiling + presence dead-man); the identity
     lines are untouched."""
@@ -1137,7 +1135,7 @@ def _share_verify_pw(sh, pw):
     except Exception:
         return False
 def _share_login(h):
-    """Guest door: link + generated password (K80 ruling 3). One cookie, one
+    """Guest door: link + generated password. One cookie, one
     identity - a guest session is an ordinary mession cookie whose principal
     is the share, fenced by the guest allowlist in _auth_user."""
     if not _rate_allow("sharelogin|" + _client_ip(h), 8, 4):
@@ -1172,7 +1170,7 @@ def _share_login(h):
         _rate_allow(*failures)
         h._json(401, {"error": "wrong link or password"})
         return
-    # R11-04: a closed/expired/suspended share must NOT reveal that the
+    # A closed/expired/suspended share must NOT reveal that the
     # password was correct - otherwise a guesser confirms it while the share
     # is down and pounces the instant it reopens. Same 401 as a wrong
     # password; only a LIVE share with the right password proceeds. Sessions
@@ -1184,10 +1182,10 @@ def _share_login(h):
         h._json(401, {"error": "wrong link or password"})
         return
     log_event(sh["principal"], "share.login")
-    # C03 (0.6v): per-visit guest identity, minted server-side and riding the
+    # Per-visit guest identity, minted server-side and riding the
     # session row. Guests never choose it, never see it, cannot forge it.
     tok = session_create(sh["principal"], u["slug"], u["id"], guest_id=os.urandom(8).hex())
-    # B5: fresh stamps mint here, so this is the natural moment to cap the
+    # Fresh stamps mint here, so this is the natural moment to cap the
     # visits layer (empty dirs and stale partitions go; seed and room stay).
     try:
         _visit_prune(sh["principal"])
@@ -1222,12 +1220,12 @@ def _shares_api_get(h):
     u = h._need_user()
     if not u:
         return
-    # C02 (K80 law 2026-09-25): the Shares list is SELF-ONLY. The only staff
+    # The Shares list is SELF-ONLY. The only staff
     # power over other peoples shares is the kill switch below - not even a read.
     with _reg_db() as db:
         rows = db.execute("SELECT * FROM shares WHERE owner=? ORDER BY created_at DESC", (u["username"],)).fetchall()
     # S19 lesson: raw SELECT * shipped salt+pw_hash to the browser.
-    # S06r: rows also carry the grant boxes, the presence state, and the
+    # Rows also carry the grant boxes, the presence state, and the
     # creator's LIVE tool ceiling (names only) so the Shares page can draw
     # honest checkboxes instead of hopeful ones.
     out = []
@@ -1240,7 +1238,7 @@ def _shares_api_get(h):
         out.append(row)
     h._json(200, out)
 def _shares_api_post(h):
-    """Share management API (C02, K80 law 2026-09-25): every active principal
+    """Share management API: every active principal
     manages their OWN shares only. Staff (owner/admin, active) get ONE extra
     power: the disable_all kill switch targeting any user. Guests never reach
     here - the allowlist fences /api/shares before auth even resolves them."""
@@ -1268,7 +1266,7 @@ def _shares_api_post(h):
         h._json(200, {"ok": True, "share": row, "password": pw})  # shown ONCE (canon)
         return
     if action == "disable_all":
-        # C02 kill switch (K80 2026-09-25): staff halts EVERY share of one
+        # Kill switch: staff halts EVERY share of one
         # user, immediately. Disable only - never delete, rotate, grants, or
         # reads. Guests are kicked (share_set_enabled kicks sessions), new
         # requests die at _share_gate, and in-flight generations are
@@ -1299,7 +1297,7 @@ def _shares_api_post(h):
     sid = str(body.get("id") or "")
     sh = share_get(sid) if _SHARE_SID_RE.match(sid) else None
     if sh is None or sh["owner"] != u["username"]:
-        # C02 (K80 law): enable, disable, rotate, expiry, grants, delete - all
+        # Enable, disable, rotate, expiry, grants, delete - all
         # SELF-ONLY. Re-enable in particular: only the sharer can lift a
         # disable, not even the staff member who pulled the switch. 404 for
         # non-owners: no enumeration.
@@ -1324,7 +1322,7 @@ def _shares_api_post(h):
             return
         h._json(200, {"ok": True, "share": _share_public_row(share_get(sh["id"]))})
     elif action == "grants":
-        # S06r: the three boxes + the tool list. _share_set_grants enforces
+        # The three boxes + the tool list. _share_set_grants enforces
         # the canon invariant (a clone never holds a tool its creator
         # cannot use right now). Body keys that are absent are left as-is.
         def _g(k):
@@ -1341,7 +1339,7 @@ def _shares_api_post(h):
         log_event(u["username"], "share.grants", share_id=sh["id"])
         h._json(200, {"ok": True, "share": _share_public_row(share_get(sh["id"]))})
     elif action == "delete":
-        # V19: revoked + tombstoned IS success for the share; leftover
+        # Revoked + tombstoned IS success for the share; leftover
         # files are reported distinctly (cleanup="incomplete" + the failed
         # paths) and the tombstone stays put as the retry anchor.
         res = share_delete(sh)

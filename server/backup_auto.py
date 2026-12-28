@@ -1,6 +1,6 @@
 # Automatic backups, Nextcloud, restore from the website. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Automatic backups ---------------------------------------------------------
+# Automatic backups ---------------------------------------------------------
 # Settings, the key made from the backup password and the last result are in one file, which
 # no backup contains. The password itself is not saved.
 F22_AUTO = STATE / "backup-auto.json"
@@ -303,7 +303,7 @@ def _f22_api_auto_file(h):
         _f22_shutil.copyfileobj(source, h.wfile, F22_FRAME)
 
 
-# --- Copies of the automatic backups in the owner's Nextcloud --------------------
+# Copies of the automatic backups in the owner's Nextcloud --------------------
 # The newest backup is sent when it is not there yet. That is all there is to remember: a copy that
 # broke off goes on later, and a server that was off sends what is missing. The app password is in
 # the vault. The files are encrypted with the backup password before they leave.
@@ -498,8 +498,8 @@ def _away_do(cloud, body):
     return 200, _f22_auto_status()
 
 
-# --- Restore from the website ----------------------------------------------------
-# A running NOIR never swaps its own databases (K80 ruling 2026-09-23). It checks the backup,
+# Restore from the website ----------------------------------------------------
+# A running NOIR never swaps its own databases. It checks the backup,
 # then replaces itself with a new process that only restores (_f22_boot) and after that starts
 # NOIR normally. The password goes there through a pipe, so it is never on disk or in the
 # process list. If the restore fails or NOIR does not start with the restored data, the
@@ -609,7 +609,7 @@ def _f22_boot():
 
 
 def _f22_failed_start():
-    """main() ended with an error. Straight after a restore, go back to the old data and start again."""
+    """main ended with an error. Straight after a restore, go back to the old data and start again."""
     with contextlib.suppress(OSError, ValueError):
         if json.loads(F22_JOURNAL.read_text())["state"] == "starting":
             log.exception("NOIR did not start with the restored data")
@@ -626,7 +626,7 @@ def _f22_booted():
 
 
 def _f22_cli_main(argv):
-    # CLI parity (K80 canon: restore must be available when the daemon is dead).
+    # CLI parity (by design: restore must be available when the daemon is dead).
     # Runs as whoever can read the state dir; never prints any secret value.
     import getpass as _f22_gp
     def _ask(label):
@@ -690,7 +690,7 @@ def _f22_cli_main(argv):
                 print("  LEFT OUT " + str(name))
             return 0
         if "--import-backup" in argv or "--import-staged" in argv:
-            # P1-I/S08: --import-staged applies what the Settings card stored. The daemon
+            # --import-staged applies what the Settings card stored. The daemon
             # MUST be stopped (systemd stop) or it will keep its open inodes.
             src = _arg("--import-backup") if "--import-backup" in argv else str(STAGE_DIR / "staged.cbk.json")
             if not src or not _f22_os.path.isfile(src):
@@ -721,5 +721,3 @@ def _f22_cli_main(argv):
         print("error: " + str(e), file=sys.stderr)
         return 1
     return 2
-# F22-END
-# F16-BEGIN  (E2E extracts this block verbatim from the staged file)

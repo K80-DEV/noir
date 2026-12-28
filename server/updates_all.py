@@ -1,6 +1,6 @@
 # All NOIR on this machine. A part of NOIR: noir.py says how the parts belong together.
 
-# --- All NOIR on this machine ---------------------------------------------------
+# All NOIR on this machine ---------------------------------------------------
 # Several NOIR can run on one machine, each with its own data, with the same code file or with copies.
 # They find each other through small files in one folder. The one that was updated leads: when its new
 # version has passed the trial, it asks the others one after the other. Each checks the signature, makes
@@ -411,7 +411,7 @@ def _f20_route_post(h, path):
         return
     raw = h._read_body(8192)
     if raw is None:
-        return  # T-C11: _read_body already answered - a 2nd reply desyncs the wire
+        return  # _read_body already answered - a 2nd reply desyncs the wire
     try:
         d = _f20_jloads(raw)
         if not isinstance(d, dict):
@@ -563,7 +563,7 @@ def _f20_md_lite(text):
 
 
 def _f20_shell(title, body):
-    """AUDIT/G3: the two updater pages were bare HTML fragments - no doctype
+    """The two updater pages were bare HTML fragments - no doctype
     (quirks mode), no charset, no viewport, browser-default black-on-white in
     the middle of a dark app, and absolute "/api/..." paths that miss the
     daemon behind a /<slug>/ door. One small shell on the Help Center
@@ -599,7 +599,7 @@ def _f20_route_welcome(h):
     if not u:
         return
     pend = _f20_jread(_F20_PENDING)
-    _ub = h._ui_base   # AUDIT/G3: this request's own base ("/" or "/<slug>/") - never a bare "/"
+    _ub = h._ui_base   # This request's own base ("/" or "/<slug>/") - never a bare "/"
     if not isinstance(pend, dict):
         h._html(200, _f20_shell("Updates", "<meta http-equiv='refresh' content='0;url=" + _ub + "'>"
                                 "<p>Nothing to welcome you to. <a href='" + _ub + "'>Back</a></p>"))
@@ -619,7 +619,7 @@ def _f20_route_console(h):
     u = _f20_owner(h)
     if not u:
         return
-    _ub = h._ui_base   # AUDIT/G3
+    _ub = h._ui_base
     page = ("<h1>Install console</h1><pre id='log' style='white-space:pre-wrap'>"
             "waiting&hellip;</pre><div id='st' class='hint'></div><script>"
             "async function tick(){var d=null,s='';"
@@ -637,9 +637,9 @@ def _f20_route_console(h):
 def _f20_cli_check():
     err, summ = _f20_check(force=("--force" in sys.argv[1:]))
     if err:
-        print("F20 check: " + err)
+        print("check: " + err)
         return 1
-    print("F20 check: OK - " + summ["kind"] + " " + summ["version"] +
+    print("check: OK - " + summ["kind"] + " " + summ["version"] +
           " (floor " + summ["floor"] + ", nonce " + str(summ["nonce"]) + ", " +
           str(summ["total_bytes"]) + " B, key " + summ["key_source"] + ")")
     if summ["notes"]:
@@ -650,20 +650,20 @@ def _f20_cli_check():
 def _f20_cli_install(force=False):
     err, pair = _f20_staged(force=force)
     if err:
-        print("F20 install: " + err)
+        print("install: " + err)
         return 1
     man, summ = pair
     if summ["kind"] == "rotation":
         err2, res = _f20_apply_rotation(man, summ)
-        print("F20 install: " + (err2 or ("pin rotated to nonce " + str(res["nonce"]))))
+        print("install: " + (err2 or ("pin rotated to nonce " + str(res["nonce"]))))
         return 1 if err2 else 0
     err2, info = _f20_prepare(man, summ, force=force)
     if err2:
-        print("F20 install: " + err2)
+        print("install: " + err2)
         return 1
-    print("F20 install: swap complete (snapshot " + info["snap"] + ")")
-    # AUDIT/B5: same stranded-concatenation scar as ROLLBACK.txt - these two
-    # lines printed the literal text  ' + SERVICE_UNIT + '  to the operator.
+    print("install: swap complete (snapshot " + info["snap"] + ")")
+    # Same stranded-concatenation scar as ROLLBACK.txt - these two
+    # lines printed the literal text ' + SERVICE_UNIT + ' to the operator.
     print("restart now:  sudo systemctl restart " + SERVICE_UNIT)
     print("rollback if needed:  cp '" + info["snap"] + "/marahome.py' '" + _F20_SRC +
           "' && sudo systemctl restart " + SERVICE_UNIT)
@@ -680,14 +680,14 @@ def _f20_init():
             pass
     if not _F20_MIGRATED:
         _F20_MIGRATED = True
-        # F25: settings written under the baked DAEMON_OWNER before owner-scoping
+        # Settings written under the baked DAEMON_OWNER before owner-scoping
         # existed move to the real owner - one-time, non-clobbering (legacy rows
         # stay in place: harmless, and honest evidence of the move).
         try:
             real = _f20_owner_name()
             if real != DAEMON_OWNER:
                 import sqlite3 as _f20_sq3
-                with _f20_sq3.connect(str(DB_PATH)) as db:
+                with _f20_sq3.connect(str(DB_PATH), timeout=DB_WAIT) as db:
                     rows = db.execute("SELECT key, value FROM settings WHERE username=?",
                                       (DAEMON_OWNER,)).fetchall()
                     moved = 0
@@ -698,20 +698,20 @@ def _f20_init():
                             moved += 1
                     db.commit()
                 if moved:
-                    _f20_clog("F25: moved " + str(moved) + " update_* setting row(s) from '"
+                    _f20_clog("moved " + str(moved) + " update_* setting row(s) from '"
                               + DAEMON_OWNER + "' to instance owner '" + real + "'")
         except Exception:
             pass
 
 
 def _f20_boot_reconcile():
-    """B14 (round-9): finish or discard an interrupted update, decided ONLY
+    """Finish or discard an interrupted update, decided ONLY
     by evidence. The journal is written BEFORE the code swap and cleared
     AFTER the state advance, so on boot exactly two states are possible:
-      - live file matches journal.new_sha -> the swap landed but the state
+      live file matches journal.new_sha -> the swap landed but the state
         advance was interrupted: complete it (floor/nonce/pending), then
         clear the journal.
-      - live file does not match -> the swap never landed: the anti-rollback
+      live file does not match -> the swap never landed: the anti-rollback
         state was never advanced (it is written after the swap now), so the
         journal is discarded loudly and nothing is faked.
     An unreadable journal is left untouched for a human - never guessed."""
@@ -761,7 +761,7 @@ def _f20_boot_note():
                   " -> " + str(pend.get("to")) + ")")
 
 
-# The closed-catalog rule (F19 scar): a slice that invents event codes must
+# The closed-catalog rule: a slice that invents event codes must
 # register them here or the paper trail it promises does not exist.
 LOG_CATALOG["auth.second"] = ("basic", "warning", "The second step for signing in was turned on or off", "on")
 LOG_CATALOG["auth.passkey"] = ("basic", "warning", "A passkey was added or removed", "action")
@@ -821,11 +821,11 @@ LOG_CATALOG["share.approval.requested"] = ("basic", "info", "A guest tool use pa
 LOG_CATALOG["share.approval.decided"] = ("basic", "info", "The share owner decided a pending approval", "share_id, tool, decision")
 LOG_CATALOG["task.fire"] = ("verbose", "info", "A background task fired (activity, not integrity - records only at verbose level)", "task_id, name, ok, duration_ms")
 LOG_CATALOG["task.save"] = ("basic", "info", "A background task was created or edited", "task_id, name, cron")
-LOG_CATALOG["loop.start"] = ("basic", "info", "A conversation loop was started (PATCH61/U44)", "conv_id, interval_secs, max_cycles")
+LOG_CATALOG["loop.start"] = ("basic", "info", "A conversation loop was started", "conv_id, interval_secs, max_cycles")
 LOG_CATALOG["longtask.start"] = ("basic", "info", "A long task was started or continued", "conv_id, max_steps, hours")
 LOG_CATALOG["longtask.end"] = ("basic", "info", "A long task is done, or it waits for the user", "conv_id, status, steps")
 LOG_CATALOG["chat.keep_going"] = ("verbose", "info", "A reply went on by itself after it was cut off or stopped halfway", "reason")
-LOG_CATALOG["loop.stop"] = ("basic", "info", "A conversation loop was stopped (PATCH61/U44)", "conv_id")
+LOG_CATALOG["loop.stop"] = ("basic", "info", "A conversation loop was stopped", "conv_id")
 
 HELP_INDEX.append(("long-tasks", "Long tasks", "let your AI work until something is finished"))
 HELP_BODIES["long-tasks"] = """
@@ -920,4 +920,3 @@ hours, with a second small file, <code>security.json</code>. Otherwise it happen
 refuses link-local metadata addresses and internal hostnames.</li>
 </ul>
 """
-# F20-END

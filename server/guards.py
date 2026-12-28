@@ -1,7 +1,7 @@
 # Approvals, quotas, and what outside content may lead to. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# P1-I (K80 rulings 2026-09-23): the round-8+round-9 consolidated hardening
+# Consolidated hardening
 # slice. Everything in this block is small, boring, and provable - which is
 # exactly the kind of code that keeps a house standing. The per-finding map
 # lives in CHANGES-P1I.md; the philosophy lives in the scars.
@@ -11,14 +11,14 @@ import os as _p1i_os
 import time as _p1i_time
 
 def _p1i_clean_path(raw):
-    """P1-I/B04: the routing path NEVER carries a query string. Two decades of
+    """The routing path NEVER carries a query string. Two decades of
     web bugs live in exactly one place: the moment someone compares a routing
     string that still has ?x=1 glued to it. Fixed at the front door instead of
     at every window (do_GET, do_POST, _door_bounce all call this)."""
     return (raw or "").split("?", 1)[0].rstrip("/")
 
 def _p1i_bint(v, lo, hi, default=None):
-    """P1-I/B02: one clamp with no float(), no negative surprise, no crash.
+    """One clamp with no float, no negative surprise, no crash.
     The model produces the arguments; the daemon decides what they mean.
     default=None means raise ValueError (caller already has an error path)."""
     try:
@@ -30,7 +30,7 @@ def _p1i_bint(v, lo, hi, default=None):
     return max(lo, min(n, hi))
 
 def _p1i_owner_only_file(path):
-    """P1-I/S09: everything this daemon writes is state. mode 0600 or the
+    """Everything this daemon writes is state. mode 0600 or the
     umask gets there first. The old permissive hand-stamps (0644) made every
     uploaded chat file world-readable to any local account - a nicety nobody
     ever asked for and the auditor named. Fails open: a chmod that cannot
@@ -41,7 +41,7 @@ def _p1i_owner_only_file(path):
         pass
 
 def _p1i_file_mode_sweep():
-    """P1-I/S09/S20 one-time boot tightening: state dirs 0700, databases
+    """Tightens file permissions at every start: state dirs 0700, databases
     0600, uploads tree 0700/0600. Directories only walk two levels (conv dirs
     and their files) - the tree is a fan, not a forest. Runs every boot:
     cheap, and it re-proves itself after anyone chmods behind our back."""
@@ -61,7 +61,7 @@ def _p1i_file_mode_sweep():
             DB_PATH.chmod(0o600)
     except OSError:
         pass
-    # S3p-v2b / U13 (2026-09-29, Juniper incident on .202): the shared user
+    # / the shared user
     # registry is group read-write BY DESIGN on multi-agent installs (S3p-v2:
     # every agent instance opens it for sessions and user scoping). The 0600
     # stamp here silently killed every agent instance at boot ("unable to open
@@ -91,13 +91,11 @@ def _p1i_file_mode_sweep():
     except OSError:
         pass
 
-# --- P1-I/S21: instance principal (server-side truth, header corroborates) --
+# instance principal (server-side truth, header corroborates) --
 # The daemon learns WHOSE INSTANCE IT IS from local root-owned config, never
-# from a request header. X-Cairn-Slug is the door tag (the legacy
-# X-Mara-Slug spelling retired at 0.7b); today its ABSENCE
-# passes (loopback + Caddy-overwrite makes absence the normal local shape) and
-# its presence only ever bounced the wrong visitor. That is the round-9
-# "resident identity from a request header" smell. From P1-I:
+# from a request header. X-Cairn-Slug is the tag of the door that the proxy in front of NOIR sets. It
+# may be missing (a local request), and it can only send a visitor away, never let one in. The name
+# of the instance comes from:
 #   /etc/cairn/instance.conf -> "slug=<name>" (missing or unreadable = unset,
 #   which preserves today's single-owner NOIR behavior exactly).
 # When set, a header that disagrees with local truth is a LIE about which
@@ -132,12 +130,10 @@ def _instance_principal():
     _instance_principal_mtime = mtime
     return slug
 
-# --- P1-I/S03: conversation claim + stream reservation (the race is dead) ----
-# Round-9 S03: two requests could both ask "does this conversation exist?"
-# and both hear "no" - then whoever INSERTs second loses its message to
-# INSERT OR IGNORE while both think they own the chat. Worse, the literal id
-# "new" passed the charset check, so two API clients that never met could
-# share a conversation. The fix is not a better lock at the windows; it is ONE
+# conversation claim + stream reservation (the race is dead) ----
+# Two requests could both ask "does this conversation exist?" and both hear "no". Then the second
+# INSERT would lose its message while both think that they own the chat. And two clients that both
+# use the id "new" could share a conversation. The fix
 # critical section at the front door: claim-or-mint under BEGIN IMMEDIATE,
 # and the in-flight stream registered inside the very same decision.
 _CLAIM_LOCK = Lock()
@@ -161,7 +157,7 @@ def _p1i_claim_conv(cid_in, uname, guest_id=None, enforce_guest=False):
                     db.execute("COMMIT")
                     if row[0] != uname:
                         return ("denied", "")
-                    # C03 (0.6v): a guest may not write into a thread minted
+                    # A guest may not write into a thread minted
                     # for another visit while the history box is off.
                     if enforce_guest and (guest_id is None or row[1] != guest_id):
                         return ("denied", "")
@@ -173,7 +169,7 @@ def _p1i_claim_conv(cid_in, uname, guest_id=None, enforce_guest=False):
                 return ("ok", cid_in)
         except sqlite3.Error:
             return ("bad", "")
-# ─── V15 (0.6w): upload quota ledger + boot hygiene ─────────────────────────
+# ───: upload quota ledger + boot hygiene ─────────────────────────
 # Reservations are accounted in user_quota: one row per principal plus the
 # _QUOTA_GLOBAL sentinel. Reserve happens INSIDE a BEGIN IMMEDIATE txn so
 # the check and the increment are one write decision - two parallel uploads
@@ -248,9 +244,9 @@ def _v15_upload_hygiene(db):
         log.error("V15 upload hygiene failed (quota recomputed next boot): %s", e)
 
 def _v15_orphan_upload_dirs(db):
-    """A5/M29 (round-9): uploads/<cid>/ dirs whose conversation row does not
+    """Uploads/<cid>/ dirs whose conversation row does not
     exist (crash, aborted import, deleted-then-recreated races) had no reaper
-    - imports made them easy to mint. A dir is pruned only when NO attachment
+    imports made them easy to mint. A dir is pruned only when NO attachment
     row references the cid (live or pending) and its mtime is older than the
     pending window, so a claim-in-flight dir is never touched. Best-effort
     per entry; never fails the boot pass."""
@@ -288,12 +284,12 @@ def _v15_orphan_upload_dirs(db):
         log.warning("A5 orphan-dir scan skipped: %s", e)
 
 def _f21_conv_override(conv_id):
-    """F21: read-time validation of the stored per-chat override. Corrupt,
+    """Read-time validation of the stored per-chat override. Corrupt,
     non-dict, or empty shapes degrade to None (= user settings rule)."""
     if not conv_id or not isinstance(conv_id, str):
         return None
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT model_override FROM conversations WHERE id=?",
                              (conv_id,)).fetchone()
         raw = row[0] if row and row[0] else None
@@ -319,7 +315,7 @@ def _f21_conv_override(conv_id):
     return out or None
 
 def _p1i_reserve_stream(cid, owner=""):
-    """P1-I/S05: admission and registration are ONE decision. The old shape
+    """Admission and registration are ONE decision. The old shape
     checked the single-flight table and later inserted into it - between those
     two statements two requests both heard \"the floor is mine\". Now the
     recorder is born registered (owner stamped - the S05 revocation fence
@@ -329,22 +325,12 @@ def _p1i_reserve_stream(cid, owner=""):
             return None
         rec = _STREAMS[cid] = {"content": [], "reasoning": [], "tools": [],
                                "listeners": [], "owner": owner, "full": False,
-                               "blocks": [], "bmap": {}}  # U42
+                               "blocks": [], "bmap": {}}
         return rec
 
-def _p1i_listener_add(rec):
-    """P1-I/S05: bounded fan-out. 4 viewports per conversation, Queue(256)
-    each. A viewer that cannot drain its queue is DROPPED (dead flag) rather
-    than blocking the generation or eating unbounded RAM."""
-    with _SSE_LOCK:
-        if len(rec["listeners"]) >= 4:
-            return None, "too many viewers on this conversation"
-        q = Queue(maxsize=256)
-        rec["listeners"].append({"q": q, "dead": False})
-        return q, None
 
 def _p1i_dispatch(rec, evt):
-    """H12 (round-8 audit, 2026-09-25): RECORD and fan out in ONE critical
+    """RECORD and fan out in ONE critical
     section. Callers hand the raw event; the recorder's lists are appended
     here, under _SSE_LOCK, immediately before the fan-out. The re-attach
     handler snapshots the recorder under the same lock, which is what makes
@@ -352,7 +338,7 @@ def _p1i_dispatch(rec, evt):
     or skipped at the join seam. (Before this, the writer appended OUTSIDE
     the lock and dispatched INSIDE it: the snapshot could catch an append
     whose event ALSO landed in the queue.)
-    P1-I/S05 kept: never write a socket here (that is the caller's own
+    Kept: never write a socket here (that is the caller's own
     connection problem); slow consumers are detached, never obeyed."""
     with _SSE_LOCK:
         event_type, data = evt
@@ -371,7 +357,7 @@ def _p1i_dispatch(rec, evt):
             else:
                 rec["blocks"].append({"k": "r", "x": _u42c})
         elif event_type == "tool_args":
-            # U42: progressive args open the card early; idx maps the eventual
+            # Progressive args open the card early; idx maps the eventual
             # tool_call onto THIS block position. Same idx+name merges.
             _u42j = data.get("idx")
             if isinstance(_u42j, int) and _u42j in rec["bmap"] \
@@ -410,7 +396,7 @@ def _p1i_dispatch(rec, evt):
                     t["result"] = data.get("result", "")
                     break
             else:
-                # U42: a result with no preceding call (tier-denied, malformed
+                # A result with no preceding call (tier-denied, malformed
                 # args) gets a synthetic card - history always showed it.
                 rec["tools"].append({"name": data.get("name", ""),
                                      "arguments": "", "result": data.get("result", "")})
@@ -437,8 +423,8 @@ def _p1i_listener_drop(rec, q):
                     pass
                 break
 
-# --- P1-I/S01: credential-shell approval gate -------------------------------
-# K80 ruling 2026-09-23: "I do not want to effectively neuter YOU. Period."
+# credential-shell approval gate -------------------------------
+# By design: "I do not want to effectively neuter YOU. Period."
 # The tools stay; what was missing is a HUMAN between the model's intent and
 # a secret being spent. ssh_run and run_with_secret now require the instance
 # OWNER to bless the exact pending request from Settings > Credential
@@ -452,11 +438,9 @@ APPROVAL_TTL = 300
 _APPROVALS = {}
 _APPROVAL_LOCK = Lock()
 GATED_CRED_TOOLS = frozenset(("ssh_run", "run_with_secret"))
-def _p1i_preview(v):
-    return (str(v) if v is not None else "")[:2000]
 
 def execute_cred_tool_gated(name, args, username):
-    """P1-I/S01: owner-approval gate wrapped around execute_cred_tool for
+    """Owner-approval gate wrapped around execute_cred_tool for
     ssh_run / run_with_secret. vault_list stays ungated (names only, no
     values - the auditor never objected and neither do we)."""
     if name not in GATED_CRED_TOOLS:
@@ -498,7 +482,7 @@ def execute_cred_tool_gated(name, args, username):
                     return ("Error: approval " + aid + " is still PENDING owner review "
                             "(Settings > Credential approvals). Do not retry until approved.")
                 _APPROVALS.pop(aid, None)   # one approval buys exactly one execution
-                # H05: execute the FROZEN args the owner actually saw - the
+                # Execute the FROZEN args the owner actually saw - the
                 # args carried by THIS call are model-supplied again and are
                 # ignored entirely. A swapped payload is dead on arrival.
                 _frozen = (p["tool"], dict(p.get("args") or {}), p.get("digest") or "")
@@ -507,10 +491,10 @@ def execute_cred_tool_gated(name, args, username):
                         "approval for this tool. Re-request (call again without confirm) "
                         "and wait for owner approval.")
         else:
-            # H05: canonical freeze BEFORE the record exists. Over-large or
+            # Canonical freeze BEFORE the record exists. Over-large or
             # non-canonical payloads never become an approval at all.
             clean = {k: v for k, v in args.items() if k != "confirm"}
-            # T-A2 (0.6w): canonicalize first - legacy secret shapes folded
+            # Canonicalize first - legacy secret shapes folded
             # into secrets[], keys no executor reads refused at request time.
             _cerr = _p1i_cred_canon(name, clean)
             if _cerr:
@@ -539,7 +523,7 @@ def execute_cred_tool_gated(name, args, username):
                 "tool": name, "user": username, "ts": now, "approved": False,
                 "args": clean,
                 "digest": hashlib.sha256(_raw).hexdigest(),
-                # T-A2 (0.6w): preview == the FULL frozen canonical JSON.
+                # Preview == the FULL frozen canonical JSON.
                 # The old field-list preview truncated commands, dropped
                 # timeout, and ignored the legacy secret shape entirely.
                 "preview": _raw.decode("utf-8")
@@ -557,14 +541,14 @@ def execute_cred_tool_gated(name, args, username):
                     "retry before approval; a pending request that is still on "
                     "screen is already queued.")
     if _frozen is None:
-        # P1-C/F9 posture: unreachable by construction (every other path
+        # Posture: unreachable by construction (every other path
         # returned); refuse rather than execute name/args that no owner saw.
         return "Error: approval state inconsistency (executed nothing)"
     log_event(username, "credshell.approval.executed", tool=name, approval=aid,
               digest=_frozen[2][:16])
     return execute_cred_tool(_frozen[0], _frozen[1], username)
 
-# --- Command approval after outside content -----------------------------------
+# Command approval after outside content -----------------------------------
 # A web page, mail or file can carry instructions for the model. Once a chat holds
 # content from outside, tools that run commands or could plant one wait for a person.
 # NOIR_SHELL_APPROVAL: outside (default), always, or off. This limits what such text
@@ -605,7 +589,7 @@ def _chat_has_outside(conv_id):
     """Whether the saved messages of a chat hold attachments or results of outside tools."""
     if not conv_id:
         return False
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         rows = db.execute("SELECT attachments, tool_calls FROM messages WHERE conv_id=?", (conv_id,)).fetchall()
     for attachments, calls in rows:
         if attachments and attachments not in ("[]", "null"):
@@ -651,7 +635,7 @@ def _pending_approvals(u):
         return [{"id": k, "tool": v["tool"], "user": v["user"], "age": int(now - v["ts"]),
                  "left": max(0, int(v["ts"] + APPROVAL_TTL - now)),
                  "digest": v.get("digest", ""), "conv": v.get("conv"), "preview": v["preview"],
-                 **{x: v[x] for x in ("site", "service", "lasting") if x in v}}
+                 **{x: v[x] for x in ("site", "service", "lasting", "inside") if x in v}}
                 for k, v in items if not v.get("approved") and _approval_visible(u, v)]
 
 
@@ -705,7 +689,7 @@ def _ask_user(name, preview, username, conv_id, cancel, send_event, decision=Non
     return "The user %s." % ("denied this request" if item.get("denied") else "did not approve this request in time")
 
 
-# --- Links after outside content ----------------------------------------------
+# Links after outside content ----------------------------------------------
 # Text from a web page, mail or file can tell the model to open an address that has the user's
 # data in it, and whoever runs that site then has the data. So once a chat holds outside
 # content, web_fetch asks before it opens an address that the model may have put together:
@@ -741,8 +725,9 @@ def _link_plain(url):
     return scheme.lower() + "://" + host.lower() + slash + path
 
 
-def _links_known(conv_id, messages):
-    """(addresses, sites) that came from the user, a search or a page and not from the model."""
+def _links_known(conv_id, messages, addresses=False):
+    """(addresses, sites) that came from the user, a search or a page and not from the model.
+    With addresses, an IP address that the user typed without http:// counts as a site, too."""
     known, sites, own = set(), set(), []
 
     def wrote(text):
@@ -764,9 +749,11 @@ def _links_known(conv_id, messages):
         known.update(_link_plain(x) for x in _LINK.findall(text))
         sites.update(_link_host(x) for x in _LINK.findall(text))
         sites.update(_link_host("//" + x) for x in _LINK_NAMED.findall(text))
+        if addresses:
+            sites.update(re.findall(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w]|\.\d)", text))
     rows = []
     if conv_id:
-        with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+        with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
             rows = db.execute("SELECT role, content, tool_calls FROM messages WHERE conv_id=? ORDER BY ts, rowid",
                               (conv_id,)).fetchall()
     for role, content, calls in rows:
@@ -807,9 +794,41 @@ def _link_sites(username):
     return [x for x in saved if isinstance(x, str)]
 
 
+def _link_inside(args, username, conv_id, messages, turn, cancel, send_event, quiet):
+    """The owner's AI may open a device in the own network, but only one that the owner named or agrees to now.
+    Returns (whether the address leads there, a refusal or None)."""
+    url = str(args.get("url") or "").strip()
+    host = _link_host(url)
+    user = registry_get_user(username)
+    if user is None or user["role"] != "owner":
+        return False, None         # web_fetch refuses it, as for everybody else
+    args["_inside"] = frozenset()
+    there = _own_network_address(urllib.parse.urlsplit(url).hostname or "") if host else ""
+    if not there:
+        return False, None
+    typed = _links_known(conv_id, messages, addresses=True)[1]
+    if host not in typed and host not in _link_sites(username):
+        if turn.get("link_refused"):
+            return True, "Error: not opened. The user did not allow an earlier address in this turn. Go on without it."
+        if quiet:
+            return True, "it has to ask"
+        problem = _ask_user("web_fetch", url, username, conv_id, cancel, send_event, site=host, inside=there)
+        if problem is not None:
+            turn["link_refused"] = True
+            return True, ("Error: not opened. %s This address is in the user's own network. Go on without it and do not try "
+                          "to reach the device in another way." % problem)
+    args["_inside"] = frozenset((host,))
+    return True, None
+
+
 def _link_gate(args, username, conv_id, messages, turn, cancel, send_event, quiet=False):
     """Like _command_gate, for web_fetch. Sets which sites a redirect may lead to. quiet: says that it would have to ask."""
     args.pop("_follow", None)
+    args.pop("_inside", None)
+    if username is not None and not _is_share_principal(username):
+        inside, refusal = _link_inside(args, username, conv_id, messages, turn, cancel, send_event, quiet)
+        if inside:
+            return refusal
     if username is None or _is_share_principal(username) or get_setting(_LINKS_KEY, "", username) == "1":
         return None
     if not turn.get("outside"):

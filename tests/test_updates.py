@@ -30,7 +30,7 @@ SOURCE = Path(__file__).resolve().parent.parent / "noir.py"
 
 
 class Publisher:
-    """A folder with signed releases, as Mara would publish them."""
+    """A folder with signed releases, as the agent would publish them."""
 
     def __init__(self):
         self.key, self.files, self.nonce = Ed25519PrivateKey.generate(), {}, 10

@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="neon"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<base href="/mara/">
+<base href="/noir/">
 <title>NOIR // Meetings</title>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
 @@HELP_CSS@@<style>
@@ -61,7 +61,7 @@ const tick=(text,small,on,run,type,group)=>{const l=el('label','c'),i=el('input'
 $('back').onclick=e=>{if(view==='list')return;e.preventDefault();if(view==='live'){if(R)return $('rErr').textContent='First stop the recording.'}location.hash='';home()};
 addEventListener('beforeunload',e=>{if(R)e.preventDefault()});
 
-// --- All meetings ---
+// All meetings ---
 let all=[];
 async function home(){show('list');$('title').textContent='Meetings';try{const d=await api('');all=d.meetings;S=S||null;$('lErr').textContent='';drawAll(d.ready)}catch(e){$('lErr').textContent=e.message;return}
  if(view==='list'&&all.some(m=>['works','waits','records','comes','sound'].includes(m.state)))poll=setTimeout(home2,3000)}
@@ -74,7 +74,7 @@ function drawAll(ready){const box=$('all');box.textContent='';const q=$('find').
   const b=btn('',()=>open_(m.id),'g'),s=el('span','',title(m));s.append(el('small','',[m.title?new Date(m.started*1000).toLocaleDateString():'',m.length?clock(m.length):'',who,stateText(m)].filter(Boolean).join(' · ')));if(m.text)s.append(el('small','',m.text));b.append(s);box.append(b)}}
 $('find').oninput=()=>drawAll(true);$('opt').onclick=()=>options();
 
-// --- Recording ---
+// Recording ---
 $('rec').onclick=()=>{if(!navigator.mediaDevices||!window.MediaRecorder)return ask('No microphone',['Browsers only allow the microphone on pages with HTTPS or on localhost. A recording that you already have can be added on any page.'],[['Close']]);
  const t=el('input');t.type='text';t.maxLength=200;const mic=el('select');mic.append(new Option('Standard microphone',''));navigator.mediaDevices.enumerateDevices().then(l=>{for(const d of l)if(d.kind==='audioinput'&&d.deviceId&&d.deviceId!=='default')mic.append(new Option(d.label||'Microphone '+mic.length,d.deviceId));mic.value=localStorage.getItem('noir-mic')||'';if(mic.selectedIndex<0)mic.value=''}).catch(()=>{});
  ask('Does everybody know?',['In many places everybody has to agree before a conversation is recorded. Please ask first.',field('Title (optional)',t),field('Microphone',mic)],[['Everybody agrees',async()=>{localStorage.setItem('noir-mic',mic.value);await record(t.value,mic.value)},'main'],['Cancel']])};
@@ -100,13 +100,13 @@ async function stop(){const r=R;if(!r||r.over)return;r.over=true;$('stop').disab
  while((r.queue.length||r.busy)&&!r.lost)await new Promise(f=>setTimeout(f,300));document.removeEventListener('visibilitychange',r.lock);if(r.wake)r.wake.release();r.sound.close();try{await api('stop',{id:r.id})}catch(e){}R=null;$('dot').classList.remove('hide');open_(r.id)}
 async function along(r){while(R===r){try{const d=await api(r.id);if(R!==r)break;if(d.problem)$('rErr').textContent='NOIR cannot write along right now: '+d.problem+' The recording goes on, and the text is written afterwards.';if(d.turns.length&&!busyText()){m=d;turns($('liveText'),d)}}catch(e){}await new Promise(f=>setTimeout(f,3000))}}
 
-// --- Adding a recording ---
+// Adding a recording ---
 $('add').onclick=()=>$('file').click();
 $('file').onchange=()=>{const f=$('file').files[0];$('file').value='';if(!f)return;$('up').classList.remove('hide');$('upText').textContent='Sending '+f.name;$('lErr').textContent='';const x=new XMLHttpRequest();
  x.open('POST','api/meetings/add?title='+encodeURIComponent(f.name.replace(/\.[^.]*$/,'').slice(0,200))+'&at='+f.lastModified);x.setRequestHeader('Content-Type','application/octet-stream');x.upload.onprogress=e=>$('upBar').style.width=100*e.loaded/e.total+'%';
  x.onloadend=()=>{$('up').classList.add('hide');let d={};try{d=JSON.parse(x.responseText)}catch(e){}if(x.status===200)open_(d.id);else $('lErr').textContent=d.error||'The file could not be sent.'};x.send(f)};
 
-// --- One meeting ---
+// One meeting ---
 function open_(id){cur=id;location.hash=id;m=null;shown='';$('text').textContent='';$('tools').textContent='';$('work').textContent='';$('oInfo').textContent='';$('look').value='';$('stick').classList.add('hide');$('play').removeAttribute('src');show('one');load()}
 async function load(){clearTimeout(poll);const id=cur;try{const d=await api(id);if(cur!==id||view!=='one')return;m=d;draw()}catch(e){if(e.status===404){location.hash='';return home()}$('oErr').textContent=e.message}
  if(view==='one'&&(!m||!['done','new','stopped'].includes(m.state)))poll=setTimeout(load,2500)}
@@ -135,7 +135,7 @@ function look(){const q=$('look').value.trim().toLowerCase();for(const d of $('t
 $('look').oninput=look;$('play').ontimeupdate=()=>{const n=$('play').currentTime*1000;for(const d of $('text').children)if(d.words!==undefined)d.classList.toggle('now',!$('play').paused&&n>=d.start&&n<d.end)};
 async function askAi(){try{const r=await fetch('api/meetings/'+m.id+'/text.md',{credentials:'same-origin'});if(!r.ok)throw Error('That did not work.');sessionStorage.setItem('noir-ask',JSON.stringify({name:title(m).replace(/[\/\\:]/g,'-').slice(0,80)+'.md',file:await r.text(),text:'Sum up this meeting: the most important points, decisions, tasks with the names of who does them, and open questions.'}));location.href='.'}catch(e){$('oErr').textContent=e.message}}
 
-// --- Options ---
+// Options ---
 async function options(){show('set');$('title').textContent='Options for meetings';try{S=await api('settings');drawSet()}catch(e){$('set').textContent=e.message}}
 async function save(change){try{S=await api('settings',change);drawSet()}catch(e){const old=$('sErr');if(old){old.textContent=e.message;old.scrollIntoView({block:'center'})}}}
 function group(head,hint){const s=el('section');s.append(el('h2','',head));if(hint)s.append(el('p','hint',hint));$('set').append(s);return s}
@@ -158,6 +158,6 @@ function drawSet(){clearTimeout(poll);const o=S.options,box=$('set'),y=scrollY;b
 function gpu(){const r=el('div','row');r.append(btn('Get the package for NVIDIA',async()=>{try{S=await api('load',{what:'gpu'});drawSet()}catch(e){$('sErr').textContent=e.message}}),el('span','hint','Needs CUDA 13 and cuDNN 9 on this server. Large.'));return r}
 const secret=()=>{const i=el('input');i.type='password';i.autocomplete='off';return i};
 function key(x){const i=secret();ask('API key for '+x.title,S.family?['Your account uses the keys of the owner, and there is none for this service.']:[field('API key',i),el('p','hint','It is only stored on this server.')],S.family?[['Close']]:[['Save',async()=>{if(!i.value.trim())throw Error('First enter the key.');S=await api('settings',{ear:'cloud:'+x.id,key:i.value});drawSet()},'main'],['Cancel']]).addEventListener('close',()=>drawSet(),{once:true})}
-function own(){const o=S.options,u=el('input'),n=el('input'),k=secret();u.type=n.type='text';u.value=o.url;u.placeholder='http://192.0.2.10:8000/v1';n.value=o.ear==='own'?o.model:'';n.placeholder='whisper-1';ask('Your own server',[field('Address',u),field('Model',n),field(S.ears.own?'Another API key (optional)':'API key (optional)',k),el('p','hint','NOIR asks it for the time of each sentence. If it cannot say that, NOIR sends the parts one by one.')],[['Use',async()=>{if(!/^https?:\/\/[^\s\/]+/.test(u.value.trim()))throw Error('The address starts with http:// or https://.');S=await api('settings',{ear:'own',url:u.value.trim(),model:n.value.trim(),key:k.value});drawSet()},'main'],['Cancel']]).addEventListener('close',()=>drawSet(),{once:true})}
+function own(){const o=S.options,u=el('input'),n=el('input'),k=secret();u.type=n.type='text';u.value=o.url;u.placeholder='http://192.168.1.10:8000/v1';n.value=o.ear==='own'?o.model:'';n.placeholder='whisper-1';ask('Your own server',[field('Address',u),field('Model',n),field(S.ears.own?'Another API key (optional)':'API key (optional)',k),el('p','hint','NOIR asks it for the time of each sentence. If it cannot say that, NOIR sends the parts one by one.')],[['Use',async()=>{if(!/^https?:\/\/[^\s\/]+/.test(u.value.trim()))throw Error('The address starts with http:// or https://.');S=await api('settings',{ear:'own',url:u.value.trim(),model:n.value.trim(),key:k.value});drawSet()},'main'],['Cancel']]).addEventListener('close',()=>drawSet(),{once:true})}
 if(/^#[0-9a-f]{24}$/.test(location.hash))open_(location.hash.slice(1));else home();
 </script></body></html>

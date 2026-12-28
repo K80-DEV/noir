@@ -2,14 +2,14 @@
 
 def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files_sink=None) -> str:
     """Execute a tool and return the result as a string."""
-    # P1-A/L7: the honesty page promises tool ARGUMENTS are never logged -
+    # The honesty page promises tool ARGUMENTS are never logged -
     # this used to log 200 chars of them. Now: name + arg key-names only
     # (the schema is static; the values are the user's business).
     log.info("Tool call: %s(%s)", name,
              ",".join(sorted(args))[:120] if isinstance(args, dict) else "?")
     try:
         if name == SHARE_ASK_NAME:
-            # S06r: a letter to the approval inbox, never a grant. Non-share
+            # A letter to the approval inbox, never a grant. Non-share
             # principals never see this name offered; say so plainly here too.
             if not _is_share_principal(username):
                 return "this tool only exists inside share clones"
@@ -39,7 +39,7 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
         elif name == "web_fetch":
             return _tool_web_fetch(args, username)
         elif name == "memory":
-            # B5: conv_id rides so share clones derive their visit layer.
+            # conv_id rides so share clones derive their visit layer.
             return _tool_memory(args, username, conv_id=conv_id)
         elif name == "recall":
             return _tool_recall(args, username, conv_id=conv_id)
@@ -52,7 +52,7 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
         elif name in _cx_tool_names(username):
             return _cx_execute(name, args, username)
         elif name in ("vault_list", "ssh_run", "run_with_secret"):
-            # P1-I/S01: ssh_run and run_with_secret ride the owner-approval
+            # ssh_run and run_with_secret ride the owner-approval
             # gate (execute_cred_tool itself is UNCHANGED - CLI and internal
             # callers keep the raw path).
             return execute_cred_tool_gated(name, args, username)
@@ -63,18 +63,18 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
         elif name in ("generate_image", "generate_speech"):
             return execute_f17_tool(name, args, username, conv_id=conv_id, files_sink=files_sink)
         elif name in ("create_task", "list_tasks", "delete_task"):
-            # U46 (PATCH63): agent-facing task tools (Agora parity). Every
+            # Agent-facing task tools (same as in the app). Every
             # fence lives in the cores/gate — the same rules the REST API has
             # always used. Unknown principals fail closed inside.
             return _u46_task_tool(name, args, username)
         elif name in ("list_skill_files", "read_skill_file", "create_skill_file",
                       "edit_skill_file", "delete_skill_file"):
-            # U47 (PATCH64): agent-facing skill-file tools (Agora parity).
-            # The B-15 fences are the cores'; REST stayed byte-equivalent
+            # Agent-facing skill-file tools (same as in the app).
+            # The fences are the cores'; REST stayed byte-equivalent
             # (parity suite proves it). Unknown principals fail closed inside.
             return _u47_skill_tool(name, args, username)
         elif name in ("start_loop", "stop_loop", "list_loops"):
-            # U45 (PATCH62): agent-facing loop tools (Agora parity). Every
+            # Agent-facing loop tools (same as in the app). Every
             # fence lives in the cores - the same ones the REST API has
             # always used. Unknown principals fail closed inside.
             return _u45_loop_tool(name, args, username, conv_id)
@@ -85,7 +85,7 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
         elif name == "mcp_search_tools":
             return _tool_mcp_search(args, username)
         elif name.startswith("mcp__"):
-            # U14 (patch22): MCP call. Every failure inside returns a clean
+            # MCP call. Every failure inside returns a clean
             # string - the turn survives a dead or rude server.
             return _mcp_execute(name, args, username,
                         conv_id=conv_id, files_sink=files_sink)
@@ -104,9 +104,9 @@ def _tool_shell(args: dict, username=None) -> str:
     bg = str(args.get("background") or "").strip().lower() in ("1", "true", "yes", "on")
     if bg:
         return _sjob_start(cmd, wd, username)
-    timeout = _p1i_bint(args.get("timeout"), 1, 120, 30)   # P1-I/B02
+    timeout = _p1i_bint(args.get("timeout"), 1, 120, 30)
     try:
-        _rc, _so, _se = _shell_run_bounded(cmd, timeout, cwd=wd)   # AUDIT/F11
+        _rc, _so, _se = _shell_run_bounded(cmd, timeout, cwd=wd)
     except subprocess.TimeoutExpired:
         return ("Error: command timed out after %d s - its whole process group was killed. "
                 "For long-running work start it with background=true." % timeout)
@@ -115,7 +115,7 @@ def _tool_shell(args: dict, username=None) -> str:
     return f"exit_code: {_rc}\nstdout: {out}\nstderr: {err}"
 
 def _shell_run_bounded(cmd, timeout, cwd=None, env=None):
-    """AUDIT/F11: a foreground shell command whose timeout is REAL.
+    """A foreground shell command whose timeout is REAL.
     subprocess.run(shell=True, timeout=N) kills only the /bin/sh it started.
     Whatever sh had forked (`sleep 600; echo x`, a pipeline, a build) was
     left running with nobody watching it - measured on 3.13: the call came
@@ -196,8 +196,8 @@ def _edit_missed(path, content, old):
 
 def _tool_read_file(args: dict, most=48000) -> str:
     path = args["path"]
-    offset = _p1i_bint(args.get("offset"), 0, 10 ** 12, 0)   # P1-I/B02
-    limit = min(_p1i_bint(args.get("limit"), 1, 1048576, 1048576), most)   # P1-I/B02 (negative limit used to slice [0:-N])
+    offset = _p1i_bint(args.get("offset"), 0, 10 ** 12, 0)
+    limit = min(_p1i_bint(args.get("limit"), 1, 1048576, 1048576), most)   # (negative limit used to slice [0:-N])
     p = Path(path)
     if not p.exists():
         return _file_missing(p)
@@ -205,7 +205,7 @@ def _tool_read_file(args: dict, most=48000) -> str:
         return "Error: %s is a directory. It has: %s" % (path, ", ".join(sorted(x.name + "/" * x.is_dir() for x in p.iterdir())[:60]) or "nothing")
     if args.get("start_line") is not None or args.get("lines") is not None:
         return _read_lines(p, _p1i_bint(args.get("start_line"), 1, 10 ** 9, 1), _p1i_bint(args.get("lines"), 1, 100000, 100000), limit)
-    # U54/PATCH71: byte-true read + honest envelope (Agora boundedFileReadJson
+    # Byte-true read + honest envelope (Agora boundedFileReadJson
     # parity: returned bytes/total/truncated). Text mode read(limit) returned
     # limit CHARACTERS while the schema promises bytes, and arbitrary seek
     # cookies were semi-undefined; binary makes the docs AND the model honest.
@@ -258,10 +258,10 @@ def _tool_glob(args: dict) -> str:
     import glob as globmod
     pattern = args["pattern"]
     base = args.get("path", str(BASE))
-    # U52: depth parity (1 = base only, N = exactly N levels down, 0/absent =
+    # Depth parity (1 = base only, N = exactly N levels down, 0/absent =
     # unlimited = the old production pattern verbatim). NEVER stack "**"
     # segments: "/**/**/x" expands pathologically and hung this box during
-    # the U52 unit run. Plain "*" components per level; one recursive
+    # the unit run. Plain "*" components per level; one recursive
     # pattern only for the unlimited case.
     _d52 = _p1i_bint(args.get("depth"), 0, 64, 0)
     if _d52 == 0:
@@ -284,8 +284,8 @@ def _tool_grep(args: dict) -> str:
     import subprocess
     pattern = args["pattern"]
     path = args.get("path", str(BASE))
-    # P1-C/F3 (round-2 audit): argv list, NO SHELL, ever. json.dumps escaped
-    # quotes and backslashes but never $() or backticks - grep_files silently
+    # Argv list, NO SHELL, ever. json.dumps escaped
+    # quotes and backslashes but never $ or backticks - grep_files silently
     # re-granted command execution even after the owner DISABLED the shell
     # tool. The tool-toggle boundary depends on this staying a list. And
     # "head -100" now happens in Python, because a pipe means sh.

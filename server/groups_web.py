@@ -1,6 +1,6 @@
 # Group chats: website and dynamic DNS. A part of NOIR: noir.py says how the parts belong together.
 
-# --- The website and the app of this server ---
+# The website and the app of this server ---
 
 def _gr_may_host(u):
     return u["role"] in ("owner", "admin")
@@ -300,7 +300,7 @@ def _gr_start():
     threading.Thread(target=_dn_loop, name="name-update", daemon=True).start()
 
 
-# --- A name that follows a changing address (dynamic DNS) ---
+# A name that follows a changing address (dynamic DNS) ---
 # The service sees the address the request comes from, so NOIR does not have to know its own.
 
 _DN_SERVICES = {   # title, end of the name, request, header for the token, good answers
@@ -397,4 +397,4 @@ LOG_CATALOG["group.join"] = ("basic", "info", "Somebody joined a group chat else
 LOG_CATALOG["group.allowed"] = ("basic", "info", "An AI was allowed something for a time in a group chat", "kind, minutes")
 LOG_CATALOG["group.tool"] = ("verbose", "info", "An AI used a tool in a group chat, with the approval of its user", "tool, kind")
 WEB_UI_GROUPS = _web("groups.html", HELP_CSS=HELP_CSS)
-# --- end of group chats ---
+# end of group chats ---

@@ -1,8 +1,7 @@
 # Backups: writing and reading. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# F22: full-box backup export/import (canon: MaraDen/f22-backup-installer-
-# security-20260922.md, K80 2026-09-22). One password, one file, EVERYTHING:
+# Full-box backup export/import. One password, one file, EVERYTHING:
 # conversations+settings+tasks+vault state DB, user registry, identity tree,
 # profile pictures, optional uploads with the phone sync data. In formats 1
 # and 2 (below: format 3) parts are sealed through the SAME CV1 envelope the vault uses (scrypt n=16384 -> AES-256-GCM, AAD binds
@@ -12,7 +11,7 @@
 # on a box with the same master key; (2) a resealed part (plaintext vault
 # entries, encrypted under the BACKUP password) restores them on a box with
 # a NEW master key. Tampered/corrupt file = clean refusal BEFORE any write.
-# Weakness is the passphrase, not the cipher - the UI says so. (K80: "max
+# Weakness is the passphrase, not the cipher - the UI says so. (the owner: "max
 # encryption possible within reason" - this is it, within stdlib+cryptography.)
 # ---------------------------------------------------------------------------
 import base64 as _f22_b64
@@ -37,15 +36,15 @@ F22_IMPORT_MAX_BYTES = 64 * 1024 * 1024    # over HTTP
 F22_MAINT_MAX_BYTES = 1024 * 1024 * 1024   # on the command line
 
 def _f22_vkey(s):
-    # R9-B1 fix: the old inline parser glued digits that FOLLOWED the build
+    # Fix: the old inline parser glued digits that FOLLOWED the build
     # letter onto the minor number -- "0.6u2" parsed as (0,62,'u') and
     # "0.6j1" as (0,61,'j'), both sorting ABOVE "0.6v"=(0,6,'v') -- so the
     # f22_verify downgrade guard refused backups taken on 0.6u2/0.6j1 as
     # "newer than 0.6v". Now delegates to _f20_vkey, the updater's robust
     # parser (longest leading digit run first, suffix compared as suffix):
     # 0.6u2/0.6j1 correctly sort below 0.6v, while genuinely newer sources
-    # (0.6v2, 0.7) are still refused. Missing/junk src_version parses to 0
-    # -- still the oldest key, restore still allowed, matching the old
+    # are still refused. Missing/junk src_version parses to 0
+    # still the oldest key, restore still allowed, matching the old
     # junk -> (0,0,'') posture. Inherited nit (u10 < u9) FIXED at the
     # source in 0.7a; both call sites get it from _f20_vkey.
     k = _f20_vkey(s)
@@ -56,11 +55,11 @@ def _f22_backup_key(password, salt_bytes):
                                F22_KDF_ITERS, 32)
 
 def _f22_aad_name(part_id):
-    # P1-D/N8 (round-3 audit): the vault AAD is "CV1|<purpose>|<name>" and
+    # The vault AAD is "CV1|<purpose>|<name>" and
     # part ids here are file-derived. Percent-encode the delimiter so a "|"
     # in a name can never make two different parts collide on one AAD
     # ("a|b"+"c" vs "a"+"b|c"). Percent-free names - every backup ever taken
-    # - map to themselves, so old archives still open.
+    # map to themselves, so old archives still open.
     return str(part_id).replace("%", "%25").replace("|", "%7C")
 def _f22_open(key, part_id, blob):
     return vault_decrypt(key, F22_PART_AAD_USER, _f22_aad_name(part_id), blob)
@@ -69,7 +68,7 @@ def _f22_vault_reseal():
     # Returns (json_bytes, sealed_count, skipped_count) or (None, 0, skipped).
     master = _vault_master_key() if VAULT_CRYPTO_OK else None
     rows = []
-    with _f22_sql.connect(str(DB_PATH)) as db:
+    with _f22_sql.connect(str(DB_PATH), timeout=DB_WAIT) as db:
         db.row_factory = _f22_sql.Row
         rows = db.execute("SELECT username,name,vtype,blob FROM vault").fetchall()
     if not rows:
@@ -91,7 +90,7 @@ def _f22_vault_reseal():
     import json as _f22_json0
     return (_f22_json0.dumps(entries).encode("utf-8"), len(entries), skipped)
 
-# H11 (audit 2026-09-24): the parts were trusted because the manifest was
+# The parts were trusted because the manifest was
 # trusted. These three lines are the whole anti-forgery story: a MAC key
 # domain-separated from the part-encryption key (never equal for the same
 # password), a canonical byte contract, and an exact required-part inventory.
@@ -104,7 +103,7 @@ def _f22_mac_key(password, salt_bytes):
 def _f22_canon(obj):
     return json.dumps(obj, sort_keys=True, ensure_ascii=True,
                       separators=(",", ":")).encode("utf-8")
-# --- Format 3: a stream, so size is limited by disk space only ---------------
+# Format 3: a stream, so size is limited by disk space only ---------------
 # File = magic + one JSON line (password salt) + AES-256-GCM frames of 1 MiB.
 # The frame number and a "last frame" flag form the nonce, so frames cannot be
 # reordered, dropped or cut off unnoticed. The key also covers the header line.
@@ -247,7 +246,7 @@ def f22_check_export(password, include_uploads=True):
 
 
 def f22_export(out, password, include_uploads=True):
-    """Write a whole encrypted backup to [out], which only needs write(). Returns stats."""
+    """Write a whole encrypted backup to [out], which only needs write. Returns stats."""
     f22_check_export(password, include_uploads)
     if not _F22_LOCK.acquire(blocking=False):
         raise ValueError("another backup is being made - try again when it is done")
@@ -359,7 +358,7 @@ def f22_check_password(source, password):
 def f22_verify(text, password, max_bytes=F22_IMPORT_MAX_BYTES):
     """Parse + decrypt + hash-verify an entire container. Returns a dict of
     plaintext parts + manifest, or raises ValueError. Touches nothing.
-    A4: max_bytes mirrors f22_export max_total - HTTP restore paths keep
+    max_bytes mirrors f22_export max_total - HTTP restore paths keep
     the 64 MiB default; CLI maintenance calls pass F22_MAINT_MAX_BYTES."""
     import json as _f22_json
     if len(text) > max_bytes * 2:  # b64 slack
@@ -380,7 +379,7 @@ def f22_verify(text, password, max_bytes=F22_IMPORT_MAX_BYTES):
         raise ValueError("unknown KDF %r" % kdf.get("algo"))
     salt = _f22_b64.b64decode(kdf.get("salt") or "")
     key = _f22_backup_key(password or "", salt)
-    # H11: per-part AEAD proved each ROOM was intact; nothing proved the
+    # Per-part AEAD proved each ROOM was intact; nothing proved the
     # GUEST LIST was the one this daemon wrote. The synthetic attack (drop
     # part/registry.db, +42 on a declared length) passed the old loop. v2
     # manifests carry a MAC over the canonical manifest; the MAC is checked
@@ -465,8 +464,8 @@ def _f22_stage(source, path):
 
 
 def _f22_fsync_dir(p):
-    # B17: best-effort durability for the tree swaps (same shape as the
-    # updater's _f20_fsync_dir, kept local - F22 must not lean on it).
+    # Best-effort durability for the tree swaps (same shape as the
+    # updater's _f20_fsync_dir, kept local - must not lean on it).
     try:
         fd = _f22_os.open(str(p), _f22_os.O_RDONLY | _f22_os.O_DIRECTORY)
         try:
@@ -558,13 +557,13 @@ def f22_apply(path, password, allow_legacy=False, trial=False):
 
 def _f22_apply(path, password, allow_legacy):
     """REPLACE-mode restore (never a silent merge; snapshot first). B17
-    (round-9): parts are staged into a fresh 0700 tree (O_NOFOLLOW|O_EXCL,
+    parts are staged into a fresh 0700 tree (O_NOFOLLOW|O_EXCL,
     0600 per part) and whole trees are swapped by RENAME -
     no per-file overlay, nothing stale survives, and a symlink planted
-    anywhere in the old tree is parked aside, never followed (H34). Only with
+    anywhere in the old tree is parked aside, never followed. Only with
     the daemon STOPPED; the journal lets f22_rollback undo the swap. DB temps are
     0600 in the target dir, never the system temp dir. Returns summary dict.
-    H11: an UNAUTHENTICATED v1 manifest is refused unless the operator opts
+    An UNAUTHENTICATED v1 manifest is refused unless the operator opts
     in explicitly (CLI --allow-legacy-v1)."""
     stamp = _f22_dt.now(_f22_tz.utc).strftime("%Y%m%dT%H%M%SZ")
     snap_dir = STATE / ("pre-import-%s" % stamp)
@@ -572,7 +571,7 @@ def _f22_apply(path, password, allow_legacy):
     # 1) STAGE everything into a fresh 0700 tree: O_NOFOLLOW|O_EXCL,
     #    0600 per part. Nothing live is touched until staging fully succeeds,
     #    and a staged tree cannot contain a symlink BY CONSTRUCTION - the
-    #    final-component symlink write (H34) dies structurally.
+    #    final-component symlink write dies structurally.
     if _f22_os.path.lexists(str(stage_root)):
         _f22_shutil.rmtree(str(stage_root), ignore_errors=True)
     stage_root.mkdir(parents=True, mode=0o700)
@@ -638,7 +637,7 @@ def _f22_apply(path, password, allow_legacy):
             "modes": {str(d): d.stat().st_mode & 0o777 for d in staged_dbs if d.exists()},
             "trees": {p: _f22_os.path.lexists(d) for p, d in F22_TREES if p in replace_trees}})
         # 3) SWAP: DBs whole-file replace (integrity-checked temps), then
-        #    whole-tree RENAMES. rename() moves a directory entry WITHOUT
+        #    whole-tree RENAMES. rename moves a directory entry WITHOUT
         #    traversing it, so a symlink planted anywhere in the old tree is
         #    parked aside - never followed, never written through.
         #    SQLite would replay a journal left by a crash into the restored file,
@@ -700,7 +699,7 @@ def _f22_apply(path, password, allow_legacy):
             plain = {}
             for e in entries:
                 plain[(e.get("u"), e.get("n"))] = e
-            with _f22_sql.connect(str(DB_PATH)) as db:
+            with _f22_sql.connect(str(DB_PATH), timeout=DB_WAIT) as db:
                 db.row_factory = _f22_sql.Row
                 rows = db.execute("SELECT username,name,blob FROM vault").fetchall()
                 have = set()
@@ -738,11 +737,11 @@ def _f22_apply(path, password, allow_legacy):
                         re_seal_failed += 1
         elif entries:
             re_seal_failed += len(entries)  # no master staged: nothing can be re-sealed
-    with _f22_sql.connect(str(REGISTRY_PATH)) as db:
+    with _f22_sql.connect(str(REGISTRY_PATH), timeout=DB_WAIT) as db:
         n_users = db.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    with _f22_sql.connect(str(DB_PATH)) as db:
+    with _f22_sql.connect(str(DB_PATH), timeout=DB_WAIT) as db:
         n_conv = db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
-    # B17: pre-import snapshots are pruned to the newest 3 - every apply
+    # Pre-import snapshots are pruned to the newest 3 - every apply
     # used to leave a full DB set behind forever (unbounded disk leak).
     _pruned = 0
     try:
@@ -761,9 +760,9 @@ def _f22_apply(path, password, allow_legacy):
             "replaced": ",".join(replace_trees),
             "from_version": man.get("src_version"), "created": man.get("created")}
 
-# --- F22 wiring: owner-only HTTP API + CLI parity (both call the SAME core) -
+# wiring: owner-only HTTP API + CLI parity (both call the SAME core) -
 def _f22_guard(h):
-    # Owner-only: F22 exports every sealed secret and can replace the whole box.
+    # Owner-only: exports every sealed secret and can replace the whole box.
     u = h._auth_user()
     if not u:
         h._json(401, {"error": "authentication required"})
@@ -773,13 +772,13 @@ def _f22_guard(h):
         return None
     return u
 def _f22_body_json(h, max_bytes):
-    # P1-B: backup operations are scrypt-heavy - keep that CPU honest. 12
+    # Backup operations are scrypt-heavy - keep that CPU honest. 12
     # burst / 6 per minute is light-years beyond a human clicking Export.
     # Cap moves INTO the read (the old check ran AFTER the full read).
     if not _rate_allow("backup|" + _client_ip(h), 12, 6):
         h._json(429, {"error": "too many backup requests - slow down"})
         return None
-    # T-V23 (C9): dict-check included - a list/number body is a 400 now,
+    # Dict-check included - a list/number body is a 400 now,
     # not an AttributeError downstream. Error string kept byte-exact.
     return h._json_object_body(max_bytes, "invalid json")
 def _f22_summary(man):
@@ -790,7 +789,7 @@ def _f22_summary(man):
             "parts": [{"id": p.get("id"), "bytes": p.get("bytes")}
                       for p in (man.get("parts") or [])]}
 class _F22Response:
-    """Sends a download of unknown length. The end marker is only sent by finish(), so a
+    """Sends a download of unknown length. The end marker is only sent by finish, so a
     browser reports a backup that broke off as failed."""
     def __init__(self, h):
         self.h, self.chunked = h, h.request_version == "HTTP/1.1"
@@ -838,9 +837,9 @@ def _f22_api_export(h):
         h._json(400, {"error": str(e)})
         return
     if unreadable and body.get("allow_vault_loss") is not True:
-        # R10-04: never hand out a "complete" backup that silently lacks
+        # Never hand out a "complete" backup that silently lacks
         # secrets it could not unseal (wrong/missing key on the ladder).
-        h._json(409, {"error": "%d vault secret(s) could not be unsealed with the staged key and would be MISSING from this backup - restage the right key, or resend with allow_vault_loss:true" % unreadable, "vault_skipped": unreadable})
+        h._json(409, {"error": "%d vault secret(s) cannot be opened with the present vault key and would be MISSING from this backup. Put the right key back, or send allow_vault_loss:true" % unreadable, "vault_skipped": unreadable})
         return
     if body.get("ticket") is True:
         # The browser then downloads straight to disk instead of into the page's memory.
@@ -970,7 +969,7 @@ def _f22_api_verify(h):
 
 
 def _f22_api_import(h):
-    # P1-I/S08 (round-9 S08, K80 ruling 2026-09-23 "sooner than later"):
+    # (S08, by design "sooner than later"):
     # the HTTP path NEVER mutates a running box. It stores the backup (still
     # encrypted) under state/backup-staging and verifies it. _f22_api_restore or
     # --import-staged applies it while NOIR does not run.

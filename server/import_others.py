@@ -210,7 +210,7 @@ def _import_kai_identity(d, username, stats, source="Kai"):
 def _att_path(conv_id: str, stored_name: str) -> Path:
     return UPLOADS_DIR / conv_id / stored_name
 
-# AUDIT/B14: every image attached anywhere in the uncompacted history is
+# Every image attached anywhere in the uncompacted history is
 # re-read from disk and base64-inlined into EVERY request. The token estimator
 # counts an image as a flat 1,000 tokens whatever its size, so image bytes
 # never trip compaction: a chat that accumulated a few video-frame sets (64

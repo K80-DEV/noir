@@ -1,6 +1,6 @@
 # Second step and passkeys. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Signing in: second step and passkeys -------------------------------------
+# Signing in: second step and passkeys -------------------------------------
 # After the password, an account can ask for a code from an authenticator app (RFC 6238), a passkey or
 # a recovery code. A passkey (WebAuthn) signs in without the password; the device asks for the finger,
 # the face or its PIN, so it counts as both steps.
@@ -70,7 +70,7 @@ def _si_keys(username):
         return [dict(r) for r in db.execute("SELECT * FROM passkeys WHERE username=? ORDER BY created_at", (username,))]
 
 
-# --- Codes ---
+# Codes ---
 
 def _si_code(secret, step):
     mac = hmac.new(_si_b64.b32decode(secret), _si_struct.pack(">Q", step), hashlib.sha1).digest()
@@ -116,7 +116,7 @@ def _si_new_codes(db, username):
     return ["-".join(c[i:i + 4] for i in range(0, 16, 4)) for c in codes]
 
 
-# --- Passkeys ---
+# Passkeys ---
 
 def _si_cbor(data, at=0, depth=0):
     """Reads one CBOR value. Only what passkeys need."""
@@ -252,7 +252,7 @@ def _si_use_key(answer, kind, username=None):
         return None
 
 
-# --- Signing in ---
+# Signing in ---
 
 def _si_trust(user, row, nonce, until):
     return hmac.new(bytes.fromhex(user["pw_hash"]), ("noir-trusted|%s|%s|%s|%s" % (user["username"], row["stamp"], nonce, until)).encode(),
@@ -378,7 +378,7 @@ def _si_login_post(h, action):
         h._json(404, {"error": "not found"})
 
 
-# --- Settings of the account ---
+# Settings of the account ---
 
 def _si_state(h, u):
     row = _si_row(u["username"])
@@ -519,7 +519,7 @@ def _si_cli(argv):
     return 0
 
 
-# --- QR code (ISO/IEC 18004, bytes, level L, versions 1 to 9) ---
+# QR code ---
 
 _SI_QR = {1: (19, 7, 1), 2: (34, 10, 1), 3: (55, 15, 1), 4: (80, 20, 1), 5: (108, 26, 1), 6: (68, 18, 2), 7: (78, 20, 2), 8: (97, 24, 2), 9: (116, 30, 2)}
 _SI_QR_MARKS = {2: (6, 18), 3: (6, 22), 4: (6, 26), 5: (6, 30), 6: (6, 34), 7: (6, 22, 38), 8: (6, 24, 42), 9: (6, 26, 46)}
@@ -609,4 +609,4 @@ def _si_qr_svg(text):
     dots = "".join("M%d %dh1v1h-1z" % (x + 4, y + 4) for y, row in enumerate(grid) for x, dark in enumerate(row) if dark)
     return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="220" height="220" role="img" aria-label="QR code">'
             '<path fill="#fff" d="M0 0h%dv%dH0z"/><path d="%s"/></svg>' % (n, n, n, n, dots))
-# --- end of signing in ---
+# end of signing in ---

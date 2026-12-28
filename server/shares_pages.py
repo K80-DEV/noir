@@ -1,7 +1,7 @@
 # Pages and API of the shares. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── S06 guest + management pages (0.6q) ────────────────────────────────────
-# Anonymous share pages carry NO version/build stamp (R5 H7 posture) and no
+# ─── S06 guest + management pages ────────────────────────────────────
+# Anonymous share pages carry NO version/build stamp and no
 # markdown rendering (cosmetic polish is later, per canon).
 _SHARE_CSS = ("*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,sans-serif;"
               "background:#0b0f16;color:#d8e2ee}main{max-width:720px;margin:0 auto;padding:16px}"
@@ -10,7 +10,7 @@ _SHARE_CSS = ("*{box-sizing:border-box}body{margin:0;font-family:system-ui,-appl
               "border:0;border-radius:8px;padding:10px 14px;font:inherit;cursor:pointer}"
               "button.warn{background:#5d2a2a;color:#ffd9d9}.hint{color:#7f8ea3;font-size:12px}"
               ".card{background:#121a26;border:1px solid #2a3646;border-radius:12px;padding:16px;margin:12px 0}"
-              # AUDIT/G4: the guest chat page used header/.row/#log/.me/.ag with
+              # The guest chat page used header/.row/#log/.me/.ag with
               # NO rules behind them - both speakers rendered as identical
               # unstyled lines and Send sat under a full-width box. Bubbles,
               # a header bar, and a composer row; nothing else changes.
@@ -36,7 +36,7 @@ def _share_pw_page(sh):
     body = ("<h1>Shared agent</h1>"
             "<div class='card'><p>You have been invited to chat with a private copy of someone's NOIR agent. "
             "Enter the password they sent you.</p>"
-            "<input id='pw' type='password' placeholder='share password' autocomplete='current-password'>"
+            "<input id='pw' type='password' placeholder='share password' aria-label='Password of this link' autocomplete='current-password'>"
             "<p><button id='go'>Enter</button> <span id='err' class='hint'></span></p></div>"
             "<p class='hint'>This is a share: the agent here starts as chat-only and cannot reach the sharer's "
             "live chats, files, or memory - it works from copies of whatever the sharer chose to "
@@ -61,12 +61,12 @@ def _share_chat_page(sh):
             "<div id='log'></div><div id='stat' class='hint'></div>"
             "<div class='row'><textarea id='in' rows='2' placeholder='Type a message' aria-label='Message'></textarea>"
             "<button id='send'>Send</button></div>"
-            # AUDIT/G4: the old line said "no tools" unconditionally - false the
+            # The old line said "no tools" unconditionally - false the
             # moment the sharer grants one. Say what is always true instead.
             "<p class='hint'>Shared chat. Anything this agent remembers here stays inside the share. "
             "Tools are the sharer's choice and pause while the sharer is away. "
             "The sharer can close this share at any time.</p>"
-            # AUDIT/G4: a first visit minted a conversation id, STORED it, and
+            # A first visit minted a conversation id, STORED it, and
             # immediately asked the server for its messages - a guaranteed 404
             # (and a red console line) on every new guest. The id is now kept
             # only once the server has confirmed the thread (the conversation

@@ -23,8 +23,8 @@ def _page_scripts(page):
 
 
 class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
-    _ui_base = "/"  # T-A6: per-request UI base; _clean_route() owns it
-    timeout = HEADER_TIMEOUT_S  # R9/B9/V12: header deadline. The P1-B/H16
+    _ui_base = "/"  # Per-request UI base; _clean_route owns it
+    timeout = HEADER_TIMEOUT_S  # Header deadline. The P1
                                 # 300s guard (worst legitimate single socket
                                 # wait: the provider read; SSE heartbeats
                                 # every 20s) now starts only ONCE a full
@@ -34,23 +34,23 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                                 # connection dies after 15s, not 300 -
                                 # browsers reconnect transparently.
     def handle_one_request(self):
-        # R9/B9: re-arm the header deadline before EVERY request line, so a
+        # Re-arm the header deadline before EVERY request line, so a
         # client that sent one good request cannot dribble the next headers
         # under the extended working timeout of a keep-alive connection.
         try:
             self.connection.settimeout(HEADER_TIMEOUT_S)
         except (OSError, ValueError):
             pass
-        _deadline_arm(self.connection, HEADER_TIMEOUT_S)   # R10-02: wall clock, not idle
+        _deadline_arm(self.connection, HEADER_TIMEOUT_S)   # Wall clock, not idle
         try:
             BaseHTTPRequestHandler.handle_one_request(self)
         finally:
             _deadline_disarm(self.connection)
     def parse_request(self):
         _tb9_ok = BaseHTTPRequestHandler.parse_request(self)
-        _deadline_disarm(self.connection)  # R10-02: headers complete - header wall done
+        _deadline_disarm(self.connection)  # Headers complete - header wall done
         if _tb9_ok:
-            # R9/B9: headers are in - real work now, back to the P1-B/H16
+            # Headers are in - real work now, back to the P1
             # 300s ceiling (provider reads, SSE waits, body transfers).
             try:
                 self.connection.settimeout(300)
@@ -58,7 +58,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                 pass
         return _tb9_ok
     def log_message(self, fmt, *args):
-        # P1-A/L7 (honesty-page reconciliation): request lines can carry
+        # (honesty-page reconciliation): request lines can carry
         # one-time credentials (?code=, oauth ?state=). Scrub values of
         # credential-shaped query params before the log ever sees them.
         _lm = fmt % args
@@ -67,7 +67,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         log.info("%s %s", self.client_address[0], _lm)
 
     def _cookie_secure(self):
-        # R4: Secure belongs to what the browser sees: our own TLS socket, or
+        # Secure belongs to what the browser sees: our own TLS socket, or
         # https at the front (X-Forwarded-Proto). Plain http on a LAN is a real
         # community setup - constant-Secure cookies are silently dropped there
         # and login dies without one readable console error.
@@ -92,7 +92,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
 
     _ui_base_ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
     def _clean_route(self):
-        """T-A6 (R9 A6): THE prefix choke point. Accepted prefixes: the
+        """THE prefix choke point. Accepted prefixes: the
         instance's own slug (/etc/cairn/instance.conf, local truth) or the
         authenticated session's OWN registry slug. Never a header, never a
         guess - foreign/unknown prefixes stay unstripped and 404 on the
@@ -115,19 +115,19 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             strip = own
         _b = strip or own or inst
         self._ui_base = "/" + _b + "/" if _b else "/"
-        # T-B12: stash the A6-stripped route; end_headers reads it to put
+        # Stash the A6-stripped route; end_headers reads it to put
         # no-store on /api/* responses. self.path is raw on the wire, so
         # end_headers cannot re-derive this itself.
         self._route = raw[len(strip) + 1:] if strip else raw
         return self._route
     def _html(self, code, content):
-        # T-A6: ONE choke point for base injection. Templates keep the
+        # ONE choke point for base injection. Templates keep the
         # historical absolute tokens; they become THIS request's base here.
         # With base "/" every replace below is byte-inert (b always ends in
         # "/"), so unprefixed deployments serve exactly yesterday's bytes.
         b = self._ui_base
         content = (content
-                   .replace('<base href="/mara/">', '<base href="' + b + '">')
+                   .replace('<base href="/noir/">', '<base href="' + b + '">')
                    .replace('href="/update/', 'href="' + b + 'update/')
                    .replace('"/update/console"', '"' + b + 'update/console"')
                    .replace("'/update/console'", "'" + b + "update/console'")
@@ -151,7 +151,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def version_string(self):
-        # B-12: never advertise the interpreter. The stock banner reads
+        # Never advertise the interpreter. The stock banner reads
         # "BaseHTTP/0.6 Python/3.x.y" on EVERY response - send_response and
         # the stock 501 for unimplemented methods (HEAD, PUT, ...) both call
         # this one hook. A free stack fingerprint on a public surface; the
@@ -159,13 +159,13 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         return "NOIR"
 
     def end_headers(self):
-        # P1-B (audit): nosniff everywhere. Uploads are served from this
+        # Nosniff everywhere. Uploads are served from this
         # origin; a browser must never GUESS that someone's file is script.
-        self._resp_started = True  # P1-C/F9: past this point a 500 would be a SECOND response
+        self._resp_started = True  # Past this point a 500 would be a SECOND response
         self.send_header("X-Content-Type-Options", "nosniff")
-        # T-B12: frame-deny + CSP + Referrer-Policy on EVERY response. The
+        # Frame-deny + CSP + Referrer-Policy on EVERY response. The
         # Settings page is one-click approve / break / install-update - it
-        # must never render inside someone else's frame.         self.send_header("X-Frame-Options", "DENY")
+        # must never render inside someone else's frame. self.send_header("X-Frame-Options", "DENY")
         # Everything is fenced to this origin, and a page runs only the scripts that it was built with (see
         # _page_scripts): text of a guest, a model or a website that ends up in a page as HTML does nothing.
         # Styles stay free, because the pages set them inline everywhere.
@@ -175,19 +175,19 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                          "media-src 'self' data: blob:; connect-src 'self'; form-action 'self'; "
                          "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
         self.send_header("Referrer-Policy", "same-origin")
-        # T-B12: /api responses carry live state - never cached. _route is
+        # /api responses carry live state - never cached. _route is
         # the A6-stripped route (self.path itself is never mutated); before
         # _clean_route runs (door bounce, protocol errors) it is unset and
         # the header is skipped - those responses are never /api/ JSON.
         if getattr(self, "_route", "").startswith("/api/"):
             self.send_header("Cache-Control", "no-store")
-        # T-B12: HSTS only when THIS socket serves TLS (same truth source as
+        # HSTS only when THIS socket serves TLS (same truth source as
         # _cookie_secure; behind a TLS proxy the front end owns HSTS).
         if TLS_SERVED:
             self.send_header("Strict-Transport-Security", "max-age=31536000")
         BaseHTTPRequestHandler.end_headers(self)
     def _read_body(self, cap=None):
-        # P1-B (audit: unbounded read + negative Content-Length -> read(-1)
+        # (audit: unbounded read + negative Content-Length -> read(-1)
         # = read-to-EOF hang/memory DoS). Strict parse, hard cap. Returns
         # None AFTER sending the error - caller must early-return on None.
         if cap is None:
@@ -203,17 +203,17 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         if length > cap:
             self._json(413, {"error": "body too large"})
             return None
-        # R10-02: the body gets a wall-clock budget too (30 s + 64 KiB/s floor).
+        # The body gets a wall-clock budget too.
         _deadline_arm(self.connection, 30.0 + length / 65536.0)
         try:
             return self.rfile.read(length)
         finally:
             _deadline_disarm(self.connection)
     def _json_object_body(self, cap=None, err="invalid JSON body"):
-        # T-V23 (round-9 C9): the shared JSON-object body reader. Parse
+        # The shared JSON-object body reader. Parse
         # failure -> 400 err; valid JSON that is NOT an object -> 400
         # "JSON body must be an object" (the login/cmd-approvals wording
-        # from P1-I/B11, reused so clients see ONE contract). Same
+        # reused so clients see ONE contract). Same
         # convention as _read_body: returns the dict, or None AFTER the
         # error was already sent - callers MUST early-return on None.
         raw = self._read_body(cap)
@@ -229,21 +229,21 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             return None
         return body
     def do_OPTIONS(self):
-        # P1-B: wildcard CORS is dead. The UI is same-origin; /v1 phone apps
+        # Wildcard CORS is dead. The UI is same-origin; /v1 phone apps
         # are server-side clients (no preflight). Old preflights now fail
         # closed at the browser, which is the honest answer for this daemon.
         self.send_response(204)
         self.end_headers()
 
     def _auth_user(self):
-        m = re.search(r"(?:^|;\s*)cairn-session=([a-z0-9-]+)", self.headers.get("Cookie", ""))  # P1-C/F10: anchored - a junk cookie whose VALUE contains cairn-session= no longer wins
+        m = re.search(r"(?:^|;\s*)cairn-session=([a-z0-9-]+)", self.headers.get("Cookie", ""))  # Anchored - a junk cookie whose VALUE contains cairn-session= no longer wins
         if not m:
             return None
         uname = session_user(m.group(1))
         if not uname:
             return None
         _gu = registry_get_user(uname)
-        # S06 (0.6q): the GUEST FENCE - deny by default. A role=guest
+        # The GUEST FENCE - deny by default. A role=guest
         # session reads as anonymous everywhere except the share
         # allowlist; every scoped route below keeps its own owner checks.
         if _gu is not None and (_gu["role"] or "") == "guest":
@@ -252,7 +252,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         return _gu
 
     def _need_user(self):
-        # P3.3 S2: require an authenticated active user, else 401 the request.
+        # P3.3 require an authenticated active user, else 401 the request.
         u = self._auth_user()
         if not u or u["status"] != "active":
             self._json(401, {"error": "authentication required"})
@@ -260,10 +260,10 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         return u
 
     def _sess_guest_id(self):
-        # C03 (0.6v): THIS request's guest identity, read off its own session
-        # row. Legacy share sessions (pre-C03, guest_id NULL) self-heal: mint
+        # THIS request's guest identity, read off its own session
+        # row. Legacy share sessions self-heal: mint
         # once, ride the row from then on. Cached per request. The cookie
-        # regex is the exact anchored shape from _auth_user (P1-C/F10).
+        # regex is the exact anchored shape from _auth_user.
         if hasattr(self, "_c03_gid"):
             return self._c03_gid
         gid = None
@@ -281,10 +281,10 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         self._c03_gid = gid
         return gid
     def _guest_can_conv(self, username, conv_guest):
-        # C03 (0.6v) consent model (K80 ruling 2026-09-25): allow_history ON =
+        # Consent model: allow_history ON =
         # GROUP ROOM, every guest of the share sees every thread - that is
         # what the box means. OFF (default) = only threads minted during THIS
-        # visit. Legacy threads (guest_id NULL, born pre-C03) belong to no
+        # visit. Legacy threads belong to no
         # visit: they surface ONLY in the group room, never guessed at.
         # Fail closed: no guest id, no threads. Ordinary principals: True.
         if not _is_share_principal(username):
@@ -294,7 +294,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         gid = self._sess_guest_id()
         return gid is not None and conv_guest == gid
     def _guest_can_destroy(self, username, conv_guest):
-        # R9/B6 (K80 ruling): the group room is a shared room, not a demolition
+        # The group room is a shared room, not a demolition
         # derby. History ON grants guests visibility and join across the
         # share's threads; DELETE and STOP stay fenced to the thread's own
         # visit stamp. Legacy threads (guest_id NULL) belong to no visit - no
@@ -307,16 +307,16 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         gid = self._sess_guest_id()
         return gid is not None and conv_guest is not None and conv_guest == gid
     def _conv_owner(self, conv_id, username):
-        # P3.3 S2: True only if the conversation exists and belongs to username.
-        # C03 (0.6v): inside a share principal, per-guest isolation applies too.
-        with sqlite3.connect(DB_PATH) as db:
+        # P3.3 True only if the conversation exists and belongs to username.
+        # Inside a share principal, per-guest isolation applies too.
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             row = db.execute("SELECT user_id, guest_id FROM conversations WHERE id=?", (conv_id,)).fetchone()
         if not row or row[0] != username:
             return False
         return self._guest_can_conv(username, row[1])
 
     def _redirect_login(self):
-        # K80 ruling 2026-09-28 (supersedes the S3 per-door landing): logged-out
+        # By design: logged-out
         # users go to the ORIGIN ROOT front desk - "/login", absolute. Doors are
         # rooms, not desks; the desk has exactly one address. Topology note for
         # operators: the reverse proxy must therefore proxy /login (and the PWA
@@ -326,7 +326,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         self.end_headers()
 
     def _door_guest_ok(self, u, want_slug):
-        """AUDIT/B17: B18 opened the share PAGES and the guest login through
+        """B18 opened the share PAGES and the guest login through
         the door fence, but a guest who then logged in was still bounced to
         the owner's login on every API call the guest chat makes (/api/chat,
         /api/conversations/..., /api/me): a guest session's slug is its share
@@ -334,7 +334,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         of them - shares could not chat on any slug-tagged door (the Caddy
         shape in INSTALL, and every instance.conf host).
         A guest passes ONLY the door of the account that owns its share.
-        _auth_user() has already limited guests to the S06 allowlist (it
+        _auth_user has already limited guests to the S06 allowlist (it
         returns None for a guest anywhere else), and every route behind this
         keeps its own share gate and user_id scoping. Fails closed."""
         try:
@@ -358,19 +358,14 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                     and owner["status"] == "active")
 
     def _door_bounce(self):
-        # P3.3 S3: door identity (K80 2026-09-16, refined 08:26). Caddy tags
-        # each door with X-Cairn-Slug (0.7b retired the X-Mara-Slug arm; prod Caddy
-# never actually SENT it - its line set a response header, see LEDGER R6). Only
-# the door's owner passes; anyone
-        # else - anonymous or logged in as a different user - is 302'd to
-        # the door's login page. The login/signup pages and their APIs stay
-        # reachable by everyone: that is the landing page. /mara/ is a room;
-        # the landing is the login page (K80).
-        door = self.headers.get("X-Cairn-Slug")  # 0.7b: X-Mara-Slug arm dropped
-        p = self._clean_route()  # T-A6: exclusions must see the STRIPPED path
+        # Which door a request came through: the proxy in front of NOIR tags each one with X-Cairn-Slug.
+        # Only the owner of the door passes; anyone else, signed in or not, is sent to its sign-in page.
+        # The sign-in and sign-up pages and their APIs stay reachable by everyone.
+        door = self.headers.get("X-Cairn-Slug")
+        p = self._clean_route()  # Exclusions must see the STRIPPED path
         if p in ("/login", "/signup", "/api/login", "/api/signup", "/api/logout") or p.startswith("/api/login/"):
             return False
-        # B18 (audit 2026-09-25): public doors must survive instance.conf. The
+        # Public doors must survive instance.conf. The
         # old five-route exempt set bounced share pages, the guest share login,
         # public /help, /setup and /static to the owner's login - shares
         # unusable on any multi-instance host. Each of these carries its own
@@ -381,9 +376,9 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                 or p == "/setup" or p == "/help" or p.startswith("/help/")
                 or p == _MOBILE_SYNC_PATH + "/transport" or p.startswith("/static/")):
             return False
-        # P1-I/S21: whose instance is this? LOCAL truth (/etc/cairn/instance.conf),
+        # Whose instance is this? LOCAL truth (/etc/cairn/instance.conf),
         # never a request header.
-        # H18 (audit 2026-09-24): the header-absence early return that used to
+        # The header-absence early return that used to
         # sit ABOVE this check was the bypass - a direct (loopback or
         # proxy-misconfigured) request simply carried no slug header and walked
         # past the principal fence with any resident's cookie. Local truth now
@@ -394,7 +389,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         if _trusted:
             if door and door != _trusted:
                 self.send_response(302)
-                # B18: the header is attacker-controlled; "/" + raw was a
+                # The header is attacker-controlled; "/" + raw was a
                 # protocol-relative open redirect (header "/host" ->
                 # "//host/login"). A value that is not a door slug empties;
                 # the empty form must NOT be re-prefixed ("/" + "" + "/login"
@@ -404,7 +399,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                 self.end_headers()
                 return True
             u = self._auth_user()
-            if not (u and (u["slug"] == _trusted or self._door_guest_ok(u, _trusted))):  # AUDIT/B17
+            if not (u and (u["slug"] == _trusted or self._door_guest_ok(u, _trusted))):
                 if self._v1_matches_owner_door(p, _trusted):
                     return False
                 self.send_response(302)
@@ -420,19 +415,19 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         if not door:
             return False
         u = self._auth_user()
-        if not (u and (u["slug"] == door or self._door_guest_ok(u, door))):  # AUDIT/B17
+        if not (u and (u["slug"] == door or self._door_guest_ok(u, door))):
             if self._v1_matches_owner_door(p, door):
                 return False
             self.send_response(302)
-            # B18: same header-derived redirect, same guard.
+            # Same header-derived redirect, same guard.
             _ds = _p1h_pub_slug(door)
             self.send_header("Location", ("/" + _ds + "/login") if _ds else "/login")
             self.end_headers()
             return True
         return False
 
-    # ─── S4f5: memory file save / delete (daemon owner only) ────────────────
-# ---- S4f11: creds vault. Entered, encrypted, never returned. ----
+    # ───: memory file save / delete (daemon owner only) ────────────────
+# creds vault. Entered, encrypted, never returned. ----
     # All queries are WHERE username = session principal; no endpoint accepts
     # a username parameter, so cross-user vault reads are structurally
     # impossible. No plaintext value appears in any response, export, or log.
@@ -444,9 +439,9 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             return False
         if _vault_master_key() is None:
             if _vault_lockbox_state().get("key_mismatch"):
-                self._json(503, {"error": "the staged vault key is NOT the key your sealed secrets use - restage the original key (lockbox page)"})
+                self._json(503, {"error": "This is not the key that your saved passwords were locked with. Put the original key back (Vault key page)"})
             else:
-                self._json(503, {"error": "vault key not staged - run the lockbox step to create one, or stage a key file per the install docs"})
+                self._json(503, {"error": "The vault has no key yet. Make one on the Vault key page, or add a key file as INSTALL.md describes"})
             return False
         return True
 
@@ -454,7 +449,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         u = self._need_user()
         if not u:
             return
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             rows = db.execute(
                 "SELECT name, vtype, bytes, updated FROM vault WHERE username=? ORDER BY name",
                 (u["username"],),
@@ -484,7 +479,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid JSON body"})
             return
         if not isinstance(body, dict):
-            # T-V23 (C9 family sweep): list/number bodies crashed here.
+            # List/number bodies crashed here.
             self._json(400, {"error": "JSON body must be an object"})
             return
         name = str(body.get("name") or "").strip()
@@ -505,7 +500,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             return
         blob = vault_encrypt(_vault_master_key(), u["username"], name, vb)
         now = time.time()
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute(
                 "INSERT OR REPLACE INTO vault (username, name, vtype, blob, bytes, updated) VALUES (?,?,?,?,?,?)",
                 (u["username"], name, vtype, blob, len(vb), now),
@@ -530,22 +525,22 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid JSON body"})
             return
         if not isinstance(body, dict):
-            # T-V23 (C9 family sweep): list/number bodies crashed here.
+            # List/number bodies crashed here.
             self._json(400, {"error": "JSON body must be an object"})
             return
         name = str(body.get("name") or "").strip()
         if not VAULT_NAME_RE.match(name):
             self._json(400, {"error": "invalid vault entry name"})
             return
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             cur = db.execute("DELETE FROM vault WHERE username=? AND name=?", (u["username"], name))
             db.commit()
             n = cur.rowcount
         self._json(200, {"deleted": n})
 
     def _handle_skills_post(self):
-        # B-15: save / delete / select / deselect skills in MY OWN namespace.
-        # Same namespace discipline as memory (R7a): the caller-verified
+        # Save / delete / select / deselect skills in MY OWN namespace.
+        # Same namespace discipline as memory: the caller-verified
         # principal owns the directory; request text never picks a namespace.
         u = self._need_user()
         if not u:
@@ -567,7 +562,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
         u = self._need_user()
         if not u:
             return
-        # R7a (was P3.3 S2 owner-only): writes land in the CALLER's own
+        # Writes land in the CALLER's own
         # namespace - nobody can write, overwrite, or delete another
         # principal's memory through this door.
         try:
@@ -583,7 +578,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             self._json(400, {"error": "invalid JSON body"})
             return
         if not isinstance(body, dict):
-            # T-V23 (C9 family sweep): list/number bodies crashed here.
+            # List/number bodies crashed here.
             self._json(400, {"error": "JSON body must be an object"})
             return
         name = str(body.get("name") or "").strip()
@@ -609,7 +604,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
             self._json(400, {"error": "memory files are capped at %d bytes per file (got %d) - trim and retry" % (MEMORY_FILE_CAP, size)})
             return
         with _MEMORY_LOCK:
-            # R11-03 (M26): enforce the per-principal total ceiling.
+            # Enforce the per-principal total ceiling.
             _mtot = _store_total_bytes(p.parent, exclude=p.name) + size
             if _mtot > MEMORY_TOTAL_CAP:
                 self._json(413, {"error": "memory store would exceed %d bytes total for this account (%d) - delete or trim other memory files first" % (MEMORY_TOTAL_CAP, _mtot)})

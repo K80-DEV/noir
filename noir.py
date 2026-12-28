@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-noir daemon — NOIR, a home for your resident
-Mara | Auth: K80 | 2026-09-15
+NOIR — Network of Ongoing Intelligence and Recall, the server.
 
 Full web GUI + agent loop + tools + streaming chat.
-Python 3.13 stdlib only. No dependencies. Boring on purpose.
+Python 3.11 or later. Its only dependency is python3-cryptography. Boring on purpose.
 
 Architecture:
-  Browser/Phone → Caddy (TLS :8443/mara/*) → 127.0.0.1:8470 (this daemon) → Featherless API
-  Tools execute locally on NOIR.
+  Browser or app → (optional: a proxy with TLS) → 127.0.0.1:8470 (this daemon) → the model provider you chose
+  Tools run on this machine.
 
 Endpoints:
   GET  /                    → Web UI (chat)
@@ -21,10 +20,10 @@ Endpoints:
   POST /api/settings        → Update settings
   GET  /api/memory          → List memory files
   GET  /api/memory/{name}   → Read a memory file
-  POST /api/memory          → Save or delete a memory file (per-principal, R7a)
+  POST /api/memory          → Save or delete a memory file (of the signed-in account)
   GET  /api/conversations/{id}/export?fmt=md|json → Conversation export
-  GET  /api/export/all         → S4f7: full account export (.cairn, Agora-v4 compatible)
-  POST /api/import             → S4f7: import .cairn/.agora / ChatGPT / Claude / Kai / Kate archive
+  GET  /api/export/all         → The whole account as a .cairn file
+  POST /api/import             → Import .cairn/.agora / ChatGPT / Claude / Kai / Kate archive
   POST /api/upload              → Attachment upload (the file itself, or base64 JSON)
   POST /api/stop                → Kill switch: stop in-flight generation for a conversation
   GET  /api/attachments/{id}   → Attachment download / inline image

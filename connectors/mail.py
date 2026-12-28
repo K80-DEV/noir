@@ -14,7 +14,7 @@ class MailError(Exception):
     """For people; holds no password."""
 
 
-# ---------------------------------------------------------------- addresses ----
+# addresses ----
 def address(typed):
     """'imap.example.org, smtp.example.org:587' -> with ports, or NetError. The second server is only for sending."""
     out = []
@@ -210,7 +210,7 @@ def certificate(text):
     return " ".join(out) or None
 
 
-# ---------------------------------------------------------------- small parts ----
+# small parts ----
 def encode_folder(name):
     """Folder names travel in a UTF-7 of their own."""
     def part(m): return "&" + base64.b64encode(m.group().encode("utf-16-be")).decode().rstrip("=").replace("/", ",") + "-"
@@ -288,7 +288,7 @@ def _people(value, what, need=False):
     return out
 
 
-# ---------------------------------------------------------------- the box ----
+# the box ----
 class Box:
     def __init__(self, entry, trusted="", now=None, zone=None):
         self.entry, self.trusted, self.now, self.zone = entry, trusted, now, zone
@@ -423,7 +423,7 @@ class Box:
         self.uid("EXPUNGE", ids, doing="delete")
         return None
 
-    # -- actions
+    # actions
     def run(self, m):
         do = m["do"]
         work = getattr(self, "do_" + do)

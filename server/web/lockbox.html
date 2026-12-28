@@ -5,10 +5,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="theme-color" id="themeColor" content="#05070d">
-<base href="/mara/">
+<base href="/noir/">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
 <link rel="apple-touch-icon" href="static/color.png">
-<title>NOIR // Lockbox</title>
+<title>NOIR // Vault key</title>
 <style>
 :root{--bg:#05070d;--surface:#0b111c;--border:#1c2b45;--text:#dfe9f5;--dim:#8da2be;--accent:#00e5ff;--ok:#3ddc84;--warn:#ffb020;--bad:#ff5c6c;color-scheme:dark}
 *{margin:0;padding:0;box-sizing:border-box}
@@ -48,75 +48,74 @@ input{width:100%;background:var(--bg);border:1px solid var(--border);color:var(-
 .msg.err{color:var(--bad)}
 .hidden{display:none}
 .footer{text-align:center;margin-top:22px}
-/* AUDIT/G2: long key paths are one unbreakable word - they pushed the page 56px past a phone screen */
+/* Long key paths are one unbreakable word - they pushed the page 56px past a phone screen */
 .card li,.card p,.bdetail,.sub,.msg{overflow-wrap:anywhere}
 </style>
 </head>
 <body>
 <div class="wrap">
 <div class="header">
-<div class="who"><img class="logo" src="static/color.png" alt=""><span class="brand">NOIR // Lockbox</span></div>
+<div class="who"><img class="logo" src="static/color.png" alt=""><span class="brand">NOIR // Vault key</span></div>
 <a href="">Back to chat</a>
 </div>
-<h1>The master key for the memory vault</h1>
-<div class="sub">Every secret your agent stores is sealed with one 4096-byte master key. This page is where that key comes from. Key bytes never leave the machine and are never shown on this page.</div>
+<h1>The key of the vault</h1>
+<div class="sub">The passwords that your agent may use are encrypted with this one key. Here you choose where it lives. The key itself is never shown and never sent anywhere.</div>
 <div class="banner" id="banner">
-<div class="bstat" id="bstat">CHECKING...</div>
-<div class="bdetail" id="bdetail">Reading vault state.</div>
+<div class="bstat" id="bstat">One moment</div>
+<div class="bdetail" id="bdetail">Looking for the key.</div>
 </div>
 <div class="banner hidden" id="envnote">
-<div class="bstat">ENV LOCK</div>
-<div class="bdetail">This daemon runs with VAULT_KEY_PATH set in its environment, and explicit means exact: only that path is ever read. Generating a key from this page stays refused until the env var is removed - or you stage your key at exactly that path.</div>
+<div class="bstat">The place of the key is fixed</div>
+<div class="bdetail">VAULT_KEY_PATH is set on this server, so NOIR reads the key only from there and makes none on this page. Put your key at that path, or remove the variable.</div>
 </div>
-<div class="banner hidden" id="liveopts"><div class="bdetail">While a key is live the two generate options stay parked - the daemon never overwrites a working key, on purpose. "Bring your own key" below still works: checking a valid path re-points the vault at it. The generate options wake up any time the vault is sealed (restore, fresh box).</div></div>
+<div class="banner hidden" id="liveopts"><div class="bdetail">NOIR never replaces a working key, so the first two choices are switched off. You can still point it to another key file below.</div></div>
 <div class="card" id="opt1">
-<h2>1. Generate on this box</h2>
-<p>Simplest option. A random 4096-byte key is written into the data directory with strict 0600 permissions and stays on this machine.</p>
-<div class="warn"><p>Realistic warning: this key sits right beside the data it protects. It stops an escaped backup or a stolen database file. It does NOT stop anyone who owns this box. Think lock on the drawer, not safe in the bank.</p></div>
-<button class="btn" id="gbox">Generate on box</button>
+<h2>1. Keep it on this machine</h2>
+<p>The simplest choice. NOIR makes a random key in its data folder. Only NOIR may read it.</p>
+<div class="warn"><p>Good to know: this key lies next to the data it protects. It helps if a backup or the database is stolen. It does not help against somebody who controls this machine.</p></div>
+<button class="btn" id="gbox">Make the key here</button>
 <div class="msg" id="mbox"></div>
 </div>
 <div class="card" id="opt2">
-<h2>2. Generate onto a USB stick</h2>
-<p>Stronger separation: the key lives on a flash drive instead of the machine holding the data. Type the exact mount point of the stick below.</p>
+<h2>2. Keep it on a USB stick</h2>
+<p>Safer: the key is not on the machine that holds the data. Enter the folder where the stick is mounted.</p>
 <ul>
-<li>While this drive sits in this machine, it is a house key left in the front door.</li>
-<li>Lose the stick and the secrets are gone. There is no recovery by design - not even for the daemon.</li>
-<li>Before a key is written you must confirm a SECOND stick is ready to clone onto. One stick is one accident away from losing everything.</li>
-<li>Rebooting this machine seals the vault until the drive is re-staged here.</li>
-<li>Unplugging mid-use seals the vault the instant the key is next needed (fail closed).</li>
+<li>While the stick is plugged in, the key is as easy to reach as the data. Plug it in only when it is needed.</li>
+<li>If you lose the stick, the saved passwords are gone. Nobody can bring them back.</li>
+<li>So have a second stick ready, and copy the key to it right away.</li>
+<li>Without the stick, also after a restart, saved passwords cannot be used until it is plugged in again.</li>
 </ul>
-<input id="usbdir" placeholder="mount point, e.g. /media/usb" autocomplete="off">
-<button class="btn" id="gusb">Generate onto USB</button>
+<input id="usbdir" aria-label="Folder of the stick" placeholder="such as /media/usb" autocomplete="off">
+<button class="btn" id="gusb">Make the key on the stick</button>
 <div class="hidden" id="usbcfm">
-<div class="warn"><p>Second stick check: the key is about to be written. Do you have another USB stick ready right now to receive an immediate clone? If not, stop here and get one first.</p></div>
-<button class="btn warnbtn" id="gusb2">Yes, second stick ready - write the key</button>
+<div class="warn"><p>The key is about to be written. Do you have a second stick ready to copy it to? If not, get one first.</p></div>
+<button class="btn warnbtn" id="gusb2">Yes, write the key</button>
 </div>
 <div class="msg" id="musb"></div>
 </div>
 <div class="card">
-<h2>3. Bring your own key</h2>
-<p>Already staged a key, or want to stage one by hand? Generate 4096 bytes of randomness on this machine, then point the daemon at it.</p>
+<h2>3. Use a key file of your own</h2>
+<p>Make a file with 4096 random bytes, or copy one from another machine, then enter its path.</p>
 <pre class="mono">head -c 4096 /dev/urandom > /run/cairn-vault.key
 chmod 600 /run/cairn-vault.key</pre>
-<p>The path above is an example - any stable absolute path works, on any disk the daemon can read. One caveat: /run is tmpfs, so after a reboot the file is gone and the vault stays sealed until you stage the key again. Pick a permanent path if you want it to survive reboots. The file must be exactly 4096 bytes.</p>
-<p>Checking a valid path adopts it through a pointer file (vault-key-path.conf). The pointer is not a secret; the key bytes never move and are never displayed.</p>
-<input id="bypopath" value="/run/cairn-vault.key" autocomplete="off">
+<p>The path is an example. Any full path works that NOIR can read. <b>/run is emptied at every restart</b>: use it if you bring the key back yourself each time, or choose another folder. The file must have exactly 4096 bytes.</p>
+<p>If the file is good, NOIR remembers its path and uses it from then on. The key stays where it is.</p>
+<input id="bypopath" aria-label="Path of the key file" value="/run/cairn-vault.key" autocomplete="off">
 <button class="btn" id="gchk">Check this path</button>
 <div class="msg" id="mbyo"></div>
 </div>
 <div class="card">
 <h2>Not now</h2>
-<p>The vault stays sealed: chat, files, and sessions keep working; only vault-backed secrets return 503. Nothing is lost by waiting, and this page stays reachable at vault-key whenever you are ready.</p>
-<button class="btn warnbtn" id="gskip">Not now, keep going</button>
+<p>Everything else keeps working. Only passwords cannot be saved until the vault has its key. You can come back here at any time from Settings.</p>
+<button class="btn warnbtn" id="gskip">Not now</button>
 <div class="msg" id="mskip"></div>
 </div>
 <div class="card">
-<h2>What the daemon checks</h2>
-<p>First valid key found wins, in this order:</p>
+<h2>Where NOIR looks</h2>
+<p>The first good key is used, in this order:</p>
 <ul class="mono" id="ladder"><li>loading...</li></ul>
 </div>
-<div class="footer"><a class="btn" href="">Enter chat</a></div>
+<div class="footer"><a class="btn" href="">Back to chat</a></div>
 </div>
 <script>
 function $(x){return document.getElementById(x);}
@@ -124,22 +123,22 @@ function api(path,body){
 var opt={};
 if(body){opt.method="POST";opt.headers={"Content-Type":"application/json"};opt.body=JSON.stringify(body);}
 return fetch(path,opt).then(function(r){
-return r.json().then(function(j){return {code:r.status,json:j};},function(){return {code:r.status,json:{error:"server returned an unreadable response"}};});
-},function(){return {code:0,json:{error:"network error - is the daemon running?"}};});
+return r.json().then(function(j){return {code:r.status,json:j};},function(){return {code:r.status,json:{error:"NOIR sent an answer that this page does not understand."}};});
+},function(){return {code:0,json:{error:"No connection to NOIR."}};});
 }
 function say(id,txt,good){var e=$(id);e.textContent=txt;e.className="msg "+(good?"ok":"err");}
 function render(st){
 var b=$("banner");
 if(st.ready){
 b.className="banner ok";
-$("bstat").textContent="VAULT KEY LIVE";
-$("bdetail").textContent="Scope: "+String(st.scope)+". Path: "+String(st.path)+". The vault can open whenever a secret is needed.";
+$("bstat").textContent="The vault has its key";
+$("bdetail").textContent="It is in "+String(st.path)+".";
 ["opt1","opt2"].forEach(function(k){var e=$(k);if(e){e.className="card optdim";}});
 $("liveopts").className="banner";
 }else{
 b.className="banner sealed";
-$("bstat").textContent="VAULT SEALED";
-$("bdetail").textContent="No working 4096-byte key is live. Everything else keeps working; vault-backed secrets return 503 with a pointer to this page.";
+$("bstat").textContent="The vault has no key yet";
+$("bdetail").textContent="Passwords cannot be saved until you choose one of these. Everything else works.";
 ["opt1","opt2"].forEach(function(k){var e=$(k);if(e){e.className="card";}});
 $("liveopts").className="banner hidden";
 }
@@ -149,7 +148,7 @@ var cands=st.candidates||[];
 for(var i=0;i<cands.length;i++){
 var c=cands[i];
 var li=document.createElement("li");
-li.textContent=String(c.path)+" - "+(c.valid?"valid, 4096 bytes":(c.exists?"exists but wrong size":"absent"));
+li.textContent=String(c.path)+" - "+(c.valid?"good":(c.exists?"wrong size":"nothing there"));
 l.appendChild(li);
 }
 $("envnote").className=st.env_strict?"banner sealed":"banner hidden";
@@ -160,22 +159,22 @@ if(r.json&&r.json.ok){say(id,goodtxt,true);}
 else{say(id,(r.json&&r.json.error)?r.json.error:"failed",false);}
 refresh();
 }
-$("gbox").onclick=function(){api("api/vault-key/gen-box",{}).then(function(r){after(r,"mbox","Key written to the data directory. The vault is live on this box.");});};
+$("gbox").onclick=function(){api("api/vault-key/gen-box",{}).then(function(r){after(r,"mbox","Done. The vault has its key.");});};
 $("gusb").onclick=function(){
 api("api/vault-key/gen-usb",{dir:$("usbdir").value}).then(function(r){
-if(r.json&&r.json.need_second_stick){$("usbcfm").className="";say("musb","Nothing was written. Get a second stick ready, then confirm below.",false);return;}
-after(r,"musb","Key written to the stick.");
+if(r.json&&r.json.need_second_stick){$("usbcfm").className="";say("musb","Nothing was written yet. Please confirm below.",false);return;}
+after(r,"musb","Done. The key is on the stick.");
 });};
 $("gusb2").onclick=function(){
 api("api/vault-key/gen-usb",{dir:$("usbdir").value,confirm2:true}).then(function(r){
 $("usbcfm").className="hidden";
-if(r.json&&r.json.ok){say("musb",String(r.json.reminder||"Key written. Clone this stick to a second one now."),true);}
+if(r.json&&r.json.ok){say("musb",String(r.json.reminder||"Done. Copy the key to a second stick now."),true);}
 else{say("musb",(r.json&&r.json.error)?r.json.error:"failed",false);}
 refresh();
 });};
-$("gchk").onclick=function(){api("api/vault-key/check",{path:$("bypopath").value}).then(function(r){after(r,"mbyo","Key accepted. The daemon adopted it through the pointer file.");});};
+$("gchk").onclick=function(){api("api/vault-key/check",{path:$("bypopath").value}).then(function(r){after(r,"mbyo","Done. NOIR uses this key now.");});};
 $("gskip").onclick=function(){api("api/vault-key/skip",{}).then(function(r){
-if(r.json&&r.json.ok){say("mskip",String(r.json.note||"Recorded."),true);}
+if(r.json&&r.json.ok){say("mskip",String(r.json.note||"All right."),true);}
 else{say("mskip","Could not record the choice.",false);}
 });};
 refresh();

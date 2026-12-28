@@ -497,6 +497,34 @@ class MobileSyncTest(unittest.TestCase):
         self.assertFalse(self.noir._memory_file_path("mobile.md", "alice").exists())
         self.assertEqual(self.request("/api/prompts", cookie=cookie, body={"action": "get", "id": pid})[0], 404)
 
+    def test_skills_sync_only_with_an_app_that_asks_for_them(self):
+        path, cookie, noir = "/api/mobile-sync/v1/library", self.alice, self.noir
+        new = path + "?skills=1"
+        self.assertEqual(self.request("/api/skills", cookie=cookie, body={"name": "web.md", "content": "From the web"})[0], 200)
+        before = self.request(new, cookie=cookie)[1]
+        self.assertEqual((before["skills"], before["entries"]["skill:web.md"]), (True, {"label": "", "text": "From the web"}))
+        old = self.request(path, cookie=cookie)[1]
+        self.assertFalse(old["skills"])
+        self.assertFalse([k for k in old["entries"] if k.startswith("skill:")])
+        entry = {"label": "How to cook", "text": "# Cooking"}
+        self.assertEqual(self.request(path, cookie=cookie, body={"base": old["revision"], "changes": {"skill:cook.md": entry}})[0], 400)
+        self.assertEqual(self.request(new, cookie=cookie, body={"base": before["revision"], "changes": {"skill:cook.md": entry}})[0], 200)
+        after = self.request(new, cookie=cookie)[1]
+        self.assertEqual(after["entries"]["skill:cook.md"], entry)
+        self.assertIn("cook.md", noir._skills_selected("alice"))
+        self.assertIn("# Cooking", noir._skills_block_for("alice"))
+        self.assertNotIn("skill:cook.md", self.request(new, cookie=self.bob)[1]["entries"])
+        # Switched off here, it stays off when the phone changes its text.
+        noir._skills_set_selected("alice", ["web.md"])
+        change = {"skill:cook.md": dict(entry, text="# Baking"), "skill:web.md": None}
+        self.assertEqual(self.request(new, cookie=cookie, body={"base": after["revision"], "changes": change})[0], 200)
+        self.assertEqual((noir._skills_selected("alice"), [f["name"] for f in noir._skills_list("alice")]), ([], ["cook.md"]))
+        last = self.request(new, cookie=cookie)[1]
+        for name, text, status in (("../x.md", "a", 400), ("skills.json", "a", 400), ("big.md", "a" * 70000, 413)):
+            body = {"base": last["revision"], "changes": {"skill:" + name: {"label": "", "text": text}}}
+            self.assertEqual(self.request(new, cookie=cookie, body=body)[0], status, name)
+        self.assertEqual(self.request(new, cookie=cookie)[1]["revision"], last["revision"])
+
     def test_agora_sqlite_snapshot_import(self):
         for mode in ("DELETE", "WAL"):  # Room uses WAL on Android, and a checkpoint keeps the flag.
             with self.subTest(mode), tempfile.TemporaryDirectory() as folder:

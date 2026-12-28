@@ -2,6 +2,9 @@
 import http.client
 import json
 import re
+import base64
+import contextlib
+import hashlib
 import subprocess
 import unittest
 from pathlib import Path
@@ -32,7 +35,7 @@ class Strangers(unittest.TestCase):
         finally:
             client.close()
 
-    # --- text of others in a page
+    # text of others in a page
     def test_every_escape_function_escapes(self):
         files = [*(ROOT / "server/web").glob("*.html"), *(ROOT / "server").glob("*.py")]
         found = 0
@@ -49,18 +52,21 @@ class Strangers(unittest.TestCase):
 
     def test_pages_run_only_their_own_scripts(self):
         owner = self.login("owner")
-        for path, cookie in (("/login", None), ("/signup", None), ("/help", None), ("/", owner), ("/settings", owner), ("/shares", owner), ("/groups", owner)):
+        for path, cookie in (("/login", None), ("/signup", None), ("/help", None), ("/", owner), ("/settings", owner), ("/shares", owner), ("/groups", owner),
+                             ("/meetings", owner), ("/translate", owner), ("/notebook", owner), ("/vault-key", owner), ("/update/console", owner)):
             status, text, policy = self.page(path, cookie)
             self.assertEqual(200, status, path)
             allowed = re.search(r"script-src ([^;]*);", policy)[1]
             self.assertNotIn("unsafe-inline", allowed, path)
             self.assertNotIn("unsafe-eval", allowed, path)
             self.assertIn("'sha256-", allowed, path)
+            for script in re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", text, re.S):
+                self.assertIn(base64.b64encode(hashlib.sha256(script.encode()).digest()).decode(), allowed, path)
             self.assertLess(len(policy), 16000, path)
         self.assertEqual("", self.noir._page_scripts("<p>no scripts</p>"))
         self.assertIn("'unsafe-hashes'", self.noir._page_scripts('<button onclick="go(&quot;a&quot;)">'))
 
-    # --- new accounts
+    # new accounts
     def ask(self, name, **more):
         self.noir._RATE_BUCKETS.clear()
         return self.request("/api/signup", body=dict({"username": name, "password": "a long enough password", "agent_name": "a" + name}, **more))[:2]
@@ -88,11 +94,16 @@ class Strangers(unittest.TestCase):
         self.noir.SIGNUPS_WAITING_MAX = 0
         self.assertEqual(429, self.ask("fred")[0])
 
-    # --- limits
+    # limits
     def test_strangers_send_small_things(self):
         for path in ("/api/login", "/api/signup", "/api/login/passkey-start", "/api/share/login"):
-            self.noir._RATE_BUCKETS.clear()
-            self.assertEqual(413, self.request(path, body={"username": "x" * 70000})[0], path)
+            for _ in range(20):       # NOIR answers without reading all of it, so the rest may hit a closed line
+                self.noir._RATE_BUCKETS.clear()
+                with contextlib.suppress(OSError):
+                    self.assertEqual(413, self.request(path, body={"username": "x" * 70000})[0], path)
+                    break
+            else:
+                self.fail("no answer for " + path)
 
     def test_a_flood_of_names_gives_no_more_guesses(self):
         allow, buckets = self.noir._rate_allow, self.noir._RATE_BUCKETS

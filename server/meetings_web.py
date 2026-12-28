@@ -1,6 +1,6 @@
 # Meetings: worker, models and page. A part of NOIR: noir.py says how the parts belong together.
 
-# --- The worker ---
+# The worker ---
 
 def _mt_step():
     """Works on the oldest meeting that waits. Returns whether there was one."""
@@ -92,7 +92,7 @@ def _mt_start():
     threading.Thread(target=_mt_loop, name="meetings", daemon=True).start()
 
 
-# --- Getting the models ---
+# Getting the models ---
 
 def _mt_load(what, gpu=False):
     if what != "gpu" and what not in _MT_MODELS:
@@ -170,7 +170,7 @@ def _mt_fetch(url, target, size, sha, state):
     os.replace(part, target)
 
 
-# --- The page ---
+# The page ---
 
 def _mt_admin(u):
     return u["role"] in ("owner", "admin")
@@ -597,7 +597,7 @@ WEB_UI_MEETINGS = _web("meetings.html", HELP_CSS=HELP_CSS)
 WEB_UI_NOTEBOOK = r'''<!DOCTYPE html>
 <html lang="en" data-theme="neon"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<base href="/mara/">
+<base href="/noir/">
 <title>NOIR // Notebook</title>
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
 ''' + HELP_CSS + r'''<style>
@@ -619,7 +619,7 @@ section :is(input,select,textarea,button:not(.main)){background:var(--bg)}h2{mar
 const $=i=>document.getElementById(i),conv=new URLSearchParams(location.search).get('conv')||'';let D=null;
 function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 async function api(b){const r=await fetch('api/notebook'+(b?'':'?conv='+encodeURIComponent(conv)),b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.assign({conv},b))}:{});if(r.status===401){location.href='login';throw Error('')}const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'That did not work.');return d}
-async function run(b){$('err').textContent='';try{D=await api(b);draw()}catch(e){$('err').textContent=e.message}}
+async function run(b){$('err').textContent='';try{if(!conv)throw Error();D=await api(b);draw()}catch(e){$('err').textContent=conv?e.message:'Open a chat first, then choose Notebook in its menu.'}for(const s of document.querySelectorAll('section'))s.hidden=!D}
 function edit(n,row){row.textContent='';const t=el('textarea');t.value=n.text;t.maxLength=400;t.setAttribute('aria-label','Text');const k=$('kind').cloneNode(true);k.id='';k.value=n.kind;const s=el('button','main','Save'),x=el('button','','Cancel');s.onclick=()=>run({id:n.id,text:t.value,kind:k.value});x.onclick=draw;const b=el('div','row');b.append(k,s,x);const box=el('div');box.style.flex='1';box.append(t,b);row.append(box);t.focus()}
 function draw(){const o=D.options,s=$('opt');s.textContent='';s.append(el('h2','',"This chat's own settings"));
  for(const [k,t,h] of [['on','Keep a notebook','Lines, tool calls and the look back for your agent'],['early','Sum up early, in the background','Then you do not wait for it in the middle of a chat']]){const l=el('label','c'),i=el('input'),p=el('span','',t);i.type='checkbox';i.checked=o[k];i.onchange=()=>run({options:{[k]:i.checked}});p.append(el('small','',h));l.append(i,p);s.append(l)}
@@ -636,7 +636,7 @@ $('text').onkeydown=e=>{if(e.key==='Enter')$('add').click()};run();
 
 
 def _lg_view(username, conv_id):
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         row = db.execute("SELECT notebook FROM conversations WHERE id=? AND user_id=?", (conv_id, username)).fetchone()
     if row is None:
         return None

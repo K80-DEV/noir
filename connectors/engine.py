@@ -32,7 +32,7 @@ class ConnectorError(Exception):
     """The message is for the model and holds no secret."""
 
 
-# ---------------------------------------------------------------- catalogue ----
+# catalogue ----
 class Catalogue:
     def __init__(self, folder):
         self.folder = folder
@@ -155,7 +155,7 @@ class Service:
         return "\n".join(lines) + more
 
 
-# ---------------------------------------------------------------- arguments ----
+# arguments ----
 def arguments(raw):
     """The model sends args as an object or as its text."""
     if raw is None or raw == "":
@@ -333,7 +333,7 @@ def _request(service, args, text):
                 kind, area, "request", method, clean, query, body)
 
 
-# -------------------------------------------------------------- permissions ----
+# permissions ----
 def permissions(raw):
     """Cleans what was saved. Whatever is missing or strange gets the careful default."""
     raw = raw if isinstance(raw, dict) else {}
@@ -356,7 +356,7 @@ def refusal(call):
             % (call.service.title, KIND_NAMES[call.kind].lower(), call.area, call.service.title))
 
 
-# ----------------------------------------------------------------- templates ----
+# templates ----
 _EXPR = re.compile(r"\{(@?[A-Za-z_][\w.\-]*)([*?]?)(?::(\w+))?(?:\|(\{\}|\[\]|[^{}]*))?\}")
 
 
@@ -533,7 +533,7 @@ def _path(template, ctx):
     return re.sub(r"(/?)(\{[^{}]*(?:\{\})?[^{}]*\})", part, template)
 
 
-# ------------------------------------------------------------------- answers ----
+# answers ----
 def pointer(data, path):
     if path in (None, ""): return data
     for p in path.split("/")[1:]:
@@ -667,7 +667,7 @@ def _ics(text, ctx):
     return [r[1] for r in rows]
 
 
-# ------------------------------------------------------------------ requests ----
+# requests ----
 class Runner:
     """Runs calls of one connection.
 
@@ -684,7 +684,7 @@ class Runner:
         self.new_id = new_id or (lambda: str(uuid.uuid4()))
         self.secrets = [s for s in (entry.get("secret") or "",) if len(s) >= 6]
 
-    # -- context and addresses
+    # context and addresses
     def _ctx(self, args, extra=None):
         d, e = self.service.data, self.entry
         user, secret = e.get("user") or "", e.get("secret") or ""
@@ -743,7 +743,7 @@ class Runner:
         query = [(k, v) for k, v in ((k, fill(v, ctx)) for k, v in auth.get("query", {}).items()) if v is not MISSING]
         return headers, query
 
-    # -- one request
+    # one request
     def _exchange(self, method, path, query, body, headers=None, form=False, type=None, sign=True):
         def once():
             ctx = self._ctx({})
@@ -823,7 +823,7 @@ class Runner:
             for form in {s, up.quote(s, safe=""), base64.b64encode(s.encode()).decode()}: text = text.replace(form, "•••")
         return text
 
-    # -- one action
+    # one action
     def run(self, call, fields=None):
         spec = (call.op.spec if call.op and call.action != "request" else None) or {}
         args = {k: v for k, v in call.args.items() if v is not None}
@@ -959,7 +959,7 @@ class Runner:
         return self.hide(_cut(compact(value)))
 
 
-# ---------------------------------------------------------------- tool offer ----
+# tool offer ----
 def tool(service, name, perms, label=""):
     """What the model is told about one connected service."""
     d = service.data

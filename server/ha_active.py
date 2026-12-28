@@ -1,6 +1,6 @@
 # Two servers: who is active. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Asking for changes, all the time and in both directions ---
+# Asking for changes, all the time and in both directions ---
 
 def _ha_sync_step():
     """One round. Returns seconds to wait before the next one."""
@@ -107,7 +107,7 @@ def _ha_restart():
     _f22_reexec()
 
 
-# --- What the servers tell each other every second ---
+# What the servers tell each other every second ---
 
 def _ha_behind():
     """What is still missing here: "" for nothing, or a short text."""
@@ -173,7 +173,7 @@ def _ha_beat_loop(link):
         time.sleep(max(0.1, start + 1 - time.monotonic()))
 
 
-# --- The witness (witness/noir_witness.c) ---
+# The witness (witness/noir_witness.c) ---
 
 def _ha_witness_key(key=None):
     return hmac.new(key or _ha_key(), b"NOIR-HA witness", hashlib.sha256).digest()
@@ -233,7 +233,7 @@ def _ha_reachable(device):
         return False
 
 
-# --- The shared address ---
+# The shared address ---
 
 def _ha_ip(*args):
     for start in ([], ["sudo", "-n"]):
@@ -273,7 +273,7 @@ def _ha_address(up, announce=False):
             _ha.error = "The program %s did not start: %s" % (hook, err.strerror)
 
 
-# --- Who is active ---
+# Who is active ---
 
 def _ha_become(role, epoch, planned=False, offer=None, why=""):
     with _ha.lock:
@@ -434,7 +434,7 @@ def _ha_take_over():
     _ha_witness(2, epoch)
 
 
-# --- Watching ---
+# Watching ---
 
 def _ha_failure():
     return _ha.cfg.get("failure") if _ha_on() else None
@@ -563,7 +563,7 @@ def _ha_boot():
     _ha_threads()
 
 
-# --- What the rest of NOIR asks ---
+# What the rest of NOIR asks ---
 
 _HA_STANDBY_OPEN = ("/health", "/login", "/logout", "/settings", "/api/login", "/api/logout")
 _HA_WAITING = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>NOIR</title>
@@ -644,7 +644,7 @@ def _ha_problem():
     return _ha.error
 
 
-# --- Scheduled tasks ---
+# Scheduled tasks ---
 
 def _ha_options(t):
     try:
@@ -717,7 +717,7 @@ def _ha_standby_tasks():
     if _ha.latch.get("minute") == minute:
         return
     _ha.latch["minute"] = minute
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _f18_ensure_tasks(db)
         db.row_factory = sqlite3.Row
         rows = [dict(r) for r in db.execute("SELECT * FROM tasks WHERE enabled=1 AND runs_on!='phone' AND ha IS NOT NULL")]

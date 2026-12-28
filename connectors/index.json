@@ -1465,6 +1465,30 @@
 "count":2464
 },
 {
+"id":"controld",
+"title":"Control D",
+"words":"controld dns filter ad blocking adblock parental ctrld",
+"cat":"Network and DNS",
+"user":"Sub-organization ID",
+"secret":"API token",
+"optional":[
+"user"
+],
+"link":"https://controld.com/dashboard/api",
+"setup":"In the Control D dashboard under API, add a token. Read is enough for looking; choose Write if your agent may change something. You can limit the token to the address of your NOIR. A sub-organization is only for companies; leave it empty otherwise.",
+"fixed":true,
+"areas":[
+"Account",
+"Endpoints",
+"Filters",
+"Organization",
+"Profiles",
+"Rules and folders",
+"Services"
+],
+"count":58
+},
+{
 "id":"crowdsec",
 "title":"CrowdSec (local API)",
 "cat":"Network and DNS",

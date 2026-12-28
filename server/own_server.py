@@ -117,7 +117,7 @@ def _sv_thoughts(conv_id, cfg, username):
     """The thinking of earlier answers, if the server needs it to recognise the chat. Answers with tool calls look different anyway."""
     if not _sv_plan(cfg, username)["thinking"]:
         return {}
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         return dict(db.execute("SELECT id, reasoning FROM messages WHERE conv_id=? AND role='assistant' AND compacted_at IS NULL"
                                " AND (tool_calls IS NULL OR id IN (SELECT message_id FROM turn_steps))"
                                " AND length(trim(coalesce(reasoning,''))) > 0", (conv_id,)).fetchall())
@@ -351,7 +351,7 @@ def _warm_up(username, conv_id, allow_tools):
     """True if it started. Only for servers that cost nothing per word."""
     if not _valid_conv_id(conv_id):
         return False
-    with contextlib.closing(sqlite3.connect(DB_PATH)) as db:
+    with contextlib.closing(sqlite3.connect(DB_PATH, timeout=DB_WAIT)) as db:
         db.row_factory = sqlite3.Row
         if db.execute("SELECT 1 FROM conversations WHERE id=? AND user_id=?", (conv_id, username)).fetchone() is None:
             return False

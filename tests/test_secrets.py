@@ -74,6 +74,44 @@ class SecretsTest(unittest.TestCase):
         # A second app that knows only the older state must look again first.
         self.assertEqual(self.request(SECRETS, cookie=cookie, body={"base": "0", "changes": {"model:groq": "x"}})[0], 409)
 
+    def test_mcp_servers_and_the_custom_provider(self):
+        noir, owner, alice = self.noir, self.login("owner"), self.login("alice")
+        self.allow(owner)
+        self.allow(alice)
+        for who in ("owner", "alice"):
+            for key in ("mcp_servers", "model_custom", "model_key_custom", "model_provider"):
+                self.addCleanup(noir.set_setting, key, "", who)
+        noir.set_setting("mcp_servers", json.dumps([{"name": "files", "command": "npx", "args": ["x"]},
+                                                    {"name": "home", "url": "https://mcp.example/a", "transport": "http"}]), "owner")
+        entries = self.request(SECRETS, cookie=owner)[1]["entries"]
+        self.assertEqual(entries["mcp:home"], '{"headers":{},"url":"https://mcp.example/a"}')
+        self.assertNotIn("mcp:files", entries)
+        new = '{"headers":{"Authorization":"Bearer s3cret"},"transport":"sse","url":"https://mcp.example/b"}'
+        self.assertEqual(self.change(owner, mcp_new=new, mcp_home='{"headers":{},"url":"https://mcp.example/c"}'), (200, {"refused": {}}))
+        entries = self.request(SECRETS, cookie=owner)[1]["entries"]
+        self.assertEqual(entries["mcp:new"], new)
+        self.assertEqual([s.get("transport") for s in noir._mcp_servers_for("owner")], [None, "http", "sse"])
+        for name, value in (("mcp_files", new), ("mcp_run", '{"command":"sh","url":""}'), ("mcp_run", '{"command":"sh","url":"https://a.b"}'),
+                            ("mcp_a__b", new), ("mcp_x", '{"url":"file:///etc/passwd"}'), ("mcp_x", "[]")):
+            refused = self.change(owner, **{name: value})[1]["refused"]
+            self.assertEqual(len(refused), 1, (name, value))
+            self.assertNotIn("s3cret", json.dumps(refused))
+        self.assertEqual(len(noir._mcp_servers_for("owner")), 3)
+        # Everybody else has no MCP servers on NOIR.
+        self.assertIn("only the owner", self.change(alice, mcp_new=new)[1]["refused"]["mcp:new"])
+        self.assertFalse(noir.get_setting("mcp_servers", "", "alice"))
+        # One custom provider, its address and key together.
+        mine = '{"key":"k-1","url":"https://models.example/v1"}'
+        self.assertEqual(self.change(alice, provider_custom=mine, model_deepseek="ds-1")[1]["refused"], {})
+        self.assertEqual(self.request(SECRETS, cookie=alice)[1]["entries"]["provider:custom"], mine)
+        self.assertEqual([noir.get_setting(k, "", "alice") for k in ("model_custom", "model_key_custom")], ["https://models.example/v1", "k-1"])
+        self.assertEqual(noir.model_config("alice", {"provider": "deepseek", "model": "m"})[0]["key"], "ds-1")
+        for bad in ('{"key":"","url":"ftp://x"}', '{"url":"https://x"}', '{"key":"a b","url":"https://x.y"}', "nonsense"):
+            self.assertIn("provider:custom", self.change(alice, provider_custom=bad)[1]["refused"])
+        noir.set_setting("model_provider", "ollama", "alice")
+        self.assertNotIn("provider:custom", self.request(SECRETS, cookie=alice)[1]["entries"])
+        self.assertIn("Ollama", self.change(alice, provider_custom=mine)[1]["refused"]["provider:custom"])
+
     def test_bad_values_are_refused_without_repeating_them(self):
         cookie = self.login("alice")
         self.allow(cookie)

@@ -1,6 +1,6 @@
 # Meetings: listening and writing. A part of NOIR: noir.py says how the parts belong together.
 
-# --- Programs on this server ---
+# Programs on this server ---
 
 # Runs in the Python environment of the speech models. One line of JSON is a question, one line is the answer.
 _MT_HELPER = r'''
@@ -246,7 +246,7 @@ def _mt_parts(pcm, length, longest, search):
     return parts + ([(at, length)] if length > at else [])
 
 
-# --- What writes ---
+# What writes ---
 
 def _mt_ears(username):
     """What this user can choose, for the page."""
@@ -520,7 +520,7 @@ def _mt_sentences(words, spaced):
     return out
 
 
-# --- Writing down a recording ---
+# Writing down a recording ---
 
 def _mt_measure(tools, pcm, corrections, prints):
     """How alike the corrected voices are, where nobody calculated that yet. Half a second of "yes" would only mislead."""
@@ -707,7 +707,7 @@ class _MtWriter:
         _mt_change(self.key, change)
 
 
-# --- While it is still being recorded ---
+# While it is still being recorded ---
 
 class _MtRecording:
     """Takes the sound from the browser. ffmpeg turns it into raw sound at once, and a thread writes along."""

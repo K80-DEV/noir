@@ -1,21 +1,17 @@
 # Tools for tasks and skills. A part of NOIR: noir.py says how the parts belong together.
 
 # ---------------------------------------------------------------------------
-# U46 (PATCH63, K80 blanket parity greenlight 2026-10-09): agents can manage
-# their OWN scheduled tasks. Agora ships create_task / list_tasks / delete_task
-# in its AutomationToolProvider; NOIR had the F18 UI + REST but the agent
-# could only reach them by curling itself. Same discipline as U45: the proven
-# F18 validation now lives in PURE CORES below (identical codes and messages —
-# REST handlers became thin adapters), and three agent tools ride those cores.
-# The fence is F18's own admin/owner-active rule, mirrored from _f18_guard via
+# Tools with which the agent manages its own scheduled tasks. The checks are the plain functions below,
+# and the REST handlers use the same ones.
+# The fence is own admin/owner-active rule, mirrored from _f18_guard via
 # the registry; share principals never receive these names (grants predate
 # them) and would fail the role gate anyway. list_tasks carries tz_display +
 # now_local so a cron written by the agent lands in the owner's wall clock.
 def _u46_list_core(u):
-    """Pure core (U46): exact _f18_api_get body, payload instead of h._json.
+    """Pure core: exact _f18_api_get body, payload instead of h._json.
     u is the user dict _f18_guard already approved (REST) or the registry
     row the task-tool gate approved (agent) — one validation source, no drift."""
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.row_factory = sqlite3.Row
         _f18_ensure_tasks(db)
         rows = db.execute("SELECT * FROM tasks WHERE owner=? ORDER BY created_at",
@@ -42,15 +38,15 @@ def _u46_list_core(u):
                  "providers": [{"id": p[0], "name": p[1]} for p in MODEL_PROVIDERS],
                  "now_local": nowl.strftime("%Y-%m-%d %H:%M %Z").strip()}
 def _u46_post_core(u, body):
-    """Pure core (U46): exact _f18_api_post validations + writes, in the
+    """Pure core: exact _f18_api_post validations + writes, in the
     original order, returning (code, payload) instead of answering HTTP."""
     name = str(body.get("name") or "").strip()[:60]
     cron = str(body.get("cron") or "").strip()
     prompt = str(body.get("prompt") or "").strip()
     tid = str(body.get("id") or "").strip()
     enabled = 1 if body.get("enabled", 1) in (1, True, "1", "on", "true") else 0
-    dm = str(body.get("dst_missing") or "").strip().lower() or None   # V16
-    dr = str(body.get("dst_repeat") or "").strip().lower() or None    # V16
+    dm = str(body.get("dst_missing") or "").strip().lower() or None
+    dr = str(body.get("dst_repeat") or "").strip().lower() or None
     if dm is not None and dm not in ("skip", "move"):
         return 400, {"error": "dst_missing must be 'skip' or 'move'"}
     if dr is not None and dr not in ("first", "second", "both"):
@@ -74,7 +70,7 @@ def _u46_post_core(u, body):
     new_id = str(body.get("new_id") or "").strip()     # the app names its own tasks, so sending one twice adds it once
     if new_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", new_id):
         return 400, {"error": "invalid task id"}
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _f18_ensure_tasks(db)
         if new_id:
             there = db.execute("SELECT owner FROM tasks WHERE id=?", (new_id,)).fetchone()
@@ -90,8 +86,8 @@ def _u46_post_core(u, body):
                 return 409, {"error": "this task was changed somewhere else in the meantime"}
             if more.get("run_at") and more["run_at"] != row[4]:
                 more["last_fire_utc"] = None    # a new time: it may run again
-            dm = dm if dm is not None else (row[1] or "skip")     # V16: absent key = keep existing
-            dr = dr if dr is not None else (row[2] or "first")    # V16
+            dm = dm if dm is not None else (row[1] or "skip")     # Absent key = keep existing
+            dr = dr if dr is not None else (row[2] or "first")
         ask = _task_cloud_question(u, body, {"model": row[5], "backups": row[6], **more} if tid else more)
         if ask:
             return ask
@@ -103,10 +99,10 @@ def _u46_post_core(u, body):
             tid = new_id or str(uuid.uuid4())
             db.execute("INSERT INTO tasks (id, owner, name, cron, prompt, enabled, created_at, dst_missing, dst_repeat) VALUES (?,?,?,?,?,?,?,?,?)",
                        (tid, u["username"], name, cron, prompt, enabled, time.time(),
-                        dm or "skip", dr or "first"))  # V16 defaults = old implicit behavior
+                        dm or "skip", dr or "first"))  # Defaults = old implicit behavior
         else:
             db.execute("UPDATE tasks SET name=?, cron=?, prompt=?, enabled=?, dst_missing=?, dst_repeat=? WHERE id=? AND owner=?",
-                       (name, cron, prompt, enabled, dm, dr, tid, u["username"]))  # P1-F/N2: match the delete path
+                       (name, cron, prompt, enabled, dm, dr, tid, u["username"]))  # Match the delete path
         more["updated_at"] = time.time()
         db.execute("UPDATE tasks SET %s WHERE id=? AND owner=?" % ", ".join(k + "=?" for k in more),   # our own names
                    (*more.values(), tid, u["username"]))
@@ -147,7 +143,7 @@ def _task_cloud_question(u, body, task):
     if not _task_leaves_home({"owner": u["username"], **task}):
         return None
     if body.get("cloud_ok") is True:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("INSERT OR REPLACE INTO settings (username, key, value) VALUES (?,'task_cloud_backups','1')",
                        (u["username"],))
         return None
@@ -167,7 +163,7 @@ def _task_defaults_core(u, body):
 def _task_run_now(u, tid, ha_test=False):
     """Runs a task once, outside its schedule."""
     cols = "id, owner, name, prompt, conv_id, model, backups, runs_on, run_at"
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _f18_ensure_tasks(db)
         row = db.execute("SELECT %s FROM tasks WHERE id=? AND owner=?" % cols, (str(tid or ""), u["username"])).fetchone()
     if row is None:
@@ -213,12 +209,12 @@ def _task_run_core(u, action, body):
         db.commit()
     return 200, {"yours": yours, **run}
 def _u46_delete_core(u, tid):
-    """Pure core (U46): exact _f18_api_delete body; frees the V16 in-flight
+    """Pure core: exact _f18_api_delete body; frees the in-flight
     slot on success. Owner-fenced DELETE — same statement the REST lane uses."""
     tid = str(tid or "").strip()
     if not tid:
         return 400, {"error": "id required"}
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _f18_ensure_tasks(db)
         cur = db.execute("DELETE FROM tasks WHERE id=? AND owner=?", (tid, u["username"]))
         db.commit()
@@ -227,7 +223,7 @@ def _u46_delete_core(u, tid):
         db.execute("DELETE FROM task_runs WHERE task=?", (tid,))
         db.commit()
     with _f18_inflight_lock:
-        _f18_inflight.pop(tid, None)   # V16: deleted task frees its slot
+        _f18_inflight.pop(tid, None)   # Deleted task frees its slot
     return 200, {"ok": True}   # the task's conversation stays — history is sacred
 def _u46_json(payload):
     return json.dumps(payload, separators=(",", ":"))
@@ -252,7 +248,7 @@ def _u46_resolve_task(u, id_or_name):
     tid = str(id_or_name or "").strip()
     if not tid:
         return None, "Error: id_or_name required (task id or exact name)"
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _f18_ensure_tasks(db)
         if db.execute("SELECT 1 FROM tasks WHERE id=? AND owner=?",
                       (tid, u["username"])).fetchone():
@@ -272,7 +268,7 @@ def _task_named_model(text):
         return {"provider": provider.lower(), "model": model}
     return {"provider": "", "model": text}
 def _u46_task_tool(name, args, username):
-    """Agent tool front for the F18 task surface (Agora parity). Every failure
+    """Agent tool front for the task surface (same as in the app). Every failure
     returns a clean string — the turn survives, the fence stays shut."""
     u, err = _u46_user_gate(username)
     if u is None:
@@ -299,16 +295,15 @@ def _u46_task_tool(name, args, username):
     if code >= 400:
         return _u46_err(code, payload)
     return _u46_json(payload)
-# U47-BEGIN (PATCH64: agent skill-file tools - Agora parity, K80 2026-10-09)
 # ---------------------------------------------------------------------------
-# U47: the B-15 skills plane behind the agent door. Same core discipline as
-# U45/U46: every fence lives in PURE CORES (_u47_*_core) returning (code,
+# The skills plane behind the agent door. Same core discipline as
+# Every fence lives in PURE CORES (_u47_*_core) returning (code,
 # payload); the REST handlers are thin adapters and the agent tool front
-# rides the exact same validation (basename rules, per-file cap, R11-03
+# rides the exact same validation (basename rules, per-file cap,
 # total ceiling, selection bookkeeping, reload_identity). One set of
 # fences, no REST-vs-agent drift, by construction.
 # Agora semantics mirrored from SkillToolProvider.kt + SkillManager.kt
-# (read 2026-10-09): create refuses existing names; patch requires a
+# create refuses existing names; patch requires a
 # NON-EMPTY, UNIQUE old_string; rename refuses existing targets and a
 # same-name rename is a no-op; success strings are "Created X" / "Updated X"
 # / "Deleted X" / "No changes made.". NOIR deviations, owned and documented
@@ -316,7 +311,7 @@ def _u46_task_tool(name, args, username):
 # catalog line agents see is DERIVED from each file's first content line, so
 # create's "description" arg is accepted-and-noted (U46 model-param
 # precedent) and edit operation "describe" explains instead of pretending.
-# Errors with a REST counterpart ride _u47_err (the U46 HTTP-shaped error
+# Errors with a REST counterpart ride _u47_err (the HTTP-shaped error
 # strings); Agora-only semantics get plain Agora-worded errors.
 _u47_json = _u46_json
 _u47_err = _u46_err
@@ -329,7 +324,7 @@ def _u47_list_core(u):
     sel = _skills_selected(who)
     files = _skills_list(who)
     names = set(f["name"] for f in files)
-    # AUDIT/B9: "selected" is a list of NAMES. With no selection file yet
+    # "selected" is a list of NAMES. With no selection file yet
     # (= everything selected) this returned the file DICTS, so the Settings
     # card's selected.indexOf(name) matched nothing and drew every box
     # unticked while every skill was in fact riding the prompt.
@@ -348,7 +343,7 @@ def _u47_read_core(u, fname):
 
 
 def _u47_delete_core(u, name):
-    """B-15 delete: unlink, prune selection, reload. REST-identical strings."""
+    """Delete: unlink, prune selection, reload. REST-identical strings."""
     who = u["username"]
     p = _skill_file_path(name, who)
     if not p:
@@ -365,7 +360,7 @@ def _u47_delete_core(u, name):
 
 
 def _u47_save_core(u, name, content):
-    """B-15 save (upsert): name fence, per-file cap, R11-03 total ceiling,
+    """Save (upsert): name fence, per-file cap, total ceiling,
     0600 write, brand-new skills auto-enable, reload_identity. Every message
     and every byte of logic lifted from _handle_skills_post unchanged."""
     who = u["username"]
@@ -380,7 +375,7 @@ def _u47_save_core(u, name, content):
         return 400, {"error": "skill files are capped at %d bytes (got %d) - trim and retry" % (SKILL_FILE_CAP, size)}
     existed = p.exists()
     with _SKILLS_LOCK:
-        # R11-03 (M26): per-principal total ceiling across all skills.
+        # Per-principal total ceiling across all skills.
         if _store_total_bytes(p.parent, exclude=p.name) + size > SKILL_TOTAL_CAP:
             return 413, {"error": "skill store would exceed %d bytes total for this account - delete or trim other skills first" % SKILL_TOTAL_CAP}
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -397,7 +392,7 @@ def _u47_save_core(u, name, content):
 
 
 def _u47_select_core(u, want):
-    """B-15 select: foreign/ghost names dropped (unchanged REST rule)."""
+    """Select: foreign/ghost names dropped (unchanged REST rule)."""
     who = u["username"]
     allnames = set(f["name"] for f in _skills_list(who))
     if not isinstance(want, list):
@@ -425,7 +420,7 @@ def _u47_post_core(u, body):
             return 400, {"error": "provide content (or action: delete / select)"}
         return _u47_save_core(u, name, str(body["content"]))
     except Exception as e:
-        log.exception("B-15: skills POST failed")
+        log.exception("skills POST failed")
         return 500, {"error": "skill operation failed: %s" % e}
 
 
@@ -434,7 +429,7 @@ def _u47_user_gate(username):
     HTTP request: an ACTIVE registry account, and NEVER a share clone (B-15:
     share clones never get the skills plane - _skills_block_for already
     refuses them the injection). Deny by default; a registry that throws is
-    a denial, not a pass. Wider than the U46 task gate on purpose: the REST
+    a denial, not a pass. Wider than the task gate on purpose: the REST
     door this mirrors was always open to every signed-in principal for their
     OWN namespace, so no privilege is gained through the agent door."""
     if not username:
@@ -544,7 +539,7 @@ def _u47_edit_tool(u, args, arg):
             return _u47_err(code, payload)
         return "No changes made." if payload.get("noop") else "Updated %s" % payload["renamed"]
     if op == "describe":
-        # Schema honesty (U46 model-param precedent): NOIR stores no
+        # Schema honesty: NOIR stores no
         # description sidecar, so we say so instead of faking success.
         return ("note: NOIR skill files carry no separate description metadata "
                 "and nothing was changed; the catalog line agents see is derived "
@@ -554,7 +549,7 @@ def _u47_edit_tool(u, args, arg):
 
 
 def _u47_skill_tool(name, args, username):
-    """Agent tool front for the B-15 skills surface (Agora parity). Every
+    """Agent tool front for the skills surface (same as in the app). Every
     failure returns a clean string - the turn survives, the fence stays shut."""
     u, err = _u47_user_gate(username)
     if u is None:
@@ -623,6 +618,4 @@ def _u47_skill_tool(name, args, username):
             return _u47_err(code, payload)
         return "Deleted %s" % payload["deleted"]
     return "Error: unknown skill tool " + str(name)
-# U47-END
 
-# U44-BEGIN  (PATCH61: conversation loops — Agora parity, K80 2026-10-08)

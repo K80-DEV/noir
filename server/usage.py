@@ -1,6 +1,6 @@
 # Models to choose from, cost and limits. A part of NOIR: noir.py says how the parts belong together.
 
-# ── B-24 (K80 ask 2026-09-27): full provider catalog, searched server-side ──
+# full provider catalog, searched server-side
 # Providers like Featherless list ~22,000 model ids. The old handler shipped
 # the first 200 and called it a day; now NOIR caches the FULL id list per
 # user+provider+key and /api/models answers either the first page (no q - the
@@ -15,11 +15,10 @@ _model_cat_lock = threading.Lock()
 _model_cat = {}  # (user, provider, base, keyfp) -> [ts, names]
 
 def _models_fetch_ids(mc):
-    """Full provider id list through the ONE provider door (P1-C/F2 door and
-    P1-H/W body cap preserved). Raises on any transport/HTTP error."""
+    """All model ids of a provider. Raises on any transport/HTTP error."""
     mreq = urllib.request.Request(mc["base"] + "/models", headers=model_headers(mc))
     with _provider_urlopen(mc, mreq, timeout=30) as mresp:
-        mdata = json.loads(_p1h_read(mresp, _P1H_PROVIDER_BODY_CAP, "model list"))  # P1-H/W
+        mdata = json.loads(_p1h_read(mresp, _P1H_PROVIDER_BODY_CAP, "model list"))
     return [m.get("id") for m in (mdata.get("data") or []) if m.get("id")]
 
 def _model_catalog(username, provider=""):
@@ -50,7 +49,8 @@ def _model_catalog(username, provider=""):
                 detail = {401: "the provider did not accept the API key", 403: "the provider refused access",
                           404: "this address has no model list"}.get(e.code, "the provider answered with an error page")
             return None, "upstream HTTP %s: %s" % (e.code, detail), False
-        return None, "could not list models: %s" % e, False
+        why = getattr(e, "reason", e)
+        return None, "no answer from this address: %s" % (getattr(why, "strerror", None) or why), False
     with _model_cat_lock:
         _model_cat[ck] = [now, names]
         if len(_model_cat) > 64:  # tiny hygiene: evict oldest first
@@ -92,7 +92,7 @@ def _model_error_reason(e, cfg):
 def build_model_request(cfg, payload):
     """urllib Request for cfg: OAI-compat gets the user's params merged in;
     Anthropic gets a converted body. The shared file key is NOT consulted
-    here. S4f2: extra_params = the user's custom JSON (reserved keys are
+    here. extra_params = the user's custom JSON (reserved keys are
     filtered at save time and, defensively, again here).
     Raises SpendingLimit when the paying account has reached its limit."""
     _spend_gate(cfg, payload.get("model"))
@@ -217,7 +217,7 @@ def _usage_add(total, use, why, username, cfg, model):
         return
     told = use["in"] if use["cached"] is not None else 0
     try:
-        with sqlite3.connect(DB_PATH) as db:
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("INSERT INTO usage_days VALUES (?,?,?,?,1,?,?,?,?) ON CONFLICT (username, day, provider, model) DO UPDATE SET"
                        " requests=requests+1, input=input+excluded.input, told=told+excluded.told,"
                        " cached=cached+excluded.cached, output=output+excluded.output",
@@ -295,7 +295,7 @@ def _spend_now(payer):
     """{"day", "month": spent so far, "unpriced": models without a price this month} for one paying account."""
     rules, today, out = _spend_rules(payer), _f18_local(_f18_dt.now(), payer).strftime("%Y-%m-%d"), {"day": 0.0, "month": 0.0}
     names, unpriced = _spend_accounts(payer), set()
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.row_factory = sqlite3.Row
         for i in range(0, len(names), 500):
             part = names[i:i + 500]
@@ -352,7 +352,7 @@ def _usage_note(cfg, model, told):
 def _usage_of_chat(conv_id):
     """{"told", "cached"} over all replies of a chat whose provider reports its cache."""
     sums = {"told": 0, "cached": 0}
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         for (raw,) in db.execute("SELECT usage FROM messages WHERE conv_id=? AND usage IS NOT NULL", (conv_id,)):
             try:
                 use = json.loads(raw)
@@ -365,7 +365,7 @@ def _usage_of_chat(conv_id):
 
 def _usage_days(username, days):
     since = (_f18_local(_f18_dt.now(), username) - _f18_td(days=days - 1)).strftime("%Y-%m-%d")
-    with sqlite3.connect(DB_PATH) as db:
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         db.row_factory = sqlite3.Row
         return [dict(r) for r in db.execute(
             "SELECT provider, model, SUM(requests) requests, SUM(input) input, SUM(told) told, SUM(cached) cached,"

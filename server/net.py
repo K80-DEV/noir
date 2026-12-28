@@ -1,24 +1,20 @@
 # Which addresses NOIR may talk to. A part of NOIR: noir.py says how the parts belong together.
 
-# ─── P1-C: round-2 audit remediation helpers (2026-09-22) ───────────────────
-# The round-2 external audit caught what pass-1, AUDIT A, AUDIT B and my own
-# P1-B patch all missed. These helpers back findings F2, F6, F9, F11 and N7;
-# finding-side comments in the patched code name each scar. Do NOT "clean up"
-# a guard below without reading its comment - they are all load-bearing.
-# ─────────────────────────────────────────────────────────────────────────────
+# These guards decide where requests of the server may go. Each one has a comment that says what it
+# stops; read it before you change one.
 
 class _P1cRedirectGuard(urllib.request.HTTPRedirectHandler):
-    """F2: urllib follows redirects by default and only strips content-
+    """Urllib follows redirects by default and only strips content-
     length/content-type between hosts - Authorization rides along, and a
     "public" custom model endpoint can bounce the daemon's next request into
     loopback/LAN/metadata space. web_fetch got DNS pinning; the model path
     carries the API key, so it gets the same respect: non-owner custom
-    endpoints re-run the P1-A wall on every hop, and credentials never cross
+    endpoints re-run the wall on every hop, and credentials never cross
     a host boundary on a redirect - owner included."""
 
     def __init__(self, check=None, same_origin=False):
         self._check = check
-        # P1-H/V (round-6 audit): a configuration-time validator (host
+        # A configuration-time validator (host
         # fence, private-allowed base policy) answers "may this URL be
         # configured", NOT "may this redirect be followed". "HA lives at
         # 192.0.2.50" is legitimate config; "HA just told you to go read
@@ -45,7 +41,7 @@ class _P1cRedirectGuard(urllib.request.HTTPRedirectHandler):
             self, req, fp, code, msg, headers, newurl)
         if newreq is not None:
             try:
-                # P1-D/E (round-3 audit, PROVEN): hostname-only comparison
+                # Hostname-only comparison
                 # KEPT the key across https->http downgrades (plaintext BYOK
                 # on the wire) and across port changes on the same host.
                 # Compare the full origin; strip on ANY difference. Implicit
@@ -55,7 +51,7 @@ class _P1cRedirectGuard(urllib.request.HTTPRedirectHandler):
                 _nn = urllib.parse.urlsplit(newurl)
                 if ((_oo.scheme, (_oo.hostname or "").lower(), _oo.port) !=
                         (_nn.scheme, (_nn.hostname or "").lower(), _nn.port)):
-                    for _h in ("Authorization", "x-api-key", "Cookie"):
+                    for _h in (*_KEY_HEADERS, "Cookie"):
                         try:
                             newreq.remove_header(_h)
                         except Exception:
@@ -63,6 +59,17 @@ class _P1cRedirectGuard(urllib.request.HTTPRedirectHandler):
             except Exception:
                 pass
         return newreq
+
+
+_KEY_HEADERS = ("Authorization", "x-api-key", "x-goog-api-key", "xi-api-key")
+
+
+def _key_would_be_readable(req):
+    """A key that goes over plain HTTP to a public address can be read by everybody on the way."""
+    parts = urllib.parse.urlsplit(req.full_url)
+    if parts.scheme != "http" or not any(req.has_header(h.capitalize()) for h in _KEY_HEADERS):
+        return False
+    return any(ipaddress.ip_address(a.split("%")[0]).is_global for a in _p1j_vet(parts.hostname, parts.port or 80, "any"))
 
 
 def _provider_urlopen(cfg, req, timeout=300):
@@ -73,19 +80,21 @@ def _provider_urlopen(cfg, req, timeout=300):
     plumbing ever explodes, the call fails, it does not go out unguarded."""
     _check = None
     if cfg.get("username") != DAEMON_OWNER:
-        # R10-05: EVERY non-owner door gets the public wall and public DNS
+        # EVERY non-owner door gets the public wall and public DNS
         # pinning - not only "custom". "ollama" takes the same user-typed base
         # and was dialed under the owner's "any" policy, so DNS rebinding or a
         # redirect landed a resident on loopback/LAN. Hosted providers are
         # public, so this costs them nothing.
         _check = _custom_base_blocked
-    # P1-J/H09: pinned connection (owner's intentional local door keeps its
-    # key - policy "any" still vettes internal-RESERVED). The P1-A docstring's
+    # Pinned connection (owner's intentional local door keeps its
+    # key - policy "any" still vettes internal-RESERVED). The docstring's
     # "documented imperfection" line is hereby retired.
     _pol = "any" if _check is None else "public"
+    if _key_would_be_readable(req):
+        raise urllib.error.URLError("this address is on the internet, so your API key needs https:// instead of http://")
     _opener = _p1j_build_opener(_P1cRedirectGuard(_check), _pol)
     return _opener.open(req, timeout=timeout)
-# ── P1-G/S + P1-G/R (round-5 audit): credentialed-call redirect fences ──
+# credentialed-call redirect fences
 # Findings S and R: nine vault-key-carrying calls used bare urlopen; the
 # stock handler forwards Authorization on every hop. Two doors, same class
 # as _provider_urlopen above; every connector and the media POST route
@@ -97,8 +106,8 @@ def _provider_urlopen(cfg, req, timeout=300):
 _P1G_CST_OPENER = None
 def _cst_opener():
     """Shared guarded door for OAuth + static-token connectors.
-    P1-H/V+N2 (round-6 audit): same-origin redirects replace the old reuse
-    of configuration-time posture, and the id(check) cache (note N2 - id()
+    Same-origin redirects replace the old reuse
+    of configuration-time posture, and the id(check) cache (note N2 - id
     recycles after GC) is gone with it. One door, one policy. Vendor hosts
     do not relocate; a vendor endpoint that 302s you off-origin IS the
     attack, not the vendor. The credential strip (below, in the guard)
@@ -106,22 +115,22 @@ def _cst_opener():
     global _P1G_CST_OPENER
     if _P1G_CST_OPENER is None:
         _P1G_CST_OPENER = urllib.request.build_opener(
-            _P1cRedirectGuard(same_origin=True))  # P1-H/V
+            _P1cRedirectGuard(same_origin=True))
     return _P1G_CST_OPENER
 _P1G_F17_OPENER = None
 def _f17_post_opener():
-    """P1-G/R: the media/audio generation POST carries the media key (or
+    """The media/audio generation POST carries the media key (or
     the chat provider key in current mode) - it gets the same per-hop wall
     as the chat provider. The old code fenced the credential-less download
     and left THIS hop bare; finding R, fenced backwards."""
     global _P1G_F17_OPENER
     if _P1G_F17_OPENER is None:
         _P1G_F17_OPENER = _p1j_build_opener(
-            _P1cRedirectGuard(_f17_guard_base), "public")  # P1-J/H09
+            _P1cRedirectGuard(_f17_guard_base), "public")
     return _P1G_F17_OPENER
 
 
-# F11: positive allowlist for the .cairn settings import. Restorable =
+# Positive allowlist for the .cairn settings import. Restorable =
 # non-secret per-user settings: UI prefs, model selection (endpoint choice is
 # fine - keys are not stored here, and the redirect guard fences misuse),
 # public client ids, connector URLs. Everything secret-shaped or daemon-
@@ -141,28 +150,28 @@ _NOIR_SAFE_SETTINGS = frozenset({
     "search_n", "search_provider", "temperature", "theme",
     "timezone", "title_gen", "title_prompt", "tool_notes", "tools_disabled", "top_p", "keep_going",
 })
-# P1-D/B1 (round-3 audit): DESTINATION keys are OFF this list - ha_url,
+# DESTINATION keys are OFF this list - ha_url,
 # opnsense_url, model_custom, model_provider, imagegen_base, audiogen_base,
-# search_custom removed. The F11 reasoning ("keys are not stored here") was
+# search_custom removed. The reasoning ("keys are not stored here") was
 # half right: the keys are not STORED there, they are SENT there on the next
 # call, so a foreign .cairn archive that repointed a destination would
 # receive our vault-sealed or BYOK credentials on the wire. Endpoint choice is
 # a deliberate act in Settings, never a side effect of an import.
-# (search_custom is Mara's addition to the auditor's list: its {{api_key}}
+# (search_custom is the agent's addition to the auditor's list: its {{api_key}}
 # template ships search keys to whatever URL the setting names. nc_url and
 # nc_user left the list as well when Nextcloud was allowed on the internet.)
 
-# F6: a password attempt against a MISSING username must burn the same
+# A password attempt against a MISSING username must burn the same
 # PBKDF2-600k iterations a real row costs - otherwise response time is a
 # username oracle (and free CPU for the attacker, paid by us, on every real
 # username guess). Salt is per-boot random; the derived hash never matters.
 _P1C_DUMMY_SALT = os.urandom(16).hex()
 
-# F7: once-per-owner warning so a held task does not log-spam every minute.
+# Once-per-owner warning so a held task does not log-spam every minute.
 _f18_skip_logged = set()
 
-# N7: sessions used to die only lazily, on access - expired rows for users
-# who never come back piled up forever. Purge piggybacks the F18 loop, hourly.
+# Sessions used to die only lazily, on access - expired rows for users
+# who never come back piled up forever. Purge piggybacks the loop, hourly.
 _p1c_last_purge = [0.0]
 
 
@@ -179,11 +188,11 @@ def _p1c_session_purge():
         db.commit()
         n = cur.rowcount
     if n:
-        log.info("P1-C/N7: purged %d dead session row(s)", n)
+        log.info("purged %d dead session row(s)", n)
     return n
 
 
-_P1C_NET_INSTALLED = False  # P1-D/N6: installing twice would double-wrap
+_P1C_NET_INSTALLED = False  # Installing twice would double-wrap
 def _p1c_install_dispatch_safety():
     """F9 (general): an unhandled exception inside do_GET/do_POST used to die
     in the handler thread with NO response and a dangling connection. Wrap
@@ -193,14 +202,14 @@ def _p1c_install_dispatch_safety():
     close the socket after so nothing hangs. Module-level wrap instead of
     indenting two 600-line methods: smallest patch that cannot miss a branch."""
     global _P1C_NET_INSTALLED
-    if _P1C_NET_INSTALLED:  # P1-D/N6: a second install would nest wrappers
+    if _P1C_NET_INSTALLED:  # A second install would nest wrappers
         return
     _P1C_NET_INSTALLED = True
     def _wrap(_name):
         _orig = getattr(MaraHandler, _name)
 
         def _wrapped(self, _f=_orig, _n=_name):
-            # P1-D/C (round-3 audit, PROVEN): BaseHTTPRequestHandler reuses
+            # BaseHTTPRequestHandler reuses
             # ONE handler instance for every request on a keep-alive
             # connection. _resp_started was set in end_headers and never
             # reset - after the first response the net was DEAD for the rest
@@ -213,7 +222,7 @@ def _p1c_install_dispatch_safety():
             except Exception as _b15_e:
                 try:
                     if isinstance(_b15_e, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
-                        # AUDIT/B15: the peer hung up while we were writing to
+                        # The peer hung up while we were writing to
                         # it (closed tab, phone left wifi, curl ^C). That is
                         # weather, not a crash - it used to be logged as an
                         # "unhandled exception" with a 20-line traceback, which
@@ -228,7 +237,7 @@ def _p1c_install_dispatch_safety():
                     pass
                 if not getattr(self, "_resp_started", False):
                     try:
-                        # P1-D/D1 (round-3 audit): a crash AFTER send_response
+                        # A crash AFTER send_response
                         # but BEFORE end_headers leaves a half-built header
                         # block in _headers_buffer; _json would append a SECOND
                         # status line into it - the F1 shape reintroduced by
@@ -243,11 +252,11 @@ def _p1c_install_dispatch_safety():
         _wrapped.__name__ = _name
         setattr(MaraHandler, _name, _wrapped)
 
-    for _name in ("do_GET", "do_POST", "do_OPTIONS"):  # P1-D/N2: consistency, three-line handler but no exceptions
+    for _name in ("do_GET", "do_POST", "do_OPTIONS"):  # Consistency, three-line handler but no exceptions
         _wrap(_name)
 
 def _family_source(username):
-    """0.6l (K80 S21 design 2026-09-23): a family member's chat traffic rides
+    """0.6l: a family member's chat traffic rides
     the OWNER's BYOK - their requests pay the owner's keys and endpoint so
     their prompts never touch a stranger's provider. Returns
     (settings_username, rides_owner). Any read failure degrades to
@@ -261,7 +270,7 @@ def _family_source(username):
     if u is None:
         return username, False
     if _is_share_principal(username):
-        # S06 (0.6q): a share rides the SHARER's provider + keys (K80:
+        # A share rides the SHARER's provider + keys (the owner:
         # "API calls are the person sharing API and model as well as tiers."
         # Keys are NEVER copied into the share namespace - custody stays
         # in the sharer's write-only rows (same pattern as family above).
@@ -281,16 +290,16 @@ def _family_source(username):
     return DAEMON_OWNER, True
 
 def model_config(username, override=None):
-    """S4e's single resolver: provider + key + model id from per-user settings.
+    """Single resolver: provider + key + model id from per-user settings.
 
     Returns (cfg, err). cfg is None (with an actionable err) when no key is
     configured for the selected provider — the 503 contract.
-    F21: optional per-conversation override {"provider": id, "model": id};
+    Optional per-conversation override {"provider": id, "model": id};
     it changes WHICH provider/model resolves, never where keys come from."""
     src_user, _rides = _family_source(username)
     username = src_user  # 0.6l: a family row resolves provider/base/key/model
                          # as the owner's own settings. The door is then the
-                         # OWNER's door end to end - the P1-A/Q2 custom-base
+                         # OWNER's door end to end - the custom-base
                          # guard stays owner-exempt because the base string is
                          # owner-chosen, not family-chosen. Keys are never
                          # duplicated for this; they live only in the owner's
@@ -298,7 +307,7 @@ def model_config(username, override=None):
     prov = get_setting("model_provider", "featherless", username) or "featherless"
     if prov not in MODEL_PROVIDER_IDS:
         prov = "featherless"
-    # F21: conversation-level override wins over settings. Validated here too
+    # Conversation-level override wins over settings. Validated here too
     # (belt and suspenders - _f21_conv_override validates on READ as well).
     _f21_model = None
     if isinstance(override, dict):
@@ -332,7 +341,7 @@ def model_config(username, override=None):
             return None, ("Custom model endpoint not configured — open Settings, pick Custom, "
                           "and paste the OpenAI-compatible base URL")
         if username != DAEMON_OWNER:
-            # P1-A/Q2 (K80 ruling 2026-09-22): non-owners get public
+            # Non-owners get public
             # endpoints only - see _custom_base_blocked. This now covers the
             # ollama default (loopback) too: the local door stays owner-only.
             _cberr = _custom_base_blocked(base)
@@ -342,7 +351,7 @@ def model_config(username, override=None):
                               "the local-model door belongs to the owner.")
     key = get_setting("model_key_" + prov, "", username) or ""
     if not key and prov in ("custom", "ollama"):
-        # F19/QoL (K80 2026-09-22, shipped 0.6g): local OpenAI-compatible
+        # F19/QoL: local OpenAI-compatible
         # servers (Ollama & friends) ignore Authorization, but the whole
         # header pipeline needs a non-empty value. Owner keeps the local
         # door; non-owners were refused loopback bases upstream anyway.
@@ -353,7 +362,7 @@ def model_config(username, override=None):
         return None, "Model endpoint must be an http(s) URL — that is the only door"
     return {"provider": prov, "name": name, "base": base.rstrip("/"), "key": key,
             "model": _f21_model or get_setting("model", DEFAULT_MODEL, username),
-            "username": username,  # P1-C/F2: the redirect guard needs to know whose door this is
+            "username": username,  # The redirect guard needs to know whose door this is
             "native": native, "rides_owner": _rides}, None
 
 

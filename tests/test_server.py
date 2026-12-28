@@ -51,7 +51,7 @@ class ServerTest(unittest.TestCase):
             db.execute("INSERT INTO messages(%s) VALUES(%s)" % (",".join(row), ",".join("?" * len(row))),
                        tuple(row.values()))
 
-    # --- certificate for the app ---------------------------------------------
+    # certificate for the app ---------------------------------------------
     def test_the_app_gets_the_certificate_that_the_server_uses(self):
         noir, folder = self.noir, Path(self.base.scratch.name)
         cert, key = folder / "fixture.crt", folder / "fixture.key"
@@ -83,7 +83,7 @@ class ServerTest(unittest.TestCase):
             cert.unlink()
             self.assertEqual(self.send("GET", "/api/tls/app.crt")[0], 409)
 
-    # --- backups -------------------------------------------------------------
+    # backups -------------------------------------------------------------
     def fill(self):
         """One chat, sync data and a file in every tree. The upload is above the old limit per file."""
         noir = self.noir
@@ -178,7 +178,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, reply.get("staged")), (200, True), reply)
         self.assertEqual(staged.read_bytes(), data)
 
-    # --- signing in ----------------------------------------------------------
+    # signing in ----------------------------------------------------------
     def test_guessing_from_many_addresses_is_slowed_down_but_locks_nobody_out(self):
         noir = self.noir
         self.addCleanup(noir._RATE_BUCKETS.clear)
@@ -216,7 +216,7 @@ class ServerTest(unittest.TestCase):
         self.assertFalse(noir._login_bucket(SimpleNamespace(headers={"Cookie": known}), "bob")[0].startswith("logindevice"))
         self.base.bob = self.base.login("bob")
 
-    # --- command approval ----------------------------------------------------
+    # command approval ----------------------------------------------------
     def gate(self, conv, turn=None, name="execute_shell", args=None, decide=None, user="owner", cancel=None):
         """Run the gate and answer as [decide] does. Returns the refusal and the request."""
         seen, result = [], []
@@ -396,7 +396,7 @@ class ServerTest(unittest.TestCase):
             def read(self, size=0):
                 return b""
         _, _, follow = self.link("link-hop", "https://open.example/go?to=evil&d=secret")
-        with patch.object(noir, "_validate_and_pin", lambda url: ("open.example", 443, "192.0.2.1")), \
+        with patch.object(noir, "_validate_and_pin", lambda url, inside=(): ("open.example", 443, "192.0.2.1")), \
                 patch.object(noir._PinnedHTTPS, "request", lambda *a, **k: None), patch.object(noir._PinnedHTTPS, "getresponse", lambda c: Reply()):
             answer = noir._tool_web_fetch({"url": "https://open.example/go", "_follow": follow}, "alice")
         self.assertIn("evil.example", answer)
@@ -476,7 +476,7 @@ class ServerTest(unittest.TestCase):
         self.assertNotIn("agora", body.lower())
 
 
-    # --- chat list -----------------------------------------------------------
+    # chat list -----------------------------------------------------------
     @unittest.skipUnless(shutil.which("node"), "needs Node.js")
     def test_scripts_on_the_pages_can_be_read_by_a_browser(self):
         for path, cookie in (("/login", "none=1"), ("/", None), ("/settings", None)):

@@ -4,7 +4,7 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            # SHELLDASH-20261022 (Mara, K80 go): dash is the house shell - say so.
+            # SHELLDASH-20261022: dash is the house shell - say so.
             "name": "execute_shell",
             "description": "Run a command on the NOIR server with /bin/sh (dash, so no bash syntax). For a file with several lines, write_file is safer than a heredoc. background=true starts a job that goes on after this turn and gives its id.",
             "parameters": {
