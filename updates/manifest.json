@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.1/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.1.1/",
   "files": [
     {
-      "bytes": 3241122,
+      "bytes": 3243080,
       "path": "cairn.py",
-      "sha256": "50ba55f6a40a954ed9ddb4eaf42eb3dbe33d4912f3c90b9098f3cd1a38e457ba"
+      "sha256": "cab20e3662747c47829a09b88187604a125467af62f84e1a1d4ea40d395ab9c8"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 54,
-  "notes": "NOIR 0.9.1 - CRITICAL: answers no longer come two or three times. The go-on reminder rule was far too broad since 0.8.7.6; now the AI is reminded once, only for real work or a colon ending. Supersedes 0.9 (faster exports, provider off-switch, backup models for summaries). No table changes. Update both sides, any order. Version 0.9.1, shared with the Android app. Nonce 54.",
-  "released_utc": "2026-12-28T18:53:22Z",
+  "nonce": 55,
+  "notes": "NOIR 0.9.1.1 - bubbles can appear (Android 13+ shortcut publishing fixed), the end-of-turn check card is named Checking for loose ends, and NOIR asks less often: only real work right after I will or Let me counts. No table changes. Update both sides, any order. Version 0.9.1.1, shared with the Android app. Nonce 55.",
+  "released_utc": "2026-12-28T20:00:07Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.1",
-  "sig": "CFibodzPpwmNWOIaOhNE5rhupc1qBzL+jGMy/cfR4Ck+Ap7nwO+0NP0zaX4qH0SbNESPLdMfjIMxaJnbeB0oBQ=="
+  "version": "0.9.1.1",
+  "sig": "An9m54skj+YxyJGsiVu00nURphtg3tb2xwgrttzuwW3eRPpS3yFx9p+LMZ/VoAyok1lBcnR3Vkg1bmJ3Xb4BCg=="
 }
