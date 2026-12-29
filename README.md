@@ -45,6 +45,8 @@ matching [app for Android](https://github.com/K80-DEV/NOIR-Mobile).
 - **Imports** from Agora, Kai, Kate (Alexandria), ChatGPT and Claude
 - **Signing in** with a passkey or a second step
 - **Group chats** with other people and their AIs, encrypted between the servers and phones
+- **Profiles**: tell your agent who you are, how you write and who matters to you, and choose how it signs what it sends for you, for everything or for one address, app or person
+- **Phone assistant chats** in a list of their own, so that they do not fill yours
 - **Many connections**: mail, calendars, files, Home Assistant, OPNsense, GitHub, Vaultwarden and more
 - **Web MCP**: connect Model Context Protocol servers over Streamable HTTP or
   SSE, per-user and per-tool access control

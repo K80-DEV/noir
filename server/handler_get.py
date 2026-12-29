@@ -28,6 +28,12 @@ class _GetRoutes:
                 return
             self._html(200, WEB_UI_TRANSLATE)
             return
+        if path == "/profile":
+            if not self._auth_user():
+                self._redirect_login()
+                return
+            self._html(200, WEB_UI_PROFILE)
+            return
         if path == "/notebook":
             if not self._auth_user():
                 self._redirect_login()
@@ -233,6 +239,14 @@ class _GetRoutes:
             u = self._need_user()
             if u:
                 self._json(200, _sv_view(u["username"]))
+        elif path == "/api/chat-kinds":
+            u = self._need_user()
+            if u:
+                _ck_api(self, u["username"])
+        elif path == "/api/profile":
+            u = self._need_user()
+            if u:
+                _pf_api(self, u["username"])
         elif path == "/api/notebook":
             u = self._need_user()
             if u:
@@ -379,8 +393,10 @@ class _GetRoutes:
                     db.create_function("lower_all", 1, lambda title: (title or "New chat").lower())
                     where += " AND instr(lower_all(title), ?)"
                     values.append(query["q"].strip().lower()[:200])
+                where += _ck_sql(query.get("kind"), "conversations")
                 rows = db.execute(
-                    "SELECT id, title, created_at, updated_at, model_override"
+                    "SELECT id, title, created_at, updated_at, model_override, EXISTS (SELECT 1 FROM chat_kinds k"
+                    " WHERE k.user_id=conversations.user_id AND k.conv_id=conversations.id AND k.assistant=1) AS assistant"
                     " FROM conversations WHERE " + where +
                     " ORDER BY updated_at DESC, id LIMIT ? OFFSET ?", (*values, limit, offset)).fetchall()
                 self._json(200, [dict(r) for r in rows])

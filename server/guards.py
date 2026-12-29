@@ -561,7 +561,7 @@ COMMAND_TOOLS = frozenset(("execute_shell", "write_file", "edit_file", "create_t
 # Tools whose results come from this instance. Any other tool, also a new one, counts as outside.
 _INSIDE_TOOLS = COMMAND_TOOLS | frozenset((
     "read_file", "glob_files", "grep_files", "list_shell_jobs", "get_shell_job", "wait_for_job",
-    "stop_shell_job", "memory", "list_conversations", "list_tasks", "delete_task", "start_loop",
+    "stop_shell_job", "memory", "profile", "list_conversations", "list_tasks", "delete_task", "start_loop",
     "stop_loop", "list_loops", "long_task", "list_skill_files", "read_skill_file", "delete_skill_file",
     "generate_image", "generate_speech", "send_file", "vault_list", "google_connect", "ms_connect",   # the last five are in old chats
     "github_connect", "ha_connect", "opnsense_connect"))
@@ -613,7 +613,7 @@ def _approval_visible(u, item):
     """The owner decides everything; an admin also decides commands from their own chats."""
     if u["status"] != "active":
         return False
-    if item["tool"] in ("web_fetch", "connector"):   # nobody else's business
+    if item["tool"] in ("web_fetch", "connector", "profile"):   # nobody else's business
         return item["user"] == u["username"]
     return u["role"] == "owner" or (u["role"] == "admin" and item["tool"] in COMMAND_TOOLS
                                     and item["user"] == u["username"])

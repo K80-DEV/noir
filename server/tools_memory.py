@@ -945,20 +945,20 @@ def _embed_fill(username):
         if again:
             _embed_fill(username)
     threading.Thread(target=run, name="embed-" + username, daemon=True).start()
-def _semantic_recall(username, q, limit, conv_id=None):
+def _semantic_recall(username, q, limit, conv_id=None, kind=None):
     # Returns None to signal "fall back to keyword", a list (possibly empty)
     # of formatted lines when semantic answered. Guest/visit scoping mirrors
     # the keyword path exactly (fail closed, server-side).
     conf = _embed_conf(username)
     if not conf:
         return None
-    _gf11 = ""
+    _gf11 = _ck_sql(kind)
     _ga11 = ()
     if _is_share_principal(username) and not _share_history_allowed(username):
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             crow = db.execute("SELECT guest_id FROM conversations WHERE id=?",
                               (conv_id or "",)).fetchone()
-        _gf11 = " AND c.guest_id = ? "
+        _gf11 += " AND c.guest_id = ? "
         _ga11 = (crow[0] if crow and crow[0] is not None else "__sealed__",)
     try:
         top = _vec_pending(username, conf, EMBED_TOPUP_BATCH)
@@ -1011,6 +1011,16 @@ def _semantic_recall(username, q, limit, conv_id=None):
 def _tool_recall(args: dict, username=None, conv_id=None) -> str:
     if not username:
         return "Error: no user context for recall."
+    return _ck_grouped(args, username, conv_id, lambda kind: _recall_in(args, username, conv_id, kind))
+
+
+def _recall_in(args, username, conv_id, kind):
+    """Searches one kind of chat, or every chat without one. Returns the answer and whether there was something."""
+    text = _recall_text(args, username, conv_id, kind)
+    return text, text.startswith("Recall")
+
+
+def _recall_text(args, username, conv_id, kind):
     q = (args.get("query") or "").strip()
     if not q or len(q) > 200:
         return "Error: query must be 1-200 characters."
@@ -1022,7 +1032,7 @@ def _tool_recall(args: dict, username=None, conv_id=None) -> str:
     # None and falls through to the keyword FTS path below, untouched.
     if (get_setting("conv_search", "keyword", username) or "keyword") == "semantic" \
             and not _is_share_principal(username):
-        _sl11 = _semantic_recall(username, q, limit, conv_id=conv_id)
+        _sl11 = _semantic_recall(username, q, limit, conv_id=conv_id, kind=kind)
         if _sl11 is not None:
             if not _sl11:
                 return ("No semantic matches for %r in your embedded "
@@ -1030,7 +1040,7 @@ def _tool_recall(args: dict, username=None, conv_id=None) -> str:
                         "the cache in Settings)." % q)
             return ("Recall (semantic): %d match(es) for %r "
                     "(closest first):" % (len(_sl11), q)) + chr(10) + chr(10).join(_sl11)
-    _gf03 = ""
+    _gf03 = _ck_sql(kind)
     _ga03 = ()
     if _is_share_principal(username) and not _share_history_allowed(username):
         # History off => recall searches ONLY this visit's
@@ -1040,7 +1050,7 @@ def _tool_recall(args: dict, username=None, conv_id=None) -> str:
         with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             crow = db.execute("SELECT guest_id FROM conversations WHERE id=?",
                               (conv_id or "",)).fetchone()
-        _gf03 = " AND c.guest_id = ? "
+        _gf03 += " AND c.guest_id = ? "
         _ga03 = (crow[0] if crow and crow[0] is not None else "__sealed__",)
     with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         try:

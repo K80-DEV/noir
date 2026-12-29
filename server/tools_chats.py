@@ -26,11 +26,15 @@ def _page_offset(raw):
     except (TypeError, ValueError):
         off = 0
     return max(0, off)
-def _tool_list_conversations(args: dict, username=None) -> str:
+def _tool_list_conversations(args: dict, username=None, conv_id=None) -> str:
     if not username:
         return "Error: no user context for list_conversations."
     if _is_share_principal(username):
         return "Error: conversation browsing is not available on share clones."
+    return _ck_grouped(args, username, conv_id, lambda kind: _list_chats(args, username, kind))
+
+
+def _list_chats(args, username, kind):
     order = str(args.get("order") or "desc").strip().lower()
     desc = 0 if order == "asc" else 1
     try:
@@ -39,14 +43,14 @@ def _tool_list_conversations(args: dict, username=None) -> str:
         limit = LISTCONV_DEFAULT_LIMIT
     offset = _page_offset(args.get("offset"))
     with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
-        total = db.execute("SELECT count(*) FROM conversations WHERE user_id=?",
+        total = db.execute("SELECT count(*) FROM conversations c WHERE c.user_id=?" + _ck_sql(kind),
                            (username,)).fetchone()[0]
         rows = db.execute(
-            "SELECT id, title, updated_at FROM conversations WHERE user_id=? "
-            "ORDER BY updated_at %s, id LIMIT ? OFFSET ?" % ("DESC" if desc else "ASC"),
+            "SELECT c.id, c.title, c.updated_at FROM conversations c WHERE c.user_id=?" + _ck_sql(kind) +
+            " ORDER BY c.updated_at %s, c.id LIMIT ? OFFSET ?" % ("DESC" if desc else "ASC"),
             (username, limit, offset)).fetchall()
     if not rows:
-        return "Conversations: %d total - nothing to show at offset %d." % (total, offset)
+        return "Conversations: %d total - nothing to show at offset %d." % (total, offset), bool(total)
     lines = ["Conversations: %d total, showing %d-%d (%s):" % (
         total, offset + 1, offset + len(rows),
         "newest first" if desc else "oldest first")]
@@ -55,7 +59,9 @@ def _tool_list_conversations(args: dict, username=None) -> str:
         lines.append("%d. [%s] %r id=%s" % (offset + i, when, (title or "New chat")[:80], cid))
     lines.append("has_more=%s - read the full exchange with read_conversation(conversation_id=...)."
                  % ("yes" if offset + len(rows) < total else "no"))
-    return "\n".join(lines)
+    return "\n".join(lines), True
+
+
 def _tool_read_conversation(args: dict, username=None) -> str:
     if not username:
         return "Error: no user context for read_conversation."

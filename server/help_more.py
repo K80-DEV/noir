@@ -348,3 +348,15 @@ passkeys and signs out all devices. The password stays.</li>
 someone inside the server.</li>
 </ul>
 """
+
+
+HELP_INDEX.append(("profile", "Profiles", "who you are, who your agent is, and the people around you"))
+HELP_BODIES["profile"] = """
+<p>Open <b>Profiles</b> in the menu of the chat, or in the settings of the app. Both show the same, and the newest change wins, field by field. Every field is optional.</p>
+<h2>What it is for</h2>
+<p>Your agent knows what to call you, which pronouns are right and who the people around you are. It is told never to guess pronouns from a name: if they are not set, it uses the name or they/them. The writing style and your own examples are there for messages it writes for you.</p>
+<h2>Changing it by asking</h2>
+<p>Say for example "add Sam, my brother", "I start at 9 now" or "undo that". Your agent saves it with the tool <b>profile</b> and tells you what it saved. If the chat has read a web page, mail or file, NOIR asks you first, because such a text could ask for the change instead of you.</p>
+<h2>Who gets to see it</h2>
+<p>It belongs to your account. Other people on this server, guests and group chats do not get it. The model that you chat with gets your name, pronouns, languages, working hours and notes in every chat, and a person from your list once you name them. The rest is only read when your agent needs it. If that model is an online service, this goes to that service, like the chat itself.</p>
+"""

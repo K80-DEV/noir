@@ -45,8 +45,10 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
             return _tool_recall(args, username, conv_id=conv_id)
         elif name == "look_back":
             return _tool_look_back(args, username, conv_id=conv_id)
+        elif name == "profile":
+            return _tool_profile(args, username)
         elif name == "list_conversations":
-            return _tool_list_conversations(args, username)
+            return _tool_list_conversations(args, username, conv_id)
         elif name == "read_conversation":
             return _tool_read_conversation(args, username)
         elif name in _cx_tool_names(username):

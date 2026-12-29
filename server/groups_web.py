@@ -397,4 +397,5 @@ LOG_CATALOG["group.join"] = ("basic", "info", "Somebody joined a group chat else
 LOG_CATALOG["group.allowed"] = ("basic", "info", "An AI was allowed something for a time in a group chat", "kind, minutes")
 LOG_CATALOG["group.tool"] = ("verbose", "info", "An AI used a tool in a group chat, with the approval of its user", "tool, kind")
 WEB_UI_GROUPS = _web("groups.html", HELP_CSS=HELP_CSS)
+WEB_UI_PROFILE = _web("profile.html", HELP_CSS=HELP_CSS)
 # end of group chats ---

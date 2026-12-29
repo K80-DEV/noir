@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="neon"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/noir/">
+<title>NOIR // Profiles</title>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("cairn-theme")||"neon";}catch(e){}</script>
+@@HELP_CSS@@<style>
+header{display:flex;gap:12px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);z-index:3}
+header a{color:var(--dim);text-decoration:none;font-size:14px}header b{flex:1}#say{color:var(--dim);font-size:13px}#say.bad{color:#ff5c6c}
+main{max-width:760px;margin:0 auto;padding:16px 16px 60px}h2{margin:0 0 4px;font-size:18px}
+section{border:1px solid var(--border);border-radius:14px;padding:16px;margin:14px 0;background:var(--surface)}
+button,select,input,textarea{background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px 12px;font:inherit;font-size:16px;min-height:44px}
+input,textarea,select{width:100%;box-sizing:border-box}textarea{resize:vertical;line-height:1.45}button{cursor:pointer;font-size:14px}
+button.main{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}button.bad{border-color:#ff5c6c;color:#ff5c6c}
+:is(button,input,textarea,select,summary,a):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+label.f{display:block;margin:14px 0 0;font-size:14px}label.f small,.hint{display:block;color:var(--dim);font-size:13px;margin:2px 0 6px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}@media(max-width:560px){.two{grid-template-columns:1fr}}
+details{border-top:1px solid var(--border);padding:12px 0}summary{cursor:pointer;min-height:28px;overflow-wrap:anywhere}summary small{color:var(--dim);margin-left:8px}
+.row{display:flex;gap:8px;margin:14px 0 0;flex-wrap:wrap}.row input{flex:1;min-width:180px}
+</style></head><body><header><a href=".">&larr; Chat</a><b>Profiles</b><span id="say" role="status"></span></header>
+<main hidden><p class="hint">Everything here is optional and is saved as you type. The app and this page show the same. Your agent can also change it when you ask, for example "add Sam, my brother". <a href="help/profile">How it works</a></p>
+<section><h2>Your agent</h2><div id="agent"></div><p class="hint">The face and the voice are in <a href="settings">Settings</a>.</p></section>
+<section><h2>You</h2><div id="user"></div></section>
+<section><h2>Messages sent for you</h2><p class="hint">How your agent signs and writes what it sends for you. The narrowest rule wins: a person, then the address it goes out from, then the app, then all. You can also just say it, for example "sign with my name only when you send from this address".</p>
+<div id="rules"></div><div class="row"><select id="ruleKind" aria-label="What the new rule is for" style="flex:1;min-width:140px"><option value="app">An app</option><option value="account">An address I send from</option><option value="contact">A person</option></select><input id="ruleFor" maxlength="120" aria-label="Name or address"><button class="main" id="ruleAdd">Add</button></div>
+<h2 style="margin-top:22px;font-size:16px">Your own sign-offs</h2><p class="hint">[Agent] and [Name] are filled in.</p><div id="signs"></div><div class="row"><button id="signAdd">Add a sign-off</button></div></section>
+<section><h2>Important people</h2><p class="hint">Who is who, so that your agent does not have to guess. Someone from this list is only mentioned to the model when you name them, or when your agent looks them up.</p><div id="people"></div>
+<div class="row"><input id="newName" maxlength="80" placeholder="Name" aria-label="Name of the new person"><button class="main" id="add">Add</button></div></section></main>
+<script>
+const $=i=>document.getElementById(i);let F={};const waiting={};let timer=0,busy=null;
+const PRONOUNS=[['','Not set'],['she/her','she/her'],['he/him','he/him'],['they/them','they/them'],['any pronouns','any'],['*','Something else…']];
+const AGENT=[['agent.name','Name','',32],['agent.pronouns','Pronouns','',60],['agent.personality','Personality','How your agent talks and behaves. Your instructions in the settings stay as they are.',8000]];
+const USER=[['user.name','Name','',60],['user.call','What your agent calls you','Several names? Separate them with commas. Empty: your name',200],['user.pronouns','Pronouns','',60],['user.languages','Languages','',200],['user.zone','Time zone','',64],['user.hours','Working hours','For example Mon to Fri, 9 to 5',300],['user.style','Writing style','How you write, for example short, friendly, no emojis at work',4000],['user.examples','Messages that you wrote','A few of your own, so that replies sound like you',12000],['user.notes','Notes','Anything else your agent should always know. It reads this in every chat.',8000]];
+const PERSON=[['name','Name','',80],['nicknames','Also called','Separate with commas',200],['who','Who they are to you','For example sister, boss, doctor',120],['pronouns','Pronouns','',60],['notes','Notes','',2000]];
+function el(t,c,x){const e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function say(t,bad){$('say').textContent=t;$('say').className=bad?'bad':''}
+const val=k=>F[k]&&F[k].v;
+async function api(b){const r=await fetch('api/profile',b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});if(r.status===401){location.href='login';throw Error('')}const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'NOIR did not answer. Try again.');return d.fields}
+function put(k,v){waiting[k]=v;say('…');clearTimeout(timer);timer=setTimeout(send,700)}
+async function send(){clearTimeout(timer);if(busy)await busy;const b=Object.assign({},waiting);if(!Object.keys(b).length)return;for(const k in b)delete waiting[k];
+ busy=api({change:b}).then(f=>{F=f;if(!Object.keys(waiting).length)say('Saved')},e=>{for(const k in b)if(!(k in waiting))waiting[k]=b[k];say(e.message,true)});await busy;busy=null}
+function field(name,label,hint,max,value,change){const l=el('label','f',label);if(hint)l.append(el('small','',hint));
+ if(name.endsWith('pronouns')){const s=el('select'),own=el('input');for(const [v,t] of PRONOUNS){const o=el('option','',t);o.value=v;s.append(o)}
+  const known=PRONOUNS.some(p=>p[0]===value&&value!=='*');s.value=known?value:'*';own.value=known?'':value;own.maxLength=max;own.hidden=known;own.placeholder='Your own words';own.setAttribute('aria-label','Pronouns in your own words');own.style.marginTop='6px';
+  s.onchange=()=>{own.hidden=s.value!=='*';if(s.value==='*'){own.focus();change(own.value)}else change(s.value)};own.oninput=()=>change(own.value);const w=el('div');w.append(l);l.append(s);w.append(own);return w}
+ const long=max>1000,i=el(long?'textarea':'input');i.value=value;i.maxLength=max;if(long)i.rows=Math.min(12,Math.max(3,value.split('\n').length+1));i.oninput=()=>change(i.value);
+ if(name==='user.zone'){const d=el('datalist');d.id='zones';for(const z of (Intl.supportedValuesOf?Intl.supportedValuesOf('timeZone'):[])){const o=el('option');o.value=z;d.append(o)}i.setAttribute('list','zones');i.placeholder=Intl.DateTimeFormat().resolvedOptions().timeZone||'';l.append(d)}
+ l.append(i);return l}
+function form(box,list){box.textContent='';for(const [k,t,h,m] of list)box.append(field(k,t,h,m,val(k)||'',v=>{if(k==='agent.name'&&!v.trim()){say('Your agent needs a name.',true);return}put(k,v)}))}
+function people(open){const box=$('people');box.textContent='';const all=Object.keys(F).filter(k=>k.startsWith('person.')&&val(k)).sort((a,b)=>val(a).name.localeCompare(val(b).name));
+ for(const k of all){const p=Object.assign({},val(k)),d=el('details'),s=el('summary','',p.name),w=el('small','',[p.who,p.pronouns].filter(Boolean).join(', '));s.append(w);d.append(s);d.open=k===open;
+  for(const [n,t,h,m] of PERSON)d.append(field(n,t,h,m,p[n]||'',v=>{p[n]=v;if(!p.name.trim()){say('A person needs a name.',true);return}s.firstChild.textContent=p.name;w.textContent=[p.who,p.pronouns].filter(Boolean).join(', ');put(k,p)}));
+  const r=el('div','row'),x=el('button','bad','Delete');let sure=false;x.onclick=async()=>{if(!sure){sure=true;x.textContent='Delete '+p.name+'?';setTimeout(()=>{sure=false;x.textContent='Delete'},4000);return}waiting[k]=null;await send();people()};r.append(x);d.append(r);box.append(d)}
+ if(!all.length)box.append(el('p','hint','Nobody yet.'))}
+const LINE='Sent via NOIR, my personal AI assistant',SIGNS=[['line',LINE],['both',LINE+' / - [Agent] for [Name]'],['name','- [Agent] for [Name]'],['none','No sign-off']],APPS={text:'sms',texts:'sms',mail:'email','e-mail':'email',emails:'email'};
+const uid=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+function remove(name,go){const x=el('button','bad','Delete');let sure=false;x.type='button';x.onclick=()=>{if(sure)return go();sure=true;x.textContent='Delete '+name+'?';setTimeout(()=>{sure=false;x.textContent='Delete'},4000)};return x}
+function sending(open){const box=$('rules'),was=box.querySelector('details[open]');open=open||was&&was.dataset.k;box.textContent='';const own=Object.keys(F).filter(k=>k.startsWith('sign.')&&val(k)).sort();
+ const all=['send.all'].concat(Object.keys(F).filter(k=>k.startsWith('send.')&&k!=='send.all'&&val(k)).sort());
+ for(const k of all){const r=Object.assign({},val(k)),every=k==='send.all',t=k.slice(k.indexOf(':')+1),d=el('details'),s=el('summary','',every?'All messages':t),w=el('small');
+  const store=()=>{const v={};if(r.sign)v.sign=r.sign;if(r.style&&r.style.trim())v.style=r.style;put(k,Object.keys(v).length?v:null);tell()};
+  const tell=()=>{const x=r.sign||(every?'both':'');const n=SIGNS.find(p=>p[0]===x);w.textContent=n?n[1]:x?(val(x)||'').split('\n').join(' / '):'signed as usual'};tell();
+  s.append(w);d.append(s);d.open=k===open;d.dataset.k=k;const l=el('label','f','Sign-off'),c=el('select');
+  for(const [v,n] of (every?[]:[['','Same as for all']]).concat(SIGNS,own.map(i=>[i,val(i).split('\n').join(' / ')]))){const o=el('option','',n);o.value=v;c.append(o)}
+  c.value=r.sign||(every?'both':'');c.onchange=()=>{r.sign=c.value;store()};l.append(c);d.append(l,field('style','How to write there','For example warmer, or without emojis',1000,r.style||'',v=>{r.style=v;store()}));
+  if(!every){const b=el('div','row');b.append(remove(t,async()=>{waiting[k]=null;await send();sending()}));d.append(b)}box.append(d)}
+ const list=$('signs');list.textContent='';for(const k of own){const a=el('textarea');a.rows=3;a.maxLength=500;a.value=val(k);a.setAttribute('aria-label','Sign-off');a.style.marginTop='10px';a.oninput=()=>{if(a.value.trim())put(k,a.value)};a.onchange=async()=>{await send();sending()};
+  const b=el('div','row');b.append(remove('it',async()=>{waiting[k]=null;await send();sending()}));list.append(a,b)}}
+$('ruleAdd').onclick=async()=>{const kind=$('ruleKind').value;let t=$('ruleFor').value.trim().toLowerCase().split(/\s+/).join(' ');if(!t)return $('ruleFor').focus();if(kind==='app')t=APPS[t]||t;const k='send.'+kind+':'+t;if(!val(k)){waiting[k]={sign:kind==='contact'?'name':'both'};await send()}if(val(k)){$('ruleFor').value='';sending(k)}};
+$('ruleFor').onkeydown=e=>{if(e.key==='Enter')$('ruleAdd').click()};
+$('signAdd').onclick=async()=>{const k='sign.'+uid();waiting[k]='Best,\n[Name]';await send();sending();const a=$('signs').querySelectorAll('textarea');if(a.length)a[a.length-1].focus()};
+$('add').onclick=async()=>{const n=$('newName').value.trim();if(!n)return $('newName').focus();const k='person.'+Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');waiting[k]={name:n};await send();if(val(k)){$('newName').value='';people(k)}};
+$('newName').onkeydown=e=>{if(e.key==='Enter')$('add').click()};
+addEventListener('pagehide',()=>{if(Object.keys(waiting).length)fetch('api/profile',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({change:waiting})})});
+api().then(f=>{F=f;form($('agent'),AGENT);form($('user'),USER);sending();people();document.querySelector('main').hidden=false},e=>say(e.message,true));
+</script></body></html>

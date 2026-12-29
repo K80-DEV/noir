@@ -53,7 +53,7 @@ class Strangers(unittest.TestCase):
     def test_pages_run_only_their_own_scripts(self):
         owner = self.login("owner")
         for path, cookie in (("/login", None), ("/signup", None), ("/help", None), ("/", owner), ("/settings", owner), ("/shares", owner), ("/groups", owner),
-                             ("/meetings", owner), ("/translate", owner), ("/notebook", owner), ("/vault-key", owner), ("/update/console", owner)):
+                             ("/meetings", owner), ("/translate", owner), ("/notebook", owner), ("/profile", owner), ("/vault-key", owner), ("/update/console", owner)):
             status, text, policy = self.page(path, cookie)
             self.assertEqual(200, status, path)
             allowed = re.search(r"script-src ([^;]*);", policy)[1]

@@ -80,4 +80,5 @@ A release is still one file. How to make it: INSTALL.md, "Publishing a release".
 | `meetings_run.py` | Meetings: listening and writing |
 | `meetings_web.py` | Meetings: worker, models and page |
 | `own_server.py` | Test and reading ahead for a server of one's own |
+| `profiles.py` | Who the user, the agent and the people around them are |
 | `translator.py` | Speech and the live translator |

@@ -850,6 +850,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                         refusal = _command_gate(tc["name"], _r10_args, username, conv_id, approval_turn, cancel, send_event)
                     if gate is None and username and tc["name"] in _cx_tool_names(username):
                         refusal = _cx_gate(tc["name"], _r10_args, username, conv_id, approval_turn, cancel, send_event)
+                    if gate is None and tc["name"] == "profile":
+                        refusal = _profile_gate("profile", _r10_args, username, conv_id, approval_turn, cancel, send_event)
                     if gate is None and tc["name"] == "web_fetch":
                         refusal = _link_gate(_r10_args, username, conv_id, messages, approval_turn, cancel, send_event)
                     if cancel is not None and cancel.is_set():

@@ -348,7 +348,11 @@ button.drawer-new:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.po
 .side-tabs button:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){flex:1;background:none;border:0;border-radius:8px;color:var(--dim);font-size:13.5px;font-weight:500;min-height:34px;padding:0}
 .side-tabs button[aria-selected=true]:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:var(--surface);color:var(--text)}
 .face-pane{display:none;flex:1;min-height:0;flex-direction:column;align-items:center;justify-content:center;padding:10px;color:var(--accent)}
-.drawer.faced .face-pane{display:flex}.drawer.faced :is(.conv-find,#convList,#msgResults){display:none!important}
+.drawer.faced .face-pane{display:flex}.drawer.faced :is(.conv-find,.conv-tools,#convList,#msgResults){display:none!important}
+.conv-tools{display:flex;gap:8px;align-items:center;padding:0 12px 6px;font-size:12.5px;color:var(--dim)}.conv-tools[hidden],.conv-tools [hidden]{display:none}
+.conv-tools button:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border:0;color:var(--accent);font:inherit;padding:4px 0;min-height:32px;cursor:pointer}
+.conv-tools label{margin-left:auto}.conv-tools select{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:3px 4px}
+.conv-item .conv-pick{width:18px;height:18px;margin:0 8px 0 0;flex:none;accent-color:var(--accent)}.conv-kind{font-size:11px;color:var(--dim);flex:none}
 #faceBox{width:100%;max-width:340px}#faceBox svg{width:100%;height:auto;max-height:46vh;filter:drop-shadow(0 0 7px var(--glow))}
 #faceBox path{fill:none;stroke:currentColor;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}#faceBox .chee{stroke:var(--accent2);stroke-width:7}#faceBox .tear{fill:currentColor;stroke-width:1}#faceBox text{fill:var(--accent2);font-size:24px}
 #faceName{color:var(--dim);font-size:13px;margin:8px 0 0}
@@ -444,12 +448,15 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
     <button id="sideOff" class="icon-btn" title="Hide the chat list" aria-label="Hide the chat list"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16M16 10l-2 2 2 2"/></svg></button>
   </div>
   <button id="newChatBtn" class="drawer-new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New chat</button>
-  <div class="side-tabs" role="tablist"><button id="tabChats" role="tab" aria-selected="true">Chats</button><button id="tabFace" role="tab" aria-selected="false">Face</button></div>
+  <div class="side-tabs" role="tablist"><button id="tabChats" role="tab" aria-selected="true">Chats</button><button id="tabAssist" role="tab" aria-selected="false" hidden>Assistant</button><button id="tabFace" role="tab" aria-selected="false">Face</button></div>
   <div class="face-pane"><div id="faceBox"></div><p id="faceName"></p></div>
   <div class="conv-find" style="padding:0 10px 6px"><input id="convFilter" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off"></div>
+  <div id="convTools" class="conv-tools" hidden><button id="pickBtn" type="button">Select</button><button id="pickMove" type="button" hidden></button>
+    <label id="keepBox" hidden>Delete after <select id="keepDays"><option value="0">never</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option></select></label></div>
   <div id="convList" class="conv-list"></div>
   <div id="msgResults" style="display:none"></div>
   <nav class="drawer-links" aria-label="More">
+    <a href="profile"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c0-4 3.3-6.4 7.5-6.4s7.5 2.4 7.5 6.4"/></svg>Profiles</a>
     <a href="groups"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3 19c0-3.3 2.7-5.4 6-5.4s6 2.1 6 5.4M16 6.2a3 3 0 0 1 0 5.7M17.5 14.2c2.1.7 3.5 2.4 3.5 4.8"/></svg>Group chats</a>
     <a href="meetings"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>Meetings</a>
     <a href="translate"><svg viewBox="0 0 24 24"><path d="M3 6h10M8 4v2M11 6c-.8 4-3.6 7-7.5 8.6M5 9c1.4 2.6 3.8 4.6 6.6 5.6M12 20l4.5-10L21 20M13.6 16.5h5.8"/></svg>Translator</a>
@@ -528,6 +535,7 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
   <button class="pop-item" id="renameBtn">Rename this chat</button>
   <button id="cmSearch" class="pop-item">Search in this chat</button>
   <button id="cmSys" class="pop-item">Instructions for this chat</button>
+  <button id="cmKind" class="pop-item" hidden></button>
   <button id="cmFork" class="pop-item">Duplicate this chat</button>
   <button id="cmLong" class="pop-item" title="a long task, step by step, also while you are away">Work until it is done</button>
   <button id="cmLoop" class="pop-item" title="Send the same message again and again, with a pause in between">Repeat a message</button>
@@ -559,7 +567,8 @@ const menuBtn = $('menuBtn'), drawer = $('drawer'), backdrop = $('backdrop');
 const convList = $('convList'), newChatBtn = $('newChatBtn');
 /* Drawer title filter (client-side; scheduled Tasks live in Settings). */
 var msgResTimer = null, msgResSeq = 0;
-let convQuery = '', convLimit = 100, convSeq = 0;
+let convQuery = '', convLimit = 100, convSeq = 0, convKind = 'chats', picked = null;
+const convKinds = new Map();
 let convFilterTimer = null;
 $('convFilter').addEventListener('input', function () {
   convQuery = String(this.value || '').trim().toLowerCase();
@@ -898,13 +907,44 @@ function faceDraw(ms) {
   requestAnimationFrame(faceDraw);
 }
 function sideTab(which, chosen) {
-  const f = which === 'face'; $('drawer').classList.toggle('faced', f); $('tabChats').setAttribute('aria-selected', !f); $('tabFace').setAttribute('aria-selected', f);
-  if (f) faceKnown();
+  const f = which === 'face', kind = which === 'assistant' ? 'assistant' : 'chats'; $('drawer').classList.toggle('faced', f); $('tabChats').setAttribute('aria-selected', which === 'chats'); $('tabAssist').setAttribute('aria-selected', which === 'assistant'); $('tabFace').setAttribute('aria-selected', f);
+  if (f) faceKnown(); else if (kind !== convKind) { convKind = kind; convLimit = 100; pickEnd(); loadConversations(); }
   if (f && !face.on) { $('faceBox').textContent = ''; faceMake($('faceBox')); } else if (!f) face.on = false;
-  if (chosen) { try { localStorage.setItem('cairn-side-tab', which); } catch (e) {}
+  if (chosen) { try { localStorage.setItem('cairn-side-tab', f ? 'face' : 'chats'); } catch (e) {}
     if (f) fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ web_face: true }) }).catch(() => {}); }
 }
-$('tabChats').addEventListener('click', () => sideTab('chats', true)); $('tabFace').addEventListener('click', () => sideTab('face', true));
+$('tabChats').addEventListener('click', () => sideTab('chats', true)); $('tabFace').addEventListener('click', () => sideTab('face', true)); $('tabAssist').addEventListener('click', () => sideTab('assistant', true));
+
+/* ── the chats of the assistant ── */
+/* Quick questions to the phone's assistant have a list of their own. The tab is there once there is such a chat. */
+async function kindSend(body) {
+  try {
+    const r = await fetch('api/chat-kinds', body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+    const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status);
+    if (j.count) $('tabAssist').hidden = false;
+    $('keepDays').value = String(j.days); return j;
+  } catch (e) { if (body) flashNote('That did not work: ' + e.message); return null; }
+}
+function kindOther() { return convKind === 'assistant' ? 'Chats' : 'Assistant'; }
+function pickShow() {
+  $('pickBtn').textContent = picked ? 'Cancel' : 'Select';
+  $('pickMove').hidden = !picked || !picked.size; $('keepBox').hidden = !!picked || convKind !== 'assistant';
+  $('pickMove').textContent = picked && picked.size ? 'Move ' + picked.size + ' to ' + kindOther() : '';
+}
+function pickEnd() { picked = null; pickShow(); }
+async function kindMove(ids, assistant) {
+  const done = await kindSend({ ids: ids, assistant: assistant });
+  if (done) { flashNote((done.moved === 1 ? '1 chat is' : done.moved + ' chats are') + ' now in ' + (assistant ? 'Assistant' : 'Chats')); pickEnd(); await loadConversations(); }
+}
+$('pickBtn').addEventListener('click', () => { picked = picked ? null : new Set(); pickShow(); loadConversations(); });
+$('pickMove').addEventListener('click', () => { if (picked && picked.size) kindMove([...picked], convKind !== 'assistant'); });
+$('keepDays').addEventListener('change', async () => {
+  const s = $('keepDays');
+  if (s.value !== '0' && !confirm('Delete assistant chats on their own once they were not used for ' + s.options[s.selectedIndex].text + '? This counts for the app as well and cannot be undone. Chats that you moved to Chats stay.')) { await kindSend(); return; }
+  await kindSend({ days: Number(s.value) }); loadConversations();
+});
+$('cmKind').addEventListener('click', () => { exportPop.hidden = true; if (currentConv) kindMove([currentConv], convKinds.get(currentConv) !== 1); });
+kindSend().then(pickShow);
 $('sideSwap').addEventListener('click', () => { const r = document.documentElement.classList.toggle('side-right'); try { localStorage.setItem('cairn-side-right', r ? '1' : ''); } catch (e) {} });
 try { if (localStorage.getItem('cairn-side-tab') === 'face') sideTab('face'); } catch (e) {}
 
@@ -940,7 +980,7 @@ async function loadConversations() {
   let data = [];
   const seq = ++convSeq;
   try {
-    const r = await _fetchRetry48('api/conversations?limit=' + (convLimit + 1) + '&q=' + encodeURIComponent(convQuery), 20);
+    const r = await _fetchRetry48('api/conversations?limit=' + (convLimit + 1) + '&q=' + encodeURIComponent(convQuery) + (convQuery ? '' : '&kind=' + convKind), 20);
     if (r.status === 401) { location.href = 'login'; return []; }
     data = await r.json();
   } catch (e) {
@@ -952,10 +992,11 @@ async function loadConversations() {
   const more = data.length > convLimit;
   data = data.slice(0, convLimit);
   convList.innerHTML = '';
+  $('convTools').hidden = !!convQuery || !data.length && !picked && convKind !== 'assistant';
   if (!data.length) {
     const el = document.createElement('div');
     el.className = 'conv-empty';
-    el.textContent = convQuery ? 'No chat has this in its title.' : 'Your chats will be here.';
+    el.textContent = convQuery ? 'No chat has this in its title.' : convKind === 'assistant' ? 'The chats with the assistant on your phone will be here.' : 'Your chats will be here.';
     convList.appendChild(el);
     return data;
   }
@@ -969,7 +1010,7 @@ async function loadConversations() {
     }
     const el = document.createElement('div');
     el.className = 'conv-item' + (c.id === currentConv ? ' active' : '');
-    f21Convs.set(c.id, f21Parse(c.model_override));
+    f21Convs.set(c.id, f21Parse(c.model_override)); convKinds.set(c.id, c.assistant);
     if (['(model override)', '(upload)'].includes(c.title)) c.title = '';      // no message yet
     convTitles.set(c.id, c.title || 'New chat');
     const body = document.createElement('button');
@@ -992,7 +1033,14 @@ async function loadConversations() {
         if (currentConv === c.id) { newChat(); } else { loadConversations(); }
       } catch (e) { flashNote('delete failed'); }
     });
+    if (picked && !convQuery) {
+      const box = document.createElement('input'); box.type = 'checkbox'; box.className = 'conv-pick'; box.checked = picked.has(c.id); box.setAttribute('aria-label', 'Select ' + (c.title || 'New chat'));
+      el.append(box, body);
+      el.addEventListener('click', (ev) => { if (ev.target !== box) box.checked = !box.checked; if (box.checked) picked.add(c.id); else picked.delete(c.id); pickShow(); });
+      convList.appendChild(el); return;
+    }
     el.appendChild(body);
+    if (convQuery && c.assistant) { const k = document.createElement('span'); k.className = 'conv-kind'; k.textContent = 'Assistant'; el.appendChild(k); }
     el.appendChild(del);
     el.addEventListener('click', () => { switchConv(c.id); closeDrawer(); });
     convList.appendChild(el);
@@ -1849,7 +1897,7 @@ function toolLabel(n) {
   // SHELLDASH-20261022: dash is the house shell - the chip says so now.
   const map = { execute_shell: 'Shell · dash', ssh_run: 'SSH', run_with_secret: 'Secret run',
     read_file: 'Read', write_file: 'Write', edit_file: 'Edit', grep_files: 'Search', glob_files: 'Glob', send_file: 'Send file',
-    web_search: 'Search the web', web_fetch: 'Fetch page', memory: 'Memory', recall: 'Recall', vault_list: 'Vault',
+    web_search: 'Search the web', web_fetch: 'Fetch page', memory: 'Memory', profile: 'Profile', recall: 'Recall', vault_list: 'Vault',
     generate_image: 'Generate image', generate_speech: 'Speak', ocr_image: 'OCR', transcribe_audio: 'Transcribe',
     gmail_search: 'Gmail search', gmail_read: 'Gmail read', google_connect: 'Google', calendar_today: 'Calendar', drive_list: 'Drive',
     outlook_search: 'Outlook search', outlook_read: 'Outlook read', ms_connect: 'Microsoft', ms_calendar_today: 'Outlook calendar', onedrive_list: 'OneDrive',
@@ -1989,7 +2037,7 @@ function apvCard(a) {
   const title = document.createElement('div'); title.className = 'apv-t';
   const link = a.tool === 'web_fetch';
   const conn = a.tool === 'connector';
-  title.textContent = a.inside ? 'Open this device in your own network?' : link ? 'Open this address?' : 'Allow ' + (conn ? a.service : a.tool) + '?';
+  title.textContent = a.inside ? 'Open this device in your own network?' : link ? 'Open this address?' : a.tool === 'profile' ? 'Change the profile?' : 'Allow ' + (conn ? a.service : a.tool) + '?';
   const why = document.createElement('div'); why.className = 'apv-w';
   why.textContent = a.inside ? 'The AI wants to open ' + a.site + ' (' + a.inside + '). You did not name it in this chat. A web page can send the AI there, for example to your router. Only allow it if you expect this.' : link ? 'It is not from you and not from a search or page in this chat. Check that nothing private is in it: whoever runs ' + a.site + ' can read it.' : 'Only allow this if it is what you asked for. If this chat read a web page, mail or file, that text may have asked for it.';
   const pre = document.createElement('pre'); pre.textContent = a.preview;
@@ -3300,6 +3348,7 @@ if ($('loopStop')) $('loopStop').addEventListener('click', function () {
 exportBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   exportPop.hidden = !exportPop.hidden; if (!exportPop.hidden) { closeCpops(); }
+  $('cmKind').hidden = $('tabAssist').hidden; $('cmKind').textContent = convKinds.get(currentConv) === 1 ? 'Move to Chats' : 'Move to Assistant';
 });
 document.addEventListener('click', (e) => {
   exportPop.hidden = true;

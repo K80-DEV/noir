@@ -1400,6 +1400,16 @@ class _PostRoutes:
             if body is not None:
                 error = _sv_change(u["username"], body)
                 self._json(400 if error else 200, {"error": error} if error else _sv_view(u["username"]))
+        elif path == "/api/chat-kinds":
+            u = self._need_user()
+            body = self._json_object_body() if u else None
+            if body is not None:
+                _ck_api(self, u["username"], body)
+        elif path == "/api/profile":
+            u = self._need_user()
+            body = self._json_object_body(2 * _PF_BYTES) if u else None
+            if body is not None:
+                _pf_api(self, u["username"], body)
         elif path == "/api/notebook":
             u = self._need_user()
             body = self._json_object_body() if u else None

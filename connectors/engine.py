@@ -960,6 +960,9 @@ class Runner:
 
 
 # tool offer ----
+MAIL_AREAS = ("Mail", "Drafts and sending")   # Where an action that sends takes a sign-off
+
+
 def tool(service, name, perms, label=""):
     """What the model is told about one connected service."""
     d = service.data
@@ -978,6 +981,8 @@ def tool(service, name, perms, label=""):
     if len(service.ops) > len(rows): text += "\nfind(words) searches all %d actions and shows what they take." % len(service.ops)
     if not d.get("mail"): text += "\nrequest(method, path!, query, body) calls any other address of this service."
     if d.get("notes"): text += "\n" + d["notes"]
+    if any(o.kind == "s" and o.area in MAIL_AREAS for o in service.ops.values()):
+        text += "\nNOIR puts the user's sign-off under every mail, so do not write one. signoff in args changes it for one mail: line, both, name, none, or own words."
     if off: text += "\nSwitched off by the user: %s." % ", ".join(off)
     return {"type": "function", "function": {"name": name, "description": text, "parameters": {"type": "object", "properties": {
         "action": {"type": "string", "description": "Name of the action"},

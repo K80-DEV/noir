@@ -650,6 +650,12 @@ def _mobile_sync_handler(handler, path, write=False):
         if result is not None:
             handler._json(200, result)
         return
+    if path == _MOBILE_SYNC_PATH + "/kinds" and write:
+        body = handler._json_object_body(4 * 1024 * 1024)
+        return None if body is None else _ck_sync(handler, username, body)
+    if path == _MOBILE_SYNC_PATH + "/profile":
+        body = handler._json_object_body(2 * _PF_BYTES) if write else None
+        return None if write and body is None else _pf_api(handler, username, body)
     if path == _MOBILE_SYNC_PATH + "/tasks" or path.startswith(_MOBILE_SYNC_PATH + "/tasks/"):
         return _mobile_tasks_handler(handler, path[len(_MOBILE_SYNC_PATH + "/tasks"):].lstrip("/"), query, write)
     try:

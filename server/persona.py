@@ -361,6 +361,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     _persona = _user_persona_block(username)
     if _persona:
         sys_text += _persona
+    sys_text += _pf_block(username, "\n".join([latest_summary or ""] + [_pf_said(m["content"]) for m in msgs if m["role"] == "user"]), "profile" in (tool_names if tool_names is not None else effective_tool_names(username)))
     # Conversation-scoped user notes ride right after the persona
     # block - below identity/persona, above the tool reference and the
     # compaction handoff. They refine THIS chat; they can never grant tools

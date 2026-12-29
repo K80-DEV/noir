@@ -1,7 +1,7 @@
 # The public help. A part of NOIR: noir.py says how the parts belong together.
 
 HELP_GROUPS = (
-    ("Every day", ("start", "models", "skills", "tasks", "long-tasks", "notebook", "own-server", "meetings", "translator", "groups", "shares")),
+    ("Every day", ("start", "models", "skills", "tasks", "long-tasks", "profile", "notebook", "own-server", "meetings", "translator", "groups", "shares")),
     ("Connect", ("app", "connectors", "home-assistant", "vaultwarden", "v1")),
     ("Safe and private", ("limits", "signin", "vault", "lockbox", "backup", "data-home", "logs")),
     ("Run the server", ("updates", "tls", "remote", "firewall", "ha", "hardening")),

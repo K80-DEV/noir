@@ -115,6 +115,9 @@ _PARTS = (
     "tool_list",       # The tools as the model sees them
     "tools_memory",    # Memory and looking through old chats
     "tools_chats",     # Reading other chats
+    "chat_kinds",      # The assistant's chats apart from the others
+    "profiles",        # Who the user, the agent and the people around them are
+    "sending",         # How messages are written and signed
     "mcp",             # MCP servers
     "tools_run",       # Running a tool
     "shell_jobs",      # Commands that go on in the background

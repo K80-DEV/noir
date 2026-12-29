@@ -6,7 +6,7 @@ TOOLS = [
         "function": {
             # SHELLDASH-20261022: dash is the house shell - say so.
             "name": "execute_shell",
-            "description": "Run a command on the NOIR server with /bin/sh (dash, so no bash syntax). For a file with several lines, write_file is safer than a heredoc. background=true starts a job that goes on after this turn and gives its id.",
+            "description": "Run a command on the NOIR server with /bin/sh (dash, so no bash syntax). For a file with several lines use write_file, not a heredoc. background=true starts a job that goes on after this turn and gives its id.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -56,7 +56,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "edit_file",
-            "description": "Replace old_string with new_string in a file. old_string must be exactly what stands there, with its spaces, and long enough to be the only such place; otherwise the first one is changed.",
+            "description": "Replace old_string with new_string in a file. old_string must match exactly, spaces included, and be long enough to be the only such place; otherwise the first is changed.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -127,7 +127,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "wait_for_job",
-            "description": "Wait until a background job is done, or until timeout_ms. If it still runs, you get the output so far and can call again.",
+            "description": "Wait until a background job is done, or until timeout_ms. If it still runs, you get the output so far.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -186,7 +186,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "memory",
-            "description": "Your memory: files that are in your prompt and stay across chats. Only this user and you can see them. Keep them short, because they are read with every message; replace rewrites a file to trim it. patch needs old_string exactly once. In a share, changes stay in your own layer.",
+            "description": "Your memory: files that are in your prompt and stay across chats. Keep them short, every message reads them; replace rewrites a file. patch needs old_string exactly once.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -207,11 +207,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "recall",
-            "description": "Search all earlier chats with this user for words. Gives excerpts with the title and id of the chat. Use it when the user refers to something that is not in this chat.",
+            "description": "Search earlier chats with this user for words. Gives excerpts with title and id. Use it when the user refers to something that is not in this chat.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Words"},
+                    "kind": {"type": "string", "enum": ["chats", "assistant", "both"], "description": "chats: talks and projects. assistant: quick questions to the phone assistant. Default: like this chat"},
                     "limit": {"type": "integer", "description": "Maximum results, 1-20 (default 8)"}
                 },
                 "required": ["query"]
@@ -222,7 +223,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "look_back",
-            "description": "Look back in THIS chat: what was summed up is still there. Use it when a detail is missing or unsure, before you guess or ask again.",
+            "description": "Look back in THIS chat: summed up parts are still there. Use it when a detail is missing or unsure, before you guess or ask again.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -233,6 +234,34 @@ TOOLS = [
                     "offset": {"type": "integer", "description": "With what=message: go on at this character"}
                 },
                 "required": ["what"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "profile",
+            "description": "Who the user is, who you are, and the people around the user. Read it before you write in the user's name, and before you change how messages are written or signed (sending). Change it only when the user asks or tells you something to keep.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["read", "set", "undo"]},
+                    "field": {"type": "string", "enum": ["person", "user.name", "user.call", "user.pronouns", "user.languages", "user.zone", "user.hours", "user.style", "user.examples", "user.notes", "agent.name", "agent.pronouns", "agent.personality", "sending"]},
+                    "value": {"type": "string", "description": "For the other fields. Empty clears it"},
+                    "name": {"type": "string", "description": "person: who. Added if new"},
+                    "new_name": {"type": "string"},
+                    "nicknames": {"type": "string"},
+                    "who": {"type": "string", "description": "Who that is to the user, like sister"},
+                    "pronouns": {"type": "string", "description": "Only as the user said it"},
+                    "notes": {"type": "string"},
+                    "add": {"type": "boolean", "description": "Add to the text instead of replacing it"},
+                    "delete": {"type": "boolean", "description": "person or sending"},
+                    "for": {"type": "string", "description": "With sending: all, an app, the user's address, or people"},
+                    "signoff": {"type": "string", "description": "line, both, name, none, or own words"},
+                    "style": {"type": "string"},
+                    "exceptions": {"type": "boolean"}
+                },
+                "required": ["action"]
             }
         }
     },
@@ -262,6 +291,7 @@ TOOLS = [
                 "properties": {
                     "order": {"type": "string", "description": "desc: newest first (default), or asc"},
                     "limit": {"type": "integer", "description": "How many, 1-50 (default 20)"},
+                    "kind": {"type": "string", "enum": ["chats", "assistant", "both"]},
                     "offset": {"type": "integer", "description": "Skip this many"}
                 }
             }
@@ -287,7 +317,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "vault_list",
-            "description": "List the names of the secrets the user stored, never their values. Use a name with run_with_secret or ssh_run. Output that contains a secret is refused; do not try to get around that.",
+            "description": "List the names of the user's secrets, never their values. Use a name with run_with_secret or ssh_run. Output that contains a secret is refused; do not work around that.",
             "parameters": {"type": "object", "properties": {}}
         }
     },
@@ -314,7 +344,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "run_with_secret",
-            "description": "Run a shell command that needs secrets from the vault. They are only in its environment, for example $TOKEN. If the output contains one, all of it is refused.",
+            "description": "Run a shell command that needs secrets from the vault. They are only in its environment, like $TOKEN. Output that contains one is refused.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -371,14 +401,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "long_task",
-            "description": "Work on something in this chat until it is finished, over many steps and hours, also while the user is away. NOIR starts one step after the other by itself. Use status \"start\" when the user wants something that does not fit into one answer. During a long task report with \"working\" (with notes), \"done\" or \"blocked\".",
+            "description": "Work on something in this chat until it is finished, over many steps and hours, also while the user is away. NOIR starts each step. Use status \"start\" for what does not fit into one answer. During a long task report with \"working\" (with notes), \"done\" or \"blocked\".",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "status": {"type": "string", "enum": ["start", "working", "done", "blocked"]},
-                    "goal": {"type": "string", "description": "Only for start: the whole task, and how you can tell that it is finished."},
-                    "notes": {"type": "string", "description": "Everything you need to go on without the chat: what is done, what is left, where files are, what did not work. Replaces the earlier notes. For done or blocked: the result, or what you need."},
-                    "wait_minutes": {"type": "number", "description": "Only for working: pause this long before the next step."},
+                    "goal": {"type": "string", "description": "For start: the whole task, and how to tell that it is finished"},
+                    "notes": {"type": "string", "description": "What you need to go on without the chat: done, left, where files are, what did not work. Replaces the earlier notes. For done or blocked: the result, or what you need."},
+                    "wait_minutes": {"type": "number", "description": "For working: pause before the next step"},
                     "max_steps": {"type": "integer", "description": "Only for start: steps until the user is asked whether it should go on, 1 - 1000 (default 50)."},
                     "hours": {"type": "integer", "description": "Only for start: hours until the user is asked, 1 - 720 (default 24)."}
                 },
@@ -512,17 +542,17 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "edit_skill_file",
-            "description": "Edit one aspect of a saved skill file. operation must be replace, patch, rename, or describe.",
+            "description": "Change a saved skill file in one way.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "The current file name."},
-                    "operation": {"type": "string", "description": "One of: replace, patch, rename, describe."},
-                    "content": {"type": "string", "description": "Complete replacement content for replace. May be empty."},
-                    "old_string": {"type": "string", "description": "Exact non-empty unique text to replace for patch."},
-                    "new_string": {"type": "string", "description": "Replacement text for patch. May be empty to delete the match."},
-                    "new_name": {"type": "string", "description": "The target file name for rename."},
-                    "description": {"type": "string", "description": "The new compact description for describe. May be empty to remove it."}
+                    "name": {"type": "string", "description": "File name now"},
+                    "operation": {"type": "string", "description": "replace, patch, rename or describe"},
+                    "content": {"type": "string", "description": "For replace: the whole new text"},
+                    "old_string": {"type": "string", "description": "For patch: text that is there exactly once"},
+                    "new_string": {"type": "string", "description": "For patch: what to put there. Empty deletes it"},
+                    "new_name": {"type": "string", "description": "For rename"},
+                    "description": {"type": "string", "description": "For describe. Empty removes it"}
                 },
                 "required": ["name", "operation"]
             }

@@ -256,6 +256,7 @@ def init_db():
         _gr_tables(db)
         _lg_tables(db)
         _steps_table(db)
+        _ck_tables(db)
         # One-time P3.3 S2 migration: per-user ownership (backfill to owner)
         ccols = {r[1] for r in db.execute("PRAGMA table_info(conversations)")}
         if "user_id" not in ccols:

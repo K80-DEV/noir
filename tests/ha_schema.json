@@ -167,6 +167,18 @@
     "id"
    ]
   ],
+  "chat_kinds": [
+   [
+    "assistant",
+    "at",
+    "conv_id",
+    "user_id"
+   ],
+   [
+    "user_id",
+    "conv_id"
+   ]
+  ],
   "chat_notes": [
    [
     "by_user",

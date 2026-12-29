@@ -66,39 +66,8 @@ class _ChatRoutes:
                 log.error("conv delete refused: %r escapes uploads root", cid)
                 self._json(404, {"error": "not found"})
                 return
-            n = db.execute(
-                "SELECT COUNT(*) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]
-            # Refund the quota this conversation was holding, attributed
-            # per uploader row (legacy rows fall back to the conversation's
-            # owner via the claim; global sentinel always moves).
-            _rel = db.execute(
-                "SELECT user_id, COALESCE(SUM(size),0) FROM attachments"
-                " WHERE conv_id=? AND COALESCE(source,'')!='sync' GROUP BY user_id", (cid,)).fetchall()
-            db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
-            for _up, _sz in _rel:
-                _quota_release(db, _up, _sz)
-            db.execute("DELETE FROM compactions WHERE conv_id=?", (cid,))
-            try:
-                # Embedding rows for a deleted chat were never
-                # removed (unreachable through recall's JOIN, but they kept
-                # growing the cache table forever).
-                db.execute("DELETE FROM msg_vec WHERE conv_id=?", (cid,))
-            except sqlite3.Error:
-                pass
-            db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
-            synced = db.execute("DELETE FROM mobile_sync_archives WHERE conv_id=?", (cid,)).rowcount
-            db.execute("DELETE FROM conversations WHERE id=?", (cid,))
-            db.commit()
-        if synced:
-            _mobile_gc(u["username"], grace=0)   # A deleted chat leaves no synced copy behind.
-        d = _d  # containment already proven before the deletes
-        if d.exists():
-            shutil.rmtree(d, ignore_errors=True)
-        # Title dropped from the line - chat content is content,
-        # and the honesty page says we don't log it. id + count still make
-        # the audit trail useful.
-        log.info("Conversation deleted by %s: %s (%d messages)",
-                 u["username"], cid, n)
+        n = _conv_delete_rows(row["user_id"], cid)
+        log.info("Conversation deleted by %s: %s (%d messages)", u["username"], cid, n)
         self._json(200, {"deleted": cid, "messages": n})
 
     def _handle_chat(self):
@@ -272,6 +241,7 @@ class _ChatRoutes:
                            (str(uuid.uuid4()), conv_id, "user", content_stored, att_meta, now))
                 db.execute("UPDATE conversations SET updated_at=? WHERE id=?", (now, conv_id))
                 db.commit()
+            _ck_written(uname, conv_id)
 
             # SSE streaming (headers first, so compaction/status can be shown live)
             self.send_response(200)
@@ -1536,6 +1506,45 @@ class _ChatRoutes:
                 self._json(502, {"error": {"message": f"Upstream request failed: {e}", "type": "upstream_error"}})
                 return
             self._json(200, result)
+
+
+def _conv_delete(username, cid):
+    """Deletes one chat of this user with its files. The caller made sure that nothing is being written in it."""
+    folder = (UPLOADS_DIR / cid).resolve()
+    if not _valid_conv_id(cid) or folder.parent != UPLOADS_DIR.resolve():
+        return False
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
+        if not db.execute("SELECT 1 FROM conversations WHERE id=? AND user_id=?", (cid, username)).fetchone():
+            return False
+    _conv_delete_rows(username, cid)
+    return True
+
+
+def _conv_delete_rows(owner, cid):
+    """The rows and the files of a chat. The search index loses its rows through a trigger. Returns the number of messages."""
+    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
+        n = db.execute("SELECT COUNT(*) FROM messages WHERE conv_id=?", (cid,)).fetchone()[0]
+        # Give back the space, to whoever uploaded each file.
+        used = db.execute("SELECT user_id, COALESCE(SUM(size),0) FROM attachments"
+                          " WHERE conv_id=? AND COALESCE(source,'')!='sync' GROUP BY user_id", (cid,)).fetchall()
+        db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
+        for uploader, size in used:
+            _quota_release(db, uploader, size)
+        db.execute("DELETE FROM compactions WHERE conv_id=?", (cid,))
+        try:
+            db.execute("DELETE FROM msg_vec WHERE conv_id=?", (cid,))
+        except sqlite3.Error:
+            pass
+        db.execute("DELETE FROM messages WHERE conv_id=?", (cid,))
+        synced = db.execute("DELETE FROM mobile_sync_archives WHERE conv_id=?", (cid,)).rowcount
+        db.execute("DELETE FROM conversations WHERE id=?", (cid,))
+        db.commit()
+    if synced:
+        _mobile_gc(owner, grace=0)   # A deleted chat leaves no synced copy behind.
+    folder = UPLOADS_DIR / cid
+    if folder.exists():
+        shutil.rmtree(folder, ignore_errors=True)
+    return n
 
 
 def _chat_answer(live, send_event, model_cfg, allow_tools, eff_tools):

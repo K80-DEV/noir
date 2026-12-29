@@ -244,11 +244,16 @@ def _cx_offer(username, names):
     return out
 
 
-def _cx_resolve(c, args):
+def _cx_resolve(c, args, username=None):
     """What the model asks for and whether the user allows it: (call, allow, ask or off)."""
     catalogue, engine, _net = _cx()
     service = catalogue.service(c["service"])
-    call = engine.resolve(service, args.get("action"), engine.arguments(args.get("args")), args.get("text"))
+    given = engine.arguments(args.get("args"))
+    # Only for this one mail. The words of the sign-off come from the user's own page otherwise.
+    wanted = given.pop("signoff", None) if str(args.get("action") or "").endswith(("send", "reply")) else None
+    call = engine.resolve(service, args.get("action"), given, args.get("text"))
+    if username:
+        call = _sn_call(username, c, call, engine, wanted)
     return call, engine.allowed(c["permissions"], call.kind, call.area)
 
 
@@ -262,7 +267,7 @@ def _cx_gate(name, args, username, conv_id, turn, cancel, send_event, asked=Fals
     if str(args.get("action") or "") == "find":
         return None
     try:
-        call, mode = _cx_resolve(c, args)
+        call, mode = _cx_resolve(c, args, username)
     except engine.ConnectorError as e:
         return str(e)
     if mode == "off":
@@ -365,7 +370,7 @@ def _cx_execute(name, args, username):
     try:
         if str(args.get("action") or "") == "find":
             return catalogue.service(c["service"]).find(args.get("text") or engine.arguments(args.get("args")).get("words"))
-        call, mode = _cx_resolve(c, args)
+        call, mode = _cx_resolve(c, args, username)
         approved = args.pop("_call", None)
         if mode == "off":
             return engine.refusal(call)
