@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2.5/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2.6.1/",
   "files": [
     {
-      "bytes": 3301038,
+      "bytes": 3302464,
       "path": "cairn.py",
-      "sha256": "7353d095df8b70bf01fc9562b78d2a114fe1c71df4c09ba097a47ee1f761a005"
+      "sha256": "ea65565ccec473ff00418bacfad3a0bacfcd6cef803de347b5e6937b640b401b"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 58,
-  "notes": "NOIR 0.9.2.5 - profiles for agent and user, sign-off under messages (narrowest rule wins), assistant chats get their own tab, appointments and replies in the app (off until enabled). New server table chat_kinds made by the server itself. Not a security update. Version 0.9.2.5, shared with the Android app. Nonce 58.",
-  "released_utc": "2026-12-29T17:32:46Z",
+  "nonce": 59,
+  "notes": "NOIR 0.9.2.6.1 - Diva theme (renamed from Miku, new teal/turquoise/pink colours), mail-check fix for Android 13 and older, credit notices for speech models and icons. Not a security update. Version 0.9.2.6.1, shared with the Android app. Nonce 59.",
+  "released_utc": "2026-12-29T21:40:49Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.2.5",
-  "sig": "/SL7q+6TsAEAgL+K/lgwikzAakQosJ9uXSVMXnHVrf5ZQO/d+HAgYCfWafk+ZQ8GnDS70pJYrprcbDDRvVnBAQ=="
+  "version": "0.9.2.6.1",
+  "sig": "laboMQ/WewqMennwlZSO7sgTAQEmkz9ANNpD0Ti++v7j8O2vlU/yc7Y0KKWu3w86T7HAA3rWUk7+puhdtChpAQ=="
 }
