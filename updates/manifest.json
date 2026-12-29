@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2.1/",
   "files": [
     {
-      "bytes": 3243078,
+      "bytes": 3243080,
       "path": "cairn.py",
-      "sha256": "16179da1463140279f97062fb925ded57b90015c5f246903c1630dfa65e20b0f"
+      "sha256": "df18cc637867a3b500a2a0511eb101aa9ee44dbfb7f06a07bca60ab099d45356"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 56,
-  "notes": "NOIR 0.9.2 - the assistant has ears and eyes: Settings > Phone Assistant > Listen for the name; answers aloud, write everything down, take a picture, record sound or video, Bluetooth start, fingerprint on a locked phone. Server side is the version number only; the feature is in the app. No table changes. Version 0.9.2, shared with the Android app. Nonce 56.",
-  "released_utc": "2026-12-28T23:58:36Z",
+  "nonce": 57,
+  "notes": "NOIR 0.9.2.1 - listening for the name reacts sooner and its bugs are fixed (app): constant-open microphone, sooner vibration, written while waiting, cut-off confirmations, wrong name after Bluetooth start, retry windows, online-service switch ends listening and says why. Server side is the version number only. No new permissions, libraries or tables. Version 0.9.2.1, shared with the Android app. Nonce 57.",
+  "released_utc": "2026-12-29T15:06:15Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.2",
-  "sig": "SC5hm4tFX1tR9woMpxyAhy/e2JVkM1Benkt+X5EqZi0WvF5auj8UxswTI9KKqVAbIHceG6OkkMe3RW1IvilWBw=="
+  "version": "0.9.2.1",
+  "sig": "JbdH49b45iHynAOyIIC4NuAfhvHnUaDGwtrqRuLD87klGG+4YXiwSl8S/TN3EqAI6BXhVXMo39vi0asdA2EYAQ=="
 }
