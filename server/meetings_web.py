@@ -660,6 +660,7 @@ HELP_BODIES["notebook"] = """
 <h2>What your agent sees of its tools</h2>
 <ul>
 <li><b>Steps of earlier answers go along:</b> your agent still knows what it has looked up and done, and your own server finds the chat it already knows. When these steps fill a quarter of the window, the older half is left out. With paid services this is off, because it costs tokens.</li>
+<li><b>Lookups run side by side.</b> Searches, pages, mail, calendar, files and memories that your agent asks for together run at the same time, up to six, and begin while it is still writing. What changes or sends something waits for its turn, and so does what you want to be asked about. If one takes long, your agent goes on without it, and the result comes to the chat by itself. How long NOIR waits first follows from how fast your model reads and writes at that moment.</li>
 <li><b>Long results are cut in the middle,</b> because the beginning and the end usually matter most. Your agent opens or searches the rest with <b>read_more</b>. The rest is kept in memory until NOIR restarts.</li>
 <li><b>Many tools of your own servers (MCP):</b> if their descriptions are too long to send with every message, your agent searches for the right one when it needs it.</li>
 </ul>

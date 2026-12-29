@@ -1920,7 +1920,7 @@ function renderToolSheet(name, kind, rawArgs, sd){
 function toolLabel(n) {
   const k = String(n || 'tool');
   // SHELLDASH-20261022: dash is the house shell - the chip says so now.
-  const map = { execute_shell: 'Shell · dash', ssh_run: 'SSH', run_with_secret: 'Secret run',
+  const map = { execute_shell: 'Shell · dash', sandbox_run: 'Sandbox', ssh_run: 'SSH', run_with_secret: 'Secret run',
     read_file: 'Read', write_file: 'Write', edit_file: 'Edit', grep_files: 'Search', glob_files: 'Glob', send_file: 'Send file',
     web_search: 'Search the web', web_fetch: 'Fetch page', memory: 'Memory', profile: 'Profile', recall: 'Recall', vault_list: 'Vault',
     generate_image: 'Generate image', generate_speech: 'Speak', ocr_image: 'OCR', transcribe_audio: 'Transcribe',
@@ -1940,7 +1940,7 @@ const TOOL_GLYPH = { shell: '⚙', file: '📄', connector: '🔌', memory: '�
 const NOIR_EMBLEM_SVG = '<svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="5"><g opacity="0.95"><ellipse cx="50" cy="50" rx="36" ry="13"/><ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(72 50 50)"/><ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(144 50 50)"/><ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(216 50 50)"/><ellipse cx="50" cy="50" rx="36" ry="13" transform="rotate(288 50 50)"/><circle cx="50" cy="50" r="11"/><circle cx="50" cy="50" r="4" fill="currentColor" stroke="none"/></g></svg>';
 function toolKind(n) {
   const k = String(n || '');
-  if (k === 'execute_shell' || k === 'ssh_run' || k === 'run_with_secret') return 'shell';
+  if (k === 'execute_shell' || k === 'sandbox_run' || k === 'ssh_run' || k === 'run_with_secret') return 'shell';
   if (k === 'memory' || k === 'recall') return 'memory';
   if (k === 'vault_list') return 'vault'; // The owner: the vault is a lock, not a brain
   if (TOOL_FILE.indexOf(k) !== -1) return 'file';
@@ -3333,6 +3333,7 @@ function u44renderPill() {
   tx.textContent = 'Next in ' + u44fmt(left) + ' · Cycle ' + (L.cycles_done || 0) + '/' + L.max_cycles;
   tx.title = 'prompt: ' + ((L.prompt || 'Continue.').slice(0, 200) + ((L.prompt || '').length > 200 ? '…' : '')) + ' · every ' + u44fmt(L.interval_secs) + ' · last: ' + (L.last_result || 'not run yet');
 }
+var _cameSeen = 0;
 async function u44Poll(force) {
   if (!currentConv) { _u44State = null; u44renderPill(); return; }
   try {
@@ -3342,6 +3343,8 @@ async function u44Poll(force) {
     if (!j || !currentConv) return;
     var act = (j.loops || []).filter(function (L) { return L.status === 'active'; })[0] || (j.loops || []).filter(function (L) { return L.goal && L.status === 'paused'; })[0] || null;
     var prev = _u44State; _u44State = act;
+    // something that ran in the background came to this chat by itself
+    if (j.came && j.came !== _cameSeen && !streaming) { _cameSeen = j.came; if (j.now - j.came < 30) loadMessages(currentConv); }
     if (force || (act && (!prev || prev.id !== act.id))) u44renderPill();
     if (act) {
       // a cycle landed since the last look -> reload, but never stomp a live

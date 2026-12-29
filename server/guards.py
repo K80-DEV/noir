@@ -556,7 +556,7 @@ def execute_cred_tool_gated(name, args, username):
 # next is not tracked - "always" covers that. An account can turn the question off for
 # its own chats (on the website or in the app) unless the server is set to "always".
 SHELL_APPROVAL = os.environ.get("NOIR_SHELL_APPROVAL", "outside").strip().lower()
-COMMAND_TOOLS = frozenset(("execute_shell", "write_file", "edit_file", "create_task",
+COMMAND_TOOLS = frozenset(("execute_shell", "sandbox_run", "write_file", "edit_file", "create_task",
                            "create_skill_file", "edit_skill_file"))
 # Tools whose results come from this instance. Any other tool, also a new one, counts as outside.
 _INSIDE_TOOLS = COMMAND_TOOLS | frozenset((
@@ -569,12 +569,15 @@ _NETWORK_COMMAND = re.compile(r"://|\b(curl|wget|git|ssh|scp|sftp|rsync|nc|ncat|
 _APPROVAL_PREVIEW_MAX = 200000
 
 
-def _reads_outside(name, args):
+def _reads_outside(name, args, username=None):
     args = args if isinstance(args, dict) else {}
+    if name == "sandbox_run":
+        return username is None or bool(args.get("files")) or _box_mixed(username)
     if name == "read_more":
         with _MORE_LOCK:
             kept = _MORE.get(str(args.get("id") or "").strip())
-        return bool(kept and kept["outside"])
+        slow = _SLOW.get(str(args.get("id") or "").strip())
+        return bool(kept and kept["outside"] or slow and _reads_outside(slow.name, slow.args, slow.user))
     if name == "execute_shell":
         text = str(args.get("command") or "")
         return bool(_NETWORK_COMMAND.search(text)) or str(UPLOADS_DIR) in text
@@ -642,6 +645,9 @@ def _pending_approvals(u):
 def _command_gate(name, args, username, conv_id, turn, cancel, send_event):
     """None if the call may run, else the error for the model. Waits for the decision."""
     if name not in COMMAND_TOOLS or SHELL_APPROVAL == "off" or _commands_allowed(username):
+        return None
+    # In the closed room a command reaches nothing but its own folder. With the internet it could carry something out.
+    if name == "sandbox_run" and SHELL_APPROVAL != "always" and not _box_owner_setting("sandbox_net"):
         return None
     if SHELL_APPROVAL != "always" and not turn.get("outside"):
         turn["outside"] = _chat_has_outside(conv_id)

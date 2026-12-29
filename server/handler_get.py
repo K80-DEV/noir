@@ -923,6 +923,10 @@ class _GetRoutes:
             _cx_api(self, path[17:])
         elif path == "/api/backup/auto/file":
             _f22_api_auto_file(self)
+        elif path == "/api/sandbox":
+            _box_page(self)
+        elif path == "/api/phone-backups" or path.startswith("/api/phone-backups/"):
+            _pb_page(self, path[18:].lstrip("/"), False)
         elif path == "/api/push":
             _push_api(self)
         elif path == "/api/cmd-approvals":

@@ -104,7 +104,7 @@ def _shorten_tool_results(messages, keep=6):
 # Every character costs reading time, and on a server at home it is the user who waits. So a long result is cut in the
 # middle and the rest stays within reach, and what comes back wrong from the model is repaired or explained instead of refused.
 _ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
-_TERMINAL_TOOLS = frozenset(("execute_shell", "ssh_run", "run_with_secret", "get_shell_job", "wait_for_job"))
+_TERMINAL_TOOLS = frozenset(("execute_shell", "sandbox_run", "ssh_run", "run_with_secret", "get_shell_job", "wait_for_job"))
 _MORE_MAX, _MORE_BYTES = 300, 64 * 1024 * 1024
 _MORE, _MORE_LOCK = collections.OrderedDict(), Lock()      # id -> what did not fit; only in memory, gone after a restart
 
@@ -157,6 +157,11 @@ def _more_of(args, username, conv_id):
 
 
 def _tool_read_more(args, username=None, conv_id=None):
+    if not str(args.get("id") or "").strip():
+        return _slow_list(username, conv_id)
+    slow = _slow_find(args, username, conv_id)
+    if slow is not None:
+        return _slow_open(slow, username, conv_id)
     kept = _more_of(args, username, conv_id)
     if kept is None:
         return "Error: this result is no longer kept. Call the tool again that gave it."
@@ -323,25 +328,6 @@ def _calls_read(calls, names, defs):
         out.append({"id": call["id"], "name": name, "args": args, "wrong": wrong,
                     "arguments": call["arguments"] if name != "mcp_call_tool" and name == call["name"] else json.dumps(args, ensure_ascii=False) if args is not None else call["arguments"]})
     return out
-
-
-_WEB_READS = ("web_search", "web_fetch")
-
-
-def _web_together(calls, first, username, conv_id, messages, turn, pool, already=()):
-    """Web lookups the model asked for in one go run at the same time. One that needs a question to the user waits for its turn."""
-    started = {}
-    for n in range(first, len(calls)):
-        call = calls[n]
-        if call["name"] not in _WEB_READS or len(started) >= 6:
-            break
-        if n in already or call["args"] is None or call["wrong"] or not _b19_still_allowed(username, call["name"]):
-            continue
-        args = dict(call["args"])
-        if n > first and call["name"] == "web_fetch" and _link_gate(args, username, conv_id, messages, turn, None, None, quiet=True) is not None:
-            continue
-        started[n] = pool.submit(execute_tool, call["name"], args, username, conv_id=conv_id)
-    return started
 
 
 # Earlier answers with the steps that led to them. Without them the model does not know what it has already looked at, and
@@ -540,6 +526,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
         tseq = tool_log[-1].get("s", 0) + 1 if tool_log else 0
         _rsep = _THOUGHT_SEP
         defs = {}             # what the offered tools take
+        pace = None           # how fast the model reads and writes right now
         seen = {}             # (tool, arguments) -> what came out and how often
         own_server = bool(username) and _sv_plan(model_cfg, username)["on"]
         resp_ref = {}
@@ -667,6 +654,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             _p1g_tsent = {}  # last preview length emitted per tool-call idx (tool_args stream)
             finish_reason = None
             ended = False
+            side = gate is None and bool(username)      # lookups may run side by side
+            begun, asked_at, first_at, characters = {}, time.time(), None, 0
 
             try:
                 _b7_resp = _open_model(model_cfg, payload)
@@ -701,6 +690,9 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                     if not choices:
                         continue
                     delta = choices[0].get("delta", {})
+                    if first_at is None and any(delta.get(k) for k in ("content", "reasoning_content", "reasoning", "tool_calls")):
+                        first_at = time.time()
+                    characters += len(delta.get("content") or "") + len(delta.get("reasoning_content") or delta.get("reasoning") or "")
                     finish_reason = choices[0].get("finish_reason", finish_reason)
 
                     # Reasoning (chain of thought) - stream it; the owner wants to see it
@@ -763,7 +755,11 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                                     if len(_ta_prev) - _p1g_tsent.get(idx, 0) >= 64:
                                         _p1g_tsent[idx] = len(_ta_prev)
                                         send_event("tool_args", {"idx": idx, "name": tool_calls_acc[idx]["name"], "arguments": _ta_prev})
+                        if side and allow_tools:
+                            _lookups_early(tool_calls_acc, begun, tool_names if tool_names is not None else frozenset(defs), defs,
+                                           username, conv_id, messages, approval_turn)
 
+            pace = _pace(pace, asked_at, first_at, time.time(), use, characters)
             _usage_add(usage, use, _cache_why(conv_id, model_cfg, payload, use), username, model_cfg, model)
 
             if cancel is not None and cancel.is_set():
@@ -782,7 +778,9 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                 # Execute each tool call
                 ordered = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
                 names = tool_names if tool_names is not None else frozenset(defs)
-                ready, early = _calls_read(ordered, names, defs), {}
+                ready, early, waited = _calls_read(ordered, names, defs), {}, set()
+                early = {n: begun[idx] for n, idx in enumerate(sorted(tool_calls_acc)) if begun.get(idx) is not None
+                         and begun[idx].name == ready[n]["name"] and {k: v for k, v in begun[idx].args.items() if k[0] != "_"} == ready[n]["args"]}
                 messages.append({"role": "assistant", "content": "".join(full_content) or None, "tool_calls": [
                     {
                         "id": tc["id"],
@@ -865,20 +863,33 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                         messages.append({"role": "tool", "tool_call_id": tc["id"], "content": refusal})
                         continue
                     # Before the call: a tool that fails can still return outside text.
-                    approval_turn["outside"] = approval_turn.get("outside") or _reads_outside(tc["name"], _r10_args)
+                    approval_turn["outside"] = approval_turn.get("outside") or _reads_outside(tc["name"], _r10_args, username)
                     try:
-                        if gate is None and username and nth not in early and tc["name"] in _WEB_READS and nth + 1 < len(ready) and ready[nth + 1]["name"] in _WEB_READS:
-                            pool = concurrent.futures.ThreadPoolExecutor(6, thread_name_prefix="web")
-                            early.update(_web_together(ready, nth, username, conv_id, messages, approval_turn, pool, tuple(early)))
-                            pool.shutdown(wait=False)
-                            while not all(f.done() for f in early.values()) and not (cancel is not None and cancel.is_set()):
-                                time.sleep(0.05)
+                        reads = side and nth not in waited and _reads_only(tc["name"], _r10_args, username)
+                        live["running"] = tc["id"]
+                        if reads:
+                            if nth not in early:
+                                early[nth] = _Lookup(tc["name"], dict(_r10_args), username, conv_id)
+                            _lookups_start(ready, nth, username, conv_id, messages, approval_turn, early)
+                            _lookups_wait(list(early.values()), cancel, pace)
+                            waited.update(early)
                             if cancel is not None and cancel.is_set():
                                 send_event("stopped", {})
                                 return "".join(full_content), "".join(reasoning_acc), tool_log
-                        live["running"] = tc["id"]
-                        result = early.pop(nth).result() if nth in early else execute_tool(
-                            tc["name"], _r10_args, username, conv_id=conv_id, files_sink=files_sink)
+                        run, late = early.pop(nth, None), None
+                        if run is not None and not run.over.is_set() and conv_id and "read_more" in names and tc["name"] != "read_more":
+                            late = _slow_put(run)
+                        if late is not None:
+                            log_event(username, "chat.lookup.slow", tool=tc["name"])
+                            result = late
+                        elif run is not None:
+                            while not run.over.wait(0.1):
+                                if cancel is not None and cancel.is_set():
+                                    send_event("stopped", {})
+                                    return "".join(full_content), "".join(reasoning_acc), tool_log
+                            result = run.result()
+                        else:
+                            result = execute_tool(tc["name"], _r10_args, username, conv_id=conv_id, files_sink=files_sink)
                     except Exception as _f4e:
                         log_event(username, "tool.call.error", tool=tc["name"],
                                   error_class=type(_f4e).__name__,
@@ -915,9 +926,11 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                     often = often + 1 if came == hash(result) else 1
                     seen[same] = hash(result), often
                     result = _fit(result, _result_max(username, conv_id), username, conv_id,
-                                  _reads_outside(tc["name"], _r10_args), "read_more" in names)
+                                  _reads_outside(tc["name"], _r10_args, username), "read_more" in names)
                     if often >= 3 and tc["name"] not in ("wait_for_job", "get_shell_job", "phone_look"):
                         result += "\n[NOIR: the same call gave the same result %d times in this turn. Do something else, or tell the user what is in the way.]" % often
+                    if side and conv_id:
+                        result += _slow_news(username, conv_id)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
 
                 final_text = "".join(full_content)

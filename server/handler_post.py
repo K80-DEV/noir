@@ -208,6 +208,12 @@ class _PostRoutes:
             _vw_body = self._json_object_body(16384)
             if _vw_body is not None:
                 _vw_api(self, _vw_body)
+        elif path == "/api/sandbox":
+            _box_body = self._json_object_body(4096)
+            if _box_body is not None:
+                _box_page(self, _box_body)
+        elif path.startswith("/api/phone-backups/"):
+            _pb_page(self, path[19:], True)
         elif path == "/api/backup/away":
             _away_api(self)
         elif path == "/api/backup/auto/run":

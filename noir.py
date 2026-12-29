@@ -53,8 +53,11 @@ import shutil
 import signal
 import sqlite3
 import ssl
+import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import typing
 import uuid
@@ -71,6 +74,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from threading import Event, Lock, Thread
 from queue import Queue
+from weakref import WeakSet
 from html.parser import HTMLParser
 
 def _web_text(text, **names):
@@ -126,10 +130,13 @@ _PARTS = (
     "usage",           # Models to choose from, cost and limits
     "anthropic",       # Anthropic
     "web_tools",       # Searching and reading the web
+    "together",        # Lookups at the same time and in the background
     "agent",           # The agent loop
     "pages",           # The pages of the web app, see the folder web
     "mobile",          # Sync with the app
     "mobile_keys",     # Keys and push messages for the app
+    "phone_backups",   # Encrypted backups of the app
+    "sandbox",         # A closed room for commands, shared with the app
     "handler_get",     # GET requests
     "handler_post",    # POST requests
     "handler_chat",    # Chat, uploads, files, import and export

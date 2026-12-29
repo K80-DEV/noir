@@ -523,7 +523,7 @@ def _u47_edit_tool(u, args, arg):
             return "Error: patch requires a non-empty old_string."
         hits = cur.count(old)
         if hits == 0:
-            return "Error: old_string not found in %s" % fname
+            return _edit_missed(fname, cur, old)
         if hits > 1:
             return "Error: old_string matches %d times in %s; it must be unique" % (hits, fname)
         code, payload = _u47_save_core(u, fname, cur.replace(old, arg("new_string"), 1))

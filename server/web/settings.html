@@ -457,6 +457,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <h2>NOIR app</h2>
   <div class="hint" id="appBody">Loading&hellip;</div>
   <div class="hint" id="pushBody"></div>
+  <div class="hint" id="phoneBackups"></div>
 </div>
 <div class="card" id="mcpCard" data-sec="admin">
   <h2>MCP Servers</h2>
@@ -467,7 +468,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <details><summary>Example and details</summary>
   <pre>[{"name":"files","command":"npx","args":["-y","some-mcp-server"],"env":{"KEY":"..."}},
  {"name":"home","url":"https://mcp.example.lan/mcp","headers":{"Authorization":"Bearer ..."}}]</pre>
-  <div class="hint">Names use a-z, 0-9, _ and -, without a double underscore. The agent sees the tools as mcp__servername__toolname. The older SSE transport is found automatically, or set "transport":"sse". Headers are not sent over plain http to an address on the internet. The first message after a change can take a moment while the servers start.</div>
+  <div class="hint">Names use a-z, 0-9, _ and -, without a double underscore. The agent sees the tools as mcp__servername__toolname. The older SSE transport is found automatically, or set "transport":"sse". Headers are not sent over plain http to an address on the internet. Add "together":true to a server that can answer several requests at once: its tools then run side by side, except those it says change something. The first message after a change can take a moment while the servers start.</div>
   </details>
 </div>
 <div class="card" id="tlsCard" data-sec="owner">
@@ -503,6 +504,16 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   </div>
   <div class="row" style="margin-top:8px"><button class="btn" onclick="saveToolsCard()">Save tools</button></div>
   <div class="status" id="toolsStatus"></div>
+</div>
+
+<div class="card" id="sandboxCard" style="display:none" data-sec="owner">
+  <h2>Sandbox</h2>
+  <p class="lead">A closed room where your agent can run code. A command in there has the programs of this server and one folder of its own, /home/noir. It cannot see NOIR, your files, your keys or your network. Your backups of this server do not hold it.</p>
+  <label class="c"><input type="checkbox" id="sbOn"><span>Use the sandbox<br><span class="hint">For every account that may run commands here, each with its own folder.</span></span></label>
+  <label class="c"><input type="checkbox" id="sbNet"><span>Internet in the sandbox<br><span class="hint">Only public addresses, never your own network. Needed to install packages. In a chat that has read something from outside, commands then wait for your OK.</span></span></label>
+  <p class="status" id="sbProblem" role="status"></p>
+  <div class="row"><button class="btn alt" id="sbAgain">Check again</button><button class="btn risk" id="sbEmpty">Empty my sandbox</button></div>
+  <p class="status" id="sbUsed"></p>
 </div>
 
 <div class="card" id="compactionCard" style="display:none" data-sec="personal">
@@ -2439,6 +2450,59 @@ async function loadTlsCard() {
     '<div class="row"><button class="btn alt" onclick="tlsSaveCert()">Check and use</button> <button class="btn risk" onclick="tlsRestart()">Restart NOIR</button> <span id="tlsCertMsg" style="font-size:12px"></span></div>' +
     (s.cert ? '<div class="hint" style="margin-top:8px">Cert on disk: <code>' + esc(s.cert) + '</code> &middot; ' + (s.cert_valid ? 'valid, not expired' : '<b>' + esc(s.cert_error || 'not valid') + '</b>') + '</div>' : '');
 }
+async function loadSandbox(change) {
+  const byId = (id) => document.getElementById(id);
+  let s = null, problem = '';
+  try {
+    const r = await fetch('api/sandbox', change ? {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(change)} : {credentials: 'same-origin'});
+    const j = await r.json();
+    if (r.ok) s = j; else problem = j.error || ('HTTP ' + r.status);
+  } catch (e) { problem = 'The connection was lost.'; }
+  if (!s) { if (change) { byId('sbProblem').textContent = problem; loadSandbox(); } return; }
+  byId('sandboxCard').style.display = '';
+  byId('sbOn').checked = s.sandbox; byId('sbNet').checked = s.sandbox_net; byId('sbNet').disabled = !s.sandbox;
+  byId('sbProblem').textContent = s.problem || (s.sandbox_net && s.net_problem) || (s.sandbox ? 'Ready.' : 'It would work on this server.');
+  byId('sbUsed').textContent = (s.used / 1048576).toFixed(1) + ' MB of ' + Math.round(s.limit / 1073741824) + ' GB used by your account.';
+  byId('sbOn').onchange = (e) => loadSandbox({sandbox: e.target.checked});
+  byId('sbNet').onchange = (e) => loadSandbox({sandbox_net: e.target.checked});
+  byId('sbAgain').onclick = () => loadSandbox({again: true});
+  byId('sbEmpty').onclick = () => { if (confirm('Delete all files in your sandbox on this server?')) loadSandbox({empty: true}); };
+}
+// Backups of the app on this server. They are encrypted on the phone, so here they can only be kept, downloaded and deleted.
+async function loadPhoneBackups(change, body) {
+  const el = document.getElementById('phoneBackups'); if (!el) return;
+  let s = null, problem = '';
+  try {
+    const r = await fetch('api/phone-backups' + (change ? '/' + change : ''), change ? {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {credentials: 'same-origin'});
+    const j = await r.json();
+    if (r.ok) s = j; else problem = j.error || ('HTTP ' + r.status);
+  } catch (e) { problem = 'The connection was lost.'; }
+  if (!s) { if (change) alert(problem); return; }
+  const add = (tag, text, to) => { const n = document.createElement(tag); n.textContent = text; (to || el).appendChild(n); return n; };
+  const size = (n) => n >= 1073741824 ? (n / 1073741824).toFixed(1) + ' GB' : Math.max(1, Math.round(n / 1048576)) + ' MB';
+  el.textContent = '';
+  if (!s.items.length && !s.own) return;
+  add('h3', 'Backups of the app').style.cssText = 'margin:14px 0 6px;color:var(--text)';
+  add('p', s.items.length ? size(s.used) + ' of ' + size(s.limit) + ' used. The app encrypted them with your backup password. This server does not have it, so nobody can read them here. To restore one, use the app, or download it and import it there.'
+    : 'None yet. In the app: Settings, Data control, Automatic backups, Copies on the NOIR server.');
+  s.items.forEach((i) => {
+    const row = add('div', ''); row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0';
+    const what = add('span', i.folder + ' \u00b7 ' + new Date(i.at * 1000).toLocaleString() + ' \u00b7 ' + size(i.size) + (i.name.indexOf('before_update') > 0 ? ' \u00b7 before an update' : ''), row);
+    what.style.cssText = 'flex:1;min-width:200px;color:var(--text)';
+    const get = add('a', 'Download', row); get.className = 'btn alt'; get.style.textDecoration = 'none';
+    get.href = 'api/phone-backups/file?folder=' + encodeURIComponent(i.folder) + '&name=' + encodeURIComponent(i.name);
+    const del = add('button', 'Delete', row); del.className = 'btn risk';
+    del.onclick = () => { if (confirm('Delete this backup from the server? This cannot be undone.')) loadPhoneBackups('delete', {folder: i.folder, name: i.name}); };
+  });
+  if (s.own) {
+    const row = add('div', ''); row.className = 'row';
+    const label = add('label', 'Space for each account, in GB', row); label.htmlFor = 'phoneBackupGb';
+    const box = add('input', '', row); box.id = 'phoneBackupGb'; box.type = 'number'; box.min = 0; box.max = 100000; box.value = Math.round(s.limit / 1073741824); box.style.maxWidth = '110px';
+    const save = add('button', 'Save', row); save.className = 'btn alt';
+    save.onclick = () => loadPhoneBackups('limit', {gb: Math.round(Number(box.value) || 0)});
+    add('p', '0 turns app backups off for everybody. What is already here stays.');
+  }
+}
 async function loadAppCard() {
   const el = document.getElementById('appBody'); if (!el) return;
   let s = null;
@@ -3166,7 +3230,7 @@ const s$ = (id) => document.getElementById(id);
 const SEC_PAGES = [
   ["AI model", ["Model", "Context limits", "Spending limits", "Long chats", "Advanced"], "Your agent", "Which model answers, and how much it may read, write and cost."],
   ["Persona & memory", ["Your persona", "Your Memory Files", "Your Skills", "Conversation memory", "System prompt", "House rules"], "Your agent", "Who your agent is and what it knows about you."],
-  ["Tools", ["Tools", "Web Search", "Media generation"], "Your agent", "What your agent may use for its answers."],
+  ["Tools", ["Tools", "Sandbox", "Web Search", "Media generation"], "Your agent", "What your agent may use for its answers."],
   ["Scheduled tasks", ["Scheduled Tasks"], "Your agent", "Work that happens by itself, at the times you choose."],
   ["Connections", ["NOIR app", "Connectors", "MCP Servers"], "Your agent", "Your phone, and the services your agent can work with."],
   ["Passwords & approvals", ["Credential Approvals", "Signing in", "Links", "Credential Vault", "Vaultwarden"], "Your account", "How you sign in, and what needs your OK."],
@@ -4233,7 +4297,7 @@ function nameFields() {
   });
 }
 nameFields(); setTimeout(nameFields, 1500);
-loadSettings(); loadMemory(); loadSkills(); loadSession().then(loadUserRoles); loadApprovals(); loadSysPrompt(); loadTier0(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadPush(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
+loadPhoneBackups(); loadSandbox(); loadSettings(); loadMemory(); loadSkills(); loadSession().then(loadUserRoles); loadApprovals(); loadSysPrompt(); loadTier0(); loadToolsCard(); loadTlsCard(); loadAppCard(); loadPush(); loadCompactionCard(); loadAvatarCard(); loadVault(); loadInvites(); loadStatus(); setInterval(loadStatus, 30000); loadModels(); initSections();
 </script>
 </body>
 </html>

@@ -216,9 +216,13 @@ def _tool_send_file(user, args, conv_id=None, files_sink=None):
     if not raw:
         return "Error: need path"
     src = Path(raw)
-    if not src.is_file():
+    try:
+        data = _box_file(user, raw, F15_FILE_MAX)
+    except _BoxError as err:
+        return "Error: %s" % err
+    if data is None and not src.is_file():
         return "Error: file not found: %s" % raw[:200]
-    size = src.stat().st_size
+    size = src.stat().st_size if data is None else len(data)
     if size == 0:
         return "Error: file is empty"
     if size > F15_FILE_MAX:
@@ -237,7 +241,10 @@ def _tool_send_file(user, args, conv_id=None, files_sink=None):
     cdir = UPLOADS_DIR / conv_id
     cdir.mkdir(parents=True, exist_ok=True)
     dst = cdir / stored
-    shutil.copyfile(str(src), str(dst))
+    if data is None:
+        shutil.copyfile(str(src), str(dst))
+    else:
+        dst.write_bytes(data)
     _p1i_owner_only_file(dst)
     mime, kind = _f15_kind_mime(disp)
     att_id = str(uuid.uuid4())

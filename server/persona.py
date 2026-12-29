@@ -116,6 +116,8 @@ def effective_tool_names(username=None):
     # only happens for non-share principals (the share branch returned
     # above). The disabled-list can never name them; the settings card is
     # the off switch. This is the one place MCP enters the tool universe.
+    if "sandbox_run" in _f17off14 and not _box_ready():
+        _f17off14 -= {"sandbox_run"}
     return _f17off14 | _mcp_tool_names(username) | _cx_tool_names(username)
 
 

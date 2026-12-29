@@ -31,6 +31,7 @@ MCP_RESULT_CAP = 40000
 MCP_CACHE_TTL = 300.0
 _MCP_TOOL_CACHE = {}
 _MCP_NAME_MAP = {}
+_MCP_CHANGES = set()       # (server, tool) that by the word of the server change something
 def _mcp_ok_name(nm):
     if not nm or len(nm) > 32 or "__" in nm:
         return False
@@ -81,7 +82,7 @@ def _mcp_valid_servers(raw):
             remote, why = _mcp_valid_remote(it)
             if remote is None:
                 return None, "server " + nm + " " + why
-            out.append(dict(remote, name=nm))
+            out.append(dict(remote, name=nm, **({"together": True} if it.get("together") is True else {})))
             continue
         cm = str(it.get("command") or "").strip()
         if not cm or len(cm) > 300 or any(ord(ch) < 32 or ord(ch) == 127 for ch in cm):
@@ -108,7 +109,7 @@ def _mcp_valid_servers(raw):
             vs = str(v)[:1000]
             if ks and not any(ord(ch) < 32 or ord(ch) == 127 for ch in ks + vs):
                 el[ks] = vs
-        out.append({"name": nm, "command": cm, "args": al, "env": el})
+        out.append({"name": nm, "command": cm, "args": al, "env": el, **({"together": True} if it.get("together") is True else {})})
     return out, ""
 def _mcp_valid_remote(it):
     """(url/headers/transport, "") or (None, what is wrong)."""
@@ -488,6 +489,10 @@ def _mcp_tools_cached(username, force=False):
                 continue
             offered = tn.replace("__", "_")
             _MCP_NAME_MAP[(defn["name"], offered)] = tn
+            # That a tool changes nothing would only be a claim of the server. That it does, one can believe.
+            hints = t.get("annotations") if isinstance(t.get("annotations"), dict) else {}
+            changes = hints.get("readOnlyHint") is False or hints.get("destructiveHint") is True and hints.get("readOnlyHint") is not True
+            (_MCP_CHANGES.add if changes else _MCP_CHANGES.discard)((defn["name"], offered))
             sch = t.get("inputSchema")
             if not isinstance(sch, dict):
                 sch = {"type": "object", "properties": {}}

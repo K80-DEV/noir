@@ -303,6 +303,8 @@ def _u44_cycle(L, live=None):
                 return False, "conversation is gone - loop closed"
             if L.get("goal"):
                 label = "[Long task \u00b7 step %d]\n\n%s" % (cyc, L["goal"] if cyc == 1 else "Go on.")
+            elif L.get("late"):
+                label = "[Done in the background]\n\n" + L["prompt"]
             else:
                 label = "[Loop \u00b7 cycle %d/%d]\n\n%s" % (cyc, mx, (L["prompt"] or "Continue."))
             if not live["facts"].get("put"):       # else it began before a restart
@@ -645,7 +647,7 @@ def _u45_get_core(username, conv):
         d["prompt"] = (d["prompt"] or "")[:200]
         d["running"] = d["id"] in _u44_inflight
         out.append(d)
-    return 200, {"loops": out, "now": time.time()}
+    return 200, {"loops": out, "now": time.time(), "came": _SLOW_CAME.get(conv, 0)}
 def _u45_loop_tool(name, args, username, conv_id):
     """Agent tool front for the engine (same as in the app). Every failure
     returns a clean string - the turn survives, the fence stays shut."""

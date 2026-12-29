@@ -361,7 +361,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
             _hits50 = _mem_count(existing, old50)
             if _hits50 != 1:
                 if _hits50 == 0:
-                    return "Error: old_string not found in %s - patch refused (nothing changed)." % name
+                    return _edit_missed(name, existing, old50) + "\nThe patch was refused, nothing changed."
                 return ("Error: old_string matches %d times in %s; it must be "
                         "unique - patch refused (nothing changed)." % (_hits50, name))
             merged = existing.replace(old50, new50)
@@ -612,7 +612,7 @@ def _share_memory_tool(args, action, name, username, conv_id):
             _hits50 = _mem_count(_ex50, old50)
             if _hits50 != 1:
                 if _hits50 == 0:
-                    return "Error: old_string not found in your active layer's %s - patch refused (nothing changed)." % name
+                    return _edit_missed("your active layer's " + name, _ex50, old50) + "\nThe patch was refused, nothing changed."
                 return ("Error: old_string matches %d times in %s; it must be "
                         "unique - patch refused (nothing changed)." % (_hits50, name))
             merged = _ex50.replace(old50, new50)

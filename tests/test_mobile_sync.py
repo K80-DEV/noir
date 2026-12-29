@@ -525,6 +525,56 @@ class MobileSyncTest(unittest.TestCase):
             self.assertEqual(self.request(new, cookie=cookie, body=body)[0], status, name)
         self.assertEqual(self.request(new, cookie=cookie)[1]["revision"], last["revision"])
 
+    def test_encrypted_app_backups_arrive_in_pieces_and_stay_private(self):
+        noir, name = self.noir, "NOIR_backup_2026-12-0%d_03-00-00.noir"
+        data = b"NOIRENC1" + bytes(range(256)) * 1000
+        where = "folder=Pixel%%20a1b2&name=%s"
+
+        def send(at, piece, day=1, size=len(data), keep=2, cookie=self.alice, digest=None):
+            status, body, _ = self.sync_request("backups/piece?" + where % (name % day) + "&size=%d&at=%d&keep=%d" % (size, at, keep), cookie, piece,
+                                                {"X-Noir-Sha256": digest or hashlib.sha256(piece).hexdigest()})
+            return status, json.loads(body)
+
+        def there(cookie=self.alice):
+            return json.loads(self.sync_request("backups", cookie)[1])["items"]
+        self.assertEqual((200, {"have": 0, "done": False}), send(0, b""))
+        self.assertEqual(422, send(0, b"PK" + data[2:])[0])
+        self.assertEqual(400, send(0, data[:1000], digest="0" * 64)[0])
+        self.assertEqual((200, {"have": 1000, "done": False}), send(0, data[:1000]))
+        self.assertEqual([], there(), "half a backup is none")
+        # The connection broke: the phone asks, and goes on where it was. A piece that is there already is not stored twice.
+        self.assertEqual({"have": 1000, "done": False}, send(0, b"")[1])
+        self.assertEqual({"have": 1000, "done": False}, send(0, data[:1000])[1])
+        self.assertEqual(400, send(1000, data[1000:] + b"more")[0])
+        self.assertEqual({"have": len(data), "done": True}, send(1000, data[1000:])[1])
+        self.assertEqual({"have": len(data), "done": True}, send(0, b"")[1])
+        self.assertEqual([("Pixel a1b2", name % 1, len(data))], [(i["folder"], i["name"], i["size"]) for i in there()])
+        status, back, _ = self.sync_request("backups/file?" + where % (name % 1) + "&from=1000", self.alice)
+        self.assertEqual((200, data[1000:]), (status, back))
+        # Other accounts see nothing of it, and no name leads anywhere else.
+        self.assertEqual([], there(self.bob))
+        self.assertEqual(404, self.sync_request("backups/file?" + where % (name % 1), self.bob)[0])
+        for bad in ("folder=..&name=" + name % 1, "folder=a/b&name=" + name % 1, "folder=a&name=../users.db", "folder=a&name=" + name % 1 + ".part", "folder=.&name=x"):
+            self.assertEqual(400, self.sync_request("backups/file?" + bad, self.alice)[0], bad)
+        # The phone says how many it wants to keep.
+        send(0, data, 2)
+        send(0, data, 3)
+        self.assertEqual([name % 3, name % 2], [i["name"] for i in there()])
+        # The page
+        self.assertEqual(401, self.request("/api/phone-backups")[0])
+        self.assertEqual(2, len(self.request("/api/phone-backups", cookie=self.alice)[1]["items"]))
+        self.assertEqual(403, self.request("/api/phone-backups/limit", cookie=self.alice, body={"gb": 5})[0])
+        self.assertEqual(404, self.request("/api/phone-backups/delete", cookie=self.bob, body={"folder": "Pixel a1b2", "name": name % 3})[0])
+        self.assertEqual(1, len(self.request("/api/phone-backups/delete", cookie=self.alice, body={"folder": "Pixel a1b2", "name": name % 3})[1]["items"]))
+        with patch.object(noir, "_pb_limit", lambda: len(data) + 5):
+            self.assertEqual(507, send(0, data, 4)[0])
+        with patch.object(noir, "_pb_limit", lambda: 0):
+            self.assertEqual(403, send(0, data, 4)[0])
+        with patch.object(noir.shutil, "disk_usage", lambda p: type("Disk", (), {"free": 1024})):
+            self.assertEqual(507, send(0, data, 4)[0])
+        self.assertEqual(200, self.request("/api/phone-backups/limit", cookie=self.login("owner"), body={"gb": 5})[0])
+        self.assertEqual(5 * 1024 ** 3, noir._pb_limit())
+
     def test_agora_sqlite_snapshot_import(self):
         for mode in ("DELETE", "WAL"):  # Room uses WAL on Android, and a checkpoint keeps the flag.
             with self.subTest(mode), tempfile.TemporaryDirectory() as folder:

@@ -22,6 +22,23 @@ TOOLS = [
     {
         "type": "function",
         "function": {
+            "name": "sandbox_run",
+            "description": "Run a bash command in a closed sandbox that cannot reach the server. Its files stay in /home/noir. Best for code, data and anything untried. send_file can deliver files from there.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The command"},
+                    "files": {"type": "array", "items": {"type": "string"}, "description": "Paths of attachments to copy into /home/noir first"},
+                    "timeout": {"type": "integer", "description": "Seconds (default 60, max 600)"},
+                    "workdir": {"type": "string", "description": "Working directory"}
+                },
+                "required": ["command"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_file",
             "description": "Read a text file, whole or in parts. Give start_line and lines to read around a place that grep_files found.",
             "parameters": {
@@ -269,15 +286,15 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_more",
-            "description": "Open the rest of a tool result that NOIR cut. The id stands where it was cut.",
+            "description": "Open the rest of a result that was cut, or wait for a call that is still running.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "id": {"type": "string", "description": "Such as r1a2b3c4d"},
+                    "id": {"type": "string", "description": "As in the result. Without it: a list"},
                     "offset": {"type": "integer", "description": "Go on at this character"},
                     "find": {"type": "string", "description": "Or: only the lines with this text"}
                 },
-                "required": ["id"]
+                "required": []
             }
         }
     },

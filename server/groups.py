@@ -29,7 +29,7 @@ _GR_KINDS = {"web": "search and open web pages", "memory": "look into your memor
              "personal": "know your personal details", "all": "use everything that is switched on"}
 _GR_TOOLS = {"web": ("web_search", "web_fetch"), "memory": ("memory", "recall", "list_conversations", "read_conversation"),
              "files": ("read_file", "glob_files", "grep_files", "write_file", "edit_file"),
-             "commands": ("execute_shell", "list_shell_jobs", "get_shell_job", "wait_for_job", "stop_shell_job"),
+             "commands": ("execute_shell", "sandbox_run", "list_shell_jobs", "get_shell_job", "wait_for_job", "stop_shell_job"),
              "secrets": ("ssh_run", "run_with_secret")}
 _gr_cv = threading.Condition()     # guards everything below; woken when something happens
 _gr_sessions = {}             # session id -> {"key", "member" or "invite", "until", "seen"}

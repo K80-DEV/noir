@@ -5,6 +5,7 @@ NOIR is made for your home network and a VPN. Section 6 says what to do before y
 ## 1. Requirements
 - Linux (x86_64 or Pi/aarch64), Python **3.11+**
 - Packages: `sudo apt install python3 python3-cryptography tesseract-ocr ffmpeg`
+- For the sandbox (off until you turn it on in Settings, Tools): `sudo apt install bubblewrap`
 - Any OpenAI-compatible model endpoint + key (BYOK) — or Ollama on the same box
 
 ## 2. Download and verify
@@ -12,7 +13,7 @@ Take a release from its tag, because a tag does not change. The file is
 `updates/<version>/cairn.py`, and it needs nothing else next to it: the pages and the
 connectors are inside.
 ```bash
-V=0.9.2.6.1
+V=0.9.3
 curl -fLO https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v$V/updates/$V/cairn.py
 curl -fL https://raw.githubusercontent.com/K80-DEV/noir/refs/tags/v$V/updates/manifest.json
 sha256sum cairn.py        # has to be the sha256 in the manifest

@@ -102,6 +102,7 @@ def agent_loop(messages, model_cfg, send_event, cancel=None, live=None, **more):
                 raise
             failure = problem
         if not live["down"] or live["done"]:
+            _slow_after(live, cancel is not None and cancel.is_set())
             return out
         if failure is not None:
             log.info("a turn was cut off by the restart: %s", type(failure).__name__)

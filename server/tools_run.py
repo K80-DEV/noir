@@ -16,6 +16,8 @@ def _execute_tool_impl(name: str, args: dict, username=None, conv_id=None, files
             return _share_ask_execute(username, args)
         if name == "execute_shell":
             return _tool_shell(args, username)
+        elif name == "sandbox_run":
+            return _tool_sandbox(args, username)
         elif name == "list_shell_jobs":
             return _tool_list_shell_jobs(args, username)
         elif name == "get_shell_job":

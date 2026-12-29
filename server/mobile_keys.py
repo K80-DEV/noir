@@ -640,6 +640,10 @@ def _mobile_sync_handler(handler, path, write=False):
         return _mobile_archive_handler(handler, username, path[len(_MOBILE_SYNC_PATH):], query, write)
     if path == _MOBILE_SYNC_PATH + "/secrets" or path.startswith(_MOBILE_SYNC_PATH + "/secrets/"):
         return _mobile_secrets_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/secrets"):].lstrip("/"), write)
+    if path == _MOBILE_SYNC_PATH + "/backups" or path.startswith(_MOBILE_SYNC_PATH + "/backups/"):
+        return _pb_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/backups"):].lstrip("/"), write)
+    if path == _MOBILE_SYNC_PATH + "/sandbox" or path.startswith(_MOBILE_SYNC_PATH + "/sandbox/"):
+        return _box_handler(handler, username, path[len(_MOBILE_SYNC_PATH + "/sandbox"):].lstrip("/"), query, write)
     if path == _MOBILE_SYNC_PATH + "/library":
         return _mobile_library_handler(handler, username, write, query.get("skills") == "1")
     if path == _MOBILE_SYNC_PATH + "/push" or path.startswith(_MOBILE_SYNC_PATH + "/push/"):

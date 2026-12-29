@@ -123,7 +123,7 @@ class _ChatRoutes:
         qs_off_web = body.get("off_web") is True
         qs_off_think = body.get("off_think") is True
         if qs_off_shell:
-            eff_tools = eff_tools - frozenset(("execute_shell", "ssh_run", "run_with_secret"))
+            eff_tools = eff_tools - frozenset(("execute_shell", "sandbox_run", "ssh_run", "run_with_secret"))
         if qs_off_web:
             eff_tools = eff_tools - frozenset(("web_search", "web_fetch"))
         if not message and not att_ids:

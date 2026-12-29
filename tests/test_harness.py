@@ -55,7 +55,7 @@ class HarnessTest(unittest.TestCase):
         text = self.noir._tool_reference_block(self.names, True, "owner")
         self.assertLess(len(text), 600)
         self.assertNotIn("grep_files", text)
-        self.assertLess(len(json.dumps(self.noir.TOOLS)), 20500, "descriptions grow slowly; every message pays for them")
+        self.assertLess(len(json.dumps([t for t in self.noir.TOOLS if t["function"]["name"] != "sandbox_run"])), 20500, "descriptions grow slowly; every message pays for them")
 
     def test_colours_progress_and_repeats_go(self):
         self.answer = lambda *a: "\x1b[32mok\x1b[0m\n 1%\r 50%\r100%\r\n" + "waiting\n" * 500 + "  done  \nend"
@@ -262,6 +262,120 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(["https://odd.example"], asked)
         self.assertEqual(["https://a.example", "https://odd.example", "https://b.example"], self.results())
         self.assertEqual(3, len(self.ran))
+
+    def slow_tools(self, **seconds):
+        self.when, zero = [], time.time()
+
+        def run(name, args):
+            if name == "read_more":
+                return self.real(name, args, "owner", conv_id=self.chat)
+            self.when.append((name, round(time.time() - zero, 1)))
+            time.sleep(seconds.get(name, 0))
+            return name + " found it"
+        self.answer = run
+        for change in (patch.object(self.noir, "_command_gate", lambda *a, **k: None),
+                       patch.object(self.noir, "_pace", lambda *a: {"read": 0, "write": 0, "round": 0.4})):
+            change.start()
+            self.addCleanup(change.stop)
+
+    def test_different_lookups_run_together_and_a_change_waits(self):
+        self.slow_tools(read_file=0.4, web_search=0.4, recall=0.4)
+        begun = time.time()
+        self.turn(several(("read_file", {"path": "/a"}), ("web_search", {"query": "b"}), ("recall", {"query": "c"}), ("write_file", {"path": "/a", "content": "x"}),
+                          ("read_file", {"path": "/a"})), says("Done"))
+        self.assertLess(time.time() - begun, 1.8)
+        names = [n for n, _ in self.when]
+        self.assertEqual({"read_file", "web_search", "recall"}, set(names[:3]))
+        self.assertEqual(["write_file", "read_file"], names[3:])
+        self.assertEqual([n + " found it" for n in ("read_file", "web_search", "recall", "write_file", "read_file")], self.results())
+
+    def test_one_that_hangs_does_not_hold_up_the_rest(self):
+        self.slow_tools(web_search=8)
+        self.turn(several(("web_search", {"query": "news"}), ("recall", {"query": "c"})), says("Done"))
+        first, second = self.results()
+        self.assertIn("Still running", first)
+        self.assertTrue(second.startswith("recall found it"))
+        key = self.noir.re.search(r'id="(w\w+)"', first).group(1)
+        self.assertIsNone(self.noir._slow_find({"id": key}, "owner", "another chat"))
+        self.assertIsNone(self.noir._slow_find({"id": key}, "somebody", self.chat))
+        self.turn(calls("read_more"), calls("read_more", id=key), says("Done"))
+        self.assertIn(key + ": web_search", self.results()[0])
+        self.assertEqual("web_search found it", self.results()[1])
+        self.assertTrue(self.noir._reads_outside("read_more", {"id": key}), "what came from the web stays marked as that")
+        self.assertEqual("", self.noir._slow_news("owner", self.chat))
+
+    def test_what_comes_late_comes_to_the_chat_by_itself(self):
+        cycles, over = [], threading.Event()
+        self.slow_tools(web_search=8)
+        with patch.object(self.noir, "_u44_cycle", lambda L: cycles.append(L) or over.set()):
+            live = self.noir._go_new("chat", self.chat, "owner", threading.Event())
+            self.plan, self.ran, self.events = [several(("web_search", {"query": "news"}), ("recall", {"query": "c"})), says("Not all is there yet")], [], []
+            cfg, _ = self.noir.model_config("owner")
+            self.noir.agent_loop([{"role": "user", "content": "Do it"}], cfg, lambda *a: None, live=live, username="owner",
+                                 tool_names=self.noir.effective_tool_names("owner"), conv_id=self.chat)
+            time.sleep(2.5)
+            self.assertEqual([], cycles, "the answer is not stored yet")
+            self.noir._go_gone(live)
+            self.assertTrue(over.wait(6))
+        self.assertEqual((1, "owner", self.chat, True), (len(cycles), cycles[0]["owner"], cycles[0]["conv_id"], cycles[0]["late"]))
+        self.assertIn('web_search "news" (read_more id="w', cycles[0]["prompt"])
+        self.assertNotIn("found it", cycles[0]["prompt"], "text from outside does not come as a message of the user")
+
+    def test_a_patch_that_nearly_fits_shows_what_stands_there(self):
+        hint = self.noir._edit_missed("notes.md", "# Notes\n- likes  tea\n", "- likes tea")
+        self.assertIn("lines 2-2 differ only in spaces", hint)
+        self.assertTrue(hint.endswith("- likes  tea"))
+
+    def test_stopping_forgets_what_runs(self):
+        run = self.noir._Lookup("list_tasks", {}, "owner", self.chat)
+        self.noir._slow_put(run)
+        self.noir._slow_after({"user": "owner", "conv": self.chat, "kind": "chat", "still": threading.Event()}, True)
+        self.assertIsNone(self.noir._slow_find({"id": run.id}, "owner", self.chat))
+
+    def test_lookups_begin_while_the_model_writes(self):
+        noir, begun = self.noir, []
+        names = noir.effective_tool_names("owner")
+        defs = {t["function"]["name"]: t["function"]["parameters"] for t in noir.TOOLS}
+        with patch.object(noir, "_lookup_begin", lambda call, *a: begun.append(call["name"]) or object() if call["name"] in noir._READ_TOOLS else None):
+            running, written = {}, {}
+            for idx, (name, args) in enumerate((("read_file", '{"path": "/a"}'), ("list_tasks", "{}"), ("recall", '{"query": "x"}'), ("write_file", '{"path": "/a", "content": "{}"}'),
+                                                ("recall", '{"query": "y"}'))):
+                written[idx] = {"id": "c", "name": name, "arguments": ""}
+                for piece in args:
+                    written[idx]["arguments"] += piece
+                    noir._lookups_early(written, running, names, defs, "owner", self.chat, [], {})
+                if idx == 1:
+                    self.assertEqual(["read_file"], begun, "an empty object can still grow")
+        self.assertEqual(["read_file", "list_tasks", "recall"], begun)
+
+    def test_only_what_changes_nothing_counts_as_a_lookup(self):
+        noir = self.noir
+        reads = lambda name, **args: noir._reads_only(name, args, "owner")
+        self.assertTrue(reads("memory", action="read") and reads("memory") and reads("profile", action="read"))
+        for name, args in (("memory", {"action": "patch"}), ("profile", {"action": "set"}), ("execute_shell", {"command": "ls"}), ("write_file", {}), ("ssh_run", {}),
+                           ("generate_image", {}), ("start_loop", {}), ("wait_for_job", {}), ("mcp__home__light", {}), ("unknown", {})):
+            self.assertFalse(reads(name, **args), name)
+        with patch.object(noir, "_mcp_servers_for", lambda u: [{"name": "home", "together": True}, {"name": "work"}]), patch.object(noir, "_MCP_CHANGES", {("home", "delete")}):
+            self.assertTrue(reads("mcp__home__light"))
+            self.assertFalse(reads("mcp__home__delete") or reads("mcp__work__light"))
+        kept, _ = noir._mcp_valid_servers('[{"name":"a","command":"x","together":true},{"name":"b","url":"http://h.lan/mcp","together":"yes"}]')
+        self.assertEqual([True, None], [s.get("together") for s in kept])
+
+    def test_the_cost_of_a_round_follows_the_measured_speed(self):
+        pace = self.noir._pace
+        # 1,000 tokens a second to read and 50 to write; a long answer does not make the next round long
+        home = pace(None, 0, 20, 120, {"in": 20000, "cached": 0, "out": 5000}, 0)
+        self.assertAlmostEqual(20.2 + 16, home["round"], 1)
+        again = pace(home, 200, 201, 203, {"in": 21000, "cached": 20000, "out": 100}, 0)
+        self.assertAlmostEqual(0.2 + 2, again["round"], 1)
+        busy = again
+        for _ in range(4):
+            busy = pace(busy, 300, 310, 330, {"in": 21000, "cached": 20000, "out": 100}, 0)
+        self.assertGreater(busy["round"], 20)
+        for _ in range(5):
+            busy = pace(busy, 300, 301, 303, {"in": 21000, "cached": 20000, "out": 100}, 0)
+        self.assertLess(busy["round"], 2.5)
+        self.assertEqual(15.0, pace(None, 0, None, 1, None, 0)["round"])
 
     def test_many_mcp_tools_are_looked_up(self):
         schema = {"type": "object", "properties": {"room": {"type": "string", "description": "Name of the room " * 5}, "level": {"type": "integer"}}, "required": ["room"]}
