@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2.1/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2.5/",
   "files": [
     {
-      "bytes": 3243080,
+      "bytes": 3301038,
       "path": "cairn.py",
-      "sha256": "df18cc637867a3b500a2a0511eb101aa9ee44dbfb7f06a07bca60ab099d45356"
+      "sha256": "7353d095df8b70bf01fc9562b78d2a114fe1c71df4c09ba097a47ee1f761a005"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 57,
-  "notes": "NOIR 0.9.2.1 - listening for the name reacts sooner and its bugs are fixed (app): constant-open microphone, sooner vibration, written while waiting, cut-off confirmations, wrong name after Bluetooth start, retry windows, online-service switch ends listening and says why. Server side is the version number only. No new permissions, libraries or tables. Version 0.9.2.1, shared with the Android app. Nonce 57.",
-  "released_utc": "2026-12-29T15:06:15Z",
+  "nonce": 58,
+  "notes": "NOIR 0.9.2.5 - profiles for agent and user, sign-off under messages (narrowest rule wins), assistant chats get their own tab, appointments and replies in the app (off until enabled). New server table chat_kinds made by the server itself. Not a security update. Version 0.9.2.5, shared with the Android app. Nonce 58.",
+  "released_utc": "2026-12-29T17:32:46Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.2.1",
-  "sig": "JbdH49b45iHynAOyIIC4NuAfhvHnUaDGwtrqRuLD87klGG+4YXiwSl8S/TN3EqAI6BXhVXMo39vi0asdA2EYAQ=="
+  "version": "0.9.2.5",
+  "sig": "/SL7q+6TsAEAgL+K/lgwikzAakQosJ9uXSVMXnHVrf5ZQO/d+HAgYCfWafk+ZQ8GnDS70pJYrprcbDDRvVnBAQ=="
 }
