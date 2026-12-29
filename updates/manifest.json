@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.2.6.1/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.3/",
   "files": [
     {
-      "bytes": 3302464,
+      "bytes": 3362105,
       "path": "cairn.py",
-      "sha256": "ea65565ccec473ff00418bacfad3a0bacfcd6cef803de347b5e6937b640b401b"
+      "sha256": "943da781fff0de7261c00fbda48d028d9cc32b09f19108f73cc15838226f13b6"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 59,
-  "notes": "NOIR 0.9.2.6.1 - Diva theme (renamed from Miku, new teal/turquoise/pink colours), mail-check fix for Android 13 and older, credit notices for speech models and icons. Not a security update. Version 0.9.2.6.1, shared with the Android app. Nonce 59.",
-  "released_utc": "2026-12-29T21:40:49Z",
+  "nonce": 60,
+  "notes": "NOIR 0.9.3 - lookups side by side (they start while the model writes and continue in the background), app backups on the server (encrypted on the phone before they leave it), sandbox tool sandbox_run (off until the owner enables it), /home/agora renamed /home/noir. Not a security update. Version 0.9.3, shared with the Android app. Nonce 60.",
+  "released_utc": "2026-12-29T22:54:50Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.2.6.1",
-  "sig": "laboMQ/WewqMennwlZSO7sgTAQEmkz9ANNpD0Ti++v7j8O2vlU/yc7Y0KKWu3w86T7HAA3rWUk7+puhdtChpAQ=="
+  "version": "0.9.3",
+  "sig": "W2JUZ7zYaX9Zgx2uAtjYHDMKjc+P/P9WNhsiVag7DIfIJn+7wvk06RFjnBITh97PVcBrDtzxNC6f/SfBxWyJBA=="
 }
