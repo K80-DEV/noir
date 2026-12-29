@@ -192,13 +192,39 @@ class SandboxTest(unittest.TestCase):
         self.assertEqual({}, self.files())
         self.assertEqual(400, self.put("b", one, digest="0" * 64))
 
+    def test_a_folder_goes_with_its_last_file_and_what_does_not_sync_has_a_name(self):
+        def put(path):
+            data = path.encode()
+            return self.sync_request("sandbox/file?" + urllib.parse.urlencode({"path": path, "at": 1700000000000}), self.alice, data,
+                                     {"X-Noir-Sha256": hashlib.sha256(data).hexdigest()})[0]
+        self.assertEqual([200, 200], [put("away/deep/a"), put("away/b")])
+        self.run_in("ln -s /etc away/way; ln -s b away/link")
+        listing = json.loads(self.sync_request("sandbox", self.alice)[1])
+        self.assertLessEqual({"away/way", "away/link"}, set(listing["skipped"]))
+        self.assertEqual(0, listing["left_out"])
+        self.run_in("rm away/way away/link")
+        for path, left in (("away/deep/a", ["b"]), ("away/b", None)):
+            self.sync_request("sandbox/delete?path=%s&base=%s" % (path, hashlib.sha256(path.encode()).hexdigest()), self.alice, b"")
+            folder = self.noir._box_home("alice") / "away"
+            self.assertEqual(left, [p.name for p in folder.iterdir()] if folder.exists() else None)
+
+    def test_a_new_sandbox_has_another_id_than_an_emptied_one(self):
+        which = lambda: json.loads(self.sync_request("sandbox", self.alice)[1])["id"]
+        self.run_in("mkdir -p work; echo x > work/a")
+        first = which()
+        self.assertTrue(first)
+        self.run_in("rm -rf /home/noir/* /home/noir/.[!.]*")
+        self.assertEqual((first, {}), (which(), self.files()))
+        shutil.rmtree(self.noir._BOX_DIR)
+        self.assertNotEqual(first, which())
+
     def test_sync_never_leaves_the_folder(self):
         outside = Path(self.scratch.name) / "outside"
         outside.mkdir(exist_ok=True)
         (outside / "key").write_text("the key")
         self.run_in("ln -s %s way; ln -s %s/key link; mkfifo pipe; mkdir -p .ssh node_modules/x; echo k > .ssh/id; echo m > node_modules/x/m; echo ok > ok" % (outside, outside))
         self.assertEqual(["ok"], list(self.files()))
-        for path in ("way/key", "link", "pipe", ".ssh/id"):
+        for path in ("way/key", "link", "pipe", ".ssh/id", ".bashrc", "work/.profile"):
             self.assertIn(self.sync_request("sandbox/file?path=" + path, self.alice)[0], (400, 404), path)
         for path in ("way/new", "link", "pipe", "ok/below"):
             self.assertEqual(409, self.put(path, b"x"), path)

@@ -17,7 +17,10 @@ _BOX_SYNC_FILE = 64 * 1024 * 1024   # larger files are not synced
 _BOX_SYNC_FILES = 20_000
 # Made for one processor, made again at any time, or logins that belong to one device.
 _BOX_NOT_SYNCED = frozenset((".cache", "node_modules", "__pycache__", ".venv", "venv", ".npm", ".cargo", ".rustup", ".gradle", ".local", ".tmp",
-                             ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".netrc", ".git-credentials", ".pypirc", ".npmrc", ".config"))
+                             ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".netrc", ".git-credentials", ".pypirc", ".npmrc", ".config",
+                   # run by themselves on the other side, or remember what was typed
+                   ".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".zshrc", ".zshenv", ".zprofile",
+                   ".zlogin", ".ashrc", ".inputrc", ".gitconfig", ".envrc", ".bash_history", ".ash_history", ".zsh_history", ".python_history", ".node_repl_history", ".lesshst", ".viminfo"))
 _box_state = {"at": 0.0, "problem": None}
 _box_lock = Lock()
 _box_hashes = {}                    # (account, path) -> (what the file looked like, its hash)
@@ -90,8 +93,11 @@ def _box_ready():
 def _box_home(username, create=True):
     home = _BOX_DIR / hashlib.sha256(username.encode()).hexdigest()[:32]
     if create:
-        for folder in (_BOX_DIR, home):
-            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _BOX_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):
+            home.mkdir(mode=0o700)
+            # Tells the app that this is a new sandbox, not one in which everything was deleted.
+            set_setting("sandbox_id", uuid.uuid4().hex, username)
     return home
 
 
@@ -442,12 +448,13 @@ def _box_hash(username, path, name, fd):
 
 
 def _box_files(username):
-    """Everything that syncs: path -> [hash, size, time, can be run]."""
-    found, left_out = {}, 0
-    for folder, folders, names, fd in os.fwalk(_box_home(username), follow_symlinks=False):
+    """Everything that syncs: path -> [hash, size, time, can be run], the names of what is there but does not sync, and
+    how much more there may be that has no name here. The app must not take any of that for deleted."""
+    found, skipped, unknown = {}, [], []
+    for folder, folders, names, fd in os.fwalk(_box_home(username), follow_symlinks=False, onerror=unknown.append):
         inside = os.path.relpath(folder, _box_home(username))
         folders[:] = [f for f in folders if f not in _BOX_NOT_SYNCED and f.isprintable()]
-        for name in names:
+        for name in names + [f for f in folders if stat.S_ISLNK(os.stat(f, dir_fd=fd, follow_symlinks=False).st_mode)]:
             path = name if inside == "." else inside + "/" + name
             try:
                 _box_path(path)
@@ -455,12 +462,12 @@ def _box_files(username):
                 continue
             about = _box_hash(username, path, name, fd)
             if about is None or len(found) >= _BOX_SYNC_FILES:
-                left_out += 1
+                skipped.append(path)
             else:
                 found[path] = list(about)
     for key in [k for k in _box_hashes if k[0] == username and k[1] not in found]:
         _box_hashes.pop(key, None)
-    return found, left_out
+    return found, skipped, len(unknown)
 
 
 def _box_put(username, path, body, base, at, run):
@@ -508,6 +515,11 @@ def _box_remove(username, path, base):
             if now[0] != base:
                 raise _MobileSyncError(409, "the file changed on the server")
             os.unlink(name, dir_fd=fd)
+        # A folder goes with its last file.
+        while folders:
+            *folders, name = folders
+            with _box_folder(username, folders) as fd:
+                os.rmdir(name, dir_fd=fd)
     except OSError:
         return
 
@@ -520,8 +532,8 @@ def _box_handler(handler, username, action, query, write):
         if not allow_tools_for(registry_get_user(username)):
             raise _MobileSyncError(403, "this account may not use the sandbox")
         if action == "" and not write:
-            files, left_out = _box_files(username)
-            return handler._json(200, {"files": files, "left_out": left_out})
+            files, skipped, unknown = _box_files(username)
+            return handler._json(200, {"files": files, "skipped": skipped, "left_out": unknown, "id": get_setting("sandbox_id", "", username)})
         if action == "file" and not write:
             *folders, name = _box_path(query.get("path"))
             try:

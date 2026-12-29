@@ -508,7 +508,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
 
 <div class="card" id="sandboxCard" style="display:none" data-sec="owner">
   <h2>Sandbox</h2>
-  <p class="lead">A closed room where your agent can run code. A command in there has the programs of this server and one folder of its own, /home/noir. It cannot see NOIR, your files, your keys or your network. Your backups of this server do not hold it.</p>
+  <p class="lead">A closed room where your agent can run code. A command in there has the programs of this server and one folder of its own, /home/noir. It cannot see NOIR, your files, your keys or your network. Your backups of this server do not hold it. NOIR for Android can keep the files in it the same as in the sandbox on your phone. Turn that on in the app. If you empty the sandbox here, the phone fills it again.</p>
   <label class="c"><input type="checkbox" id="sbOn"><span>Use the sandbox<br><span class="hint">For every account that may run commands here, each with its own folder.</span></span></label>
   <label class="c"><input type="checkbox" id="sbNet"><span>Internet in the sandbox<br><span class="hint">Only public addresses, never your own network. Needed to install packages. In a chat that has read something from outside, commands then wait for your OK.</span></span></label>
   <p class="status" id="sbProblem" role="status"></p>
