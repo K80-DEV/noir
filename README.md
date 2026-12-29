@@ -110,9 +110,17 @@ The Android client carries its own license (GPL-3.0) in its own repository.
 
 NOIR contains no speech models. If an admin chooses to, it downloads
 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) and models with their own
-licenses: Parakeet by NVIDIA, SenseVoice and Qwen3-ASR by Alibaba, Whisper by OpenAI (MIT),
+licenses: [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA (CC BY 4.0),
+[SenseVoiceSmall](https://huggingface.co/FunAudioLLM/SenseVoiceSmall) by FunAudioLLM / FunASR, Alibaba Group
+([FunASR Model License 1.1](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md)),
+[Qwen3-ASR](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) by Alibaba (Apache-2.0), Whisper by OpenAI (MIT),
 pyannote segmentation 3.0 (MIT, © CNRS), CAM++ from 3D-Speaker (Apache-2.0) and GTCRN by
 Rong Xiaobin (MIT).
+
+Some icons are from [Feather](https://github.com/feathericons/feather) (MIT, © Cole Bemis). The library
+[cryptography](https://github.com/pyca/cryptography) (Apache-2.0 or BSD-3-Clause) is installed separately.
+
+You choose the AI models. Their licenses apply to you.
 
 ## Built with AI
 

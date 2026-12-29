@@ -13,6 +13,29 @@
 <link rel="apple-touch-icon" href="static/color.png">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<!-- Some of the icons on this page are from Feather, https://feathericons.com
+The MIT License (MIT)
+
+Copyright (c) 2013-2023 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
 <style>
 :root, [data-theme="neon"] { --bg:#05070d; --surface:#0b111c; --border:#1c2b45; --text:#dfe9f5; --dim:#8da2be; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.07); --glow2:rgba(255,45,149,0.05); --user:#11394a; --assistant:#0c1524; --tool:#0a1322; }
 [data-theme="den"]    { --bg:#1a1a2e; --surface:#16213e; --border:#0f3460; --text:#e0e0e0; --dim:#a6a9ba; --accent:#e94560; --accent2:#e94560; --glow:rgba(233,69,96,0.07); --glow2:rgba(233,69,96,0.04); --user:#2a2a55; --assistant:#0f3460; --tool:#1d1d38; }
@@ -20,7 +43,7 @@
 [data-theme="paper"]  { --bg:#f6f1e7; --surface:#fffdf8; --border:#d8cdb8; --text:#2b2620; --dim:#7a6f60; --accent:#b5482e; --accent2:#b5482e; --glow:rgba(181,72,46,0.06); --glow2:rgba(181,72,46,0.03); --user:#e8dcc4; --assistant:#ece4d2; --tool:#e4dcc9; }
 [data-theme="goblin"] { --bg:#101710; --surface:#1a241a; --border:#2f4a2f; --text:#dce8dc; --dim:#8aa08a; --accent:#7ac74f; --accent2:#7ac74f; --glow:rgba(122,199,79,0.07); --glow2:rgba(122,199,79,0.04); --user:#2c4a2c; --assistant:#1f331f; --tool:#243024; }
 [data-theme="oled"]   { --bg:#000000; --surface:#0a0a0a; --border:#1e1e1e; --text:#e6e6e6; --dim:#9c9c9c; --accent:#00e5ff; --accent2:#ff2d95; --glow:rgba(0,229,255,0.05); --glow2:rgba(255,45,149,0.04); --user:#241019; --assistant:#0a0a0a; --tool:#101010; }
-[data-theme="miku"] { --bg:#070c16; --surface:#111a29; --border:#2e6488; --text:#eaf2fb; --dim:#8ea3bd; --accent:#43cfe8; --accent2:#f4477c; --glow:rgba(67,207,232,0.10); --glow2:rgba(244,71,124,0.05); --user:#143248; --assistant:#0f1725; --tool:#14263c; }
+[data-theme="miku"] { --bg:#031a1d; --surface:#08292d; --border:#17605f; --text:#e8fffb; --dim:#8fc9c3; --accent:#39d9cb; --accent2:#ff69ad; --glow:rgba(57,217,203,0.20); --glow2:rgba(255,105,173,0.18); --user:#6d1545; --assistant:#0a3237; --tool:#0f3d42; }
 [data-theme="cyberpunk"] { --bg:#120a04; --surface:#1f1208; --border:#4a2a10; --text:#ffe8d1; --dim:#b08a68; --accent:#ff6a1a; --accent2:#ff9e3d; --glow:rgba(255,106,26,0.08); --glow2:rgba(255,158,61,0.05); --user:#5a2c10; --assistant:#2b1a0d; --tool:#241609; }
 [data-theme="dendra"] { --bg:#0d0714; --surface:#170d24; --border:#33204d; --text:#ece4f7; --dim:#9c8ab8; --accent:#b967ff; --accent2:#ff4fd8; --glow:rgba(185,103,255,0.08); --glow2:rgba(255,79,216,0.05); --user:#3a1f5c; --assistant:#1c1230; --tool:#251638; }
 [data-theme="moon"] { --bg:#efeef6; --surface:#fbfafe; --border:#cfcbe0; --text:#2a2440; --dim:#6f688a; --accent:#6a4fd8; --accent2:#a855c8; --glow:rgba(106,79,216,0.06); --glow2:rgba(168,85,200,0.03); --user:#ddd8ef; --assistant:#e4e1f0; --tool:#dcd7ec; }
@@ -426,6 +449,8 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
 #older47{color:var(--dim)!important}
 @media (max-width:640px){.composer{padding-left:8px;padding-right:8px}.msg.user{max-width:88%}.msg.assistant{max-width:100%;gap:0}.msg.assistant>.msg-avatar{display:none}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+[data-theme="miku"] .topbar{border-bottom:2px solid;border-image:linear-gradient(90deg,var(--accent),var(--accent2)) 1}
+[data-theme="miku"] .msg.user{background:linear-gradient(120deg,var(--user),#4a1a5a)}
 </style>
 </head>
 <body>
