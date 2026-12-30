@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.3/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.1/",
   "files": [
     {
-      "bytes": 3362105,
+      "bytes": 3363472,
       "path": "cairn.py",
-      "sha256": "943da781fff0de7261c00fbda48d028d9cc32b09f19108f73cc15838226f13b6"
+      "sha256": "58a3b9a1a725f0a964c8212ffad03619d82cd5e3184e4a914d883ed866617be9"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 60,
-  "notes": "NOIR 0.9.3 - lookups side by side (they start while the model writes and continue in the background), app backups on the server (encrypted on the phone before they leave it), sandbox tool sandbox_run (off until the owner enables it), /home/agora renamed /home/noir. Not a security update. Version 0.9.3, shared with the Android app. Nonce 60.",
-  "released_utc": "2026-12-29T22:54:50Z",
+  "nonce": 61,
+  "notes": "NOIR 0.9.4.1 - sandbox file sync between phone and server (off until enabled), deletions count on both sides, shell-startup files never sync, music ducks only when the voice starts. Not a security update. Version 0.9.4.1, shared with the Android app. Nonce 61.",
+  "released_utc": "2026-12-30T00:02:03Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.3",
-  "sig": "W2JUZ7zYaX9Zgx2uAtjYHDMKjc+P/P9WNhsiVag7DIfIJn+7wvk06RFjnBITh97PVcBrDtzxNC6f/SfBxWyJBA=="
+  "version": "0.9.4.1",
+  "sig": "WkmF54ok9mEKY3tiXPV3HPcgJNHP8uJZ9Ocd+eInBIjKZZsQPC9xwybTqwwwBUSONa4zXDe+DerNJ+tdZ/VgAg=="
 }
