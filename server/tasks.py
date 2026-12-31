@@ -28,6 +28,7 @@ _f18_inflight = {}             # task_id -> True while a worker owns it
 _f18_inflight_lock = _f18_threading.Lock()
 _f18_migrated = False          # Column migration once per process
 _f18_last_min = None           # minute latch, owned by the scheduler thread
+_f18_kept = [""]               # what the file already says
 def _f18_zone(username):
     """The user's IANA zone from settings ("" / bad name = system-
     local, i.e. None). A typo degrades to system-local with one log line -
@@ -585,7 +586,7 @@ def _f18_tick(now=None):
         log.warning("%d-minute gap (suspend?), firing only the current minute", gap)
         _f18_last_min = now_dt - _f18_td(minutes=1)
         gap = 1
-    fired = []
+    fired, begun = [], set()
     now_e = time.time()
     _cols = ("id", "owner", "name", "cron", "prompt", "enabled", "conv_id",
              "last_fire", "last_result", "last_ts", "created_at",
@@ -611,6 +612,8 @@ def _f18_tick(now=None):
         m_epoch = m.timestamp()
         due = []
         for t in rows:
+            if t["id"] in begun:
+                continue       # what was missed several times is made up for once
             with _f18_inflight_lock:
                 if t["id"] in _f18_inflight:
                     continue   # a live run of THIS task suppresses refire (lease is the crash twin)
@@ -635,33 +638,34 @@ def _f18_tick(now=None):
             elif not _ha_task_now(t):
                 continue       # after a failure of the other server, or only meant for one
             due.append((t, lm))
-        if not due:
-            continue
-        due = due[:8]          # one short claim txn stays short (report's limit=8)
         token = str(uuid.uuid4())
         claimed = []
-        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
-            try:
-                db.execute("BEGIN IMMEDIATE")
-                for (t, lm) in due:
-                    if not _task_claim(db, t["id"], _task_due(t, m_epoch), "server")[0]:
-                        # The phone has already run it.
-                        db.execute("UPDATE tasks SET last_fire_utc=? WHERE id=?", (m_epoch, t["id"]))
-                        continue
-                    cur = db.execute(
-                        "UPDATE tasks SET last_fire_utc=?, lease_until=?, lease_token=?"
-                        " WHERE id=? AND enabled=1"
-                        " AND (lease_until IS NULL OR lease_until<=?)"
-                        " AND (last_fire_utc IS NULL OR last_fire_utc<?)",
-                        (m_epoch, now_e + F18_LEASE_SECS, token, t["id"], now_e, m_epoch))
-                    if cur.rowcount == 1:
-                        claimed.append((t, lm))
-                db.commit()
-            except Exception:
-                db.rollback()
-                log.exception("claim txn failed (minute skipped; future minutes retry)")
-                continue
+        # A few at a time, so that no other writer has to wait for long. All of them have their turn in this minute.
+        for some in [due[at:at + 8] for at in range(0, len(due), 8)]:
+            part = []
+            with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    for (t, lm) in some:
+                        if not _task_claim(db, t["id"], _task_due(t, m_epoch), "server")[0]:
+                            # The phone has already run it.
+                            db.execute("UPDATE tasks SET last_fire_utc=? WHERE id=?", (m_epoch, t["id"]))
+                            continue
+                        cur = db.execute(
+                            "UPDATE tasks SET last_fire_utc=?, lease_until=?, lease_token=?"
+                            " WHERE id=? AND enabled=1"
+                            " AND (lease_until IS NULL OR lease_until<=?)"
+                            " AND (last_fire_utc IS NULL OR last_fire_utc<?)",
+                            (m_epoch, now_e + F18_LEASE_SECS, token, t["id"], now_e, m_epoch))
+                        if cur.rowcount == 1:
+                            part.append((t, lm))
+                    db.commit()
+                    claimed += part
+                except Exception:
+                    db.rollback()
+                    log.exception("claim txn failed (minute skipped; future minutes retry)")
         for (t, lm) in claimed:
+            begun.add(t["id"])
             lstamp = lm.strftime("%Y-%m-%dT%H:%M")  # owner wall stamp — UI contract unchanged
             if _f18_pool is None:
                 fired.append(_f18_run_task(t, lstamp, m_epoch, token))  # pool-less: serial, still claim-latched
@@ -681,6 +685,34 @@ def _f18_tick(now=None):
     return fired
 
 
+def _f18_minute_file():
+    # Beside the database and not in it: with two servers, each has its own.
+    return STATE / "tasks-minute"
+
+
+def _f18_remember():
+    """Writes down up to which minute the tasks were looked at."""
+    if _f18_last_min is None:
+        return
+    text, place = str(int(_f18_last_min.timestamp())), _f18_minute_file()
+    if text != _f18_kept[0]:
+        part = place.with_suffix(".part")
+        part.write_text(text)
+        os.replace(part, place)
+        _f18_kept[0] = text
+
+
+def _f18_recall():
+    """After a restart: goes on where the server stopped, so that nothing is lost that was due meanwhile."""
+    global _f18_last_min
+    try:
+        then = _f18_dt.fromtimestamp(int(_f18_minute_file().read_text()), _f18_ti.utc)
+    except (OSError, ValueError, OverflowError):
+        return
+    if _f18_last_min is None and then <= _f18_dt.now(_f18_ti.utc):
+        _f18_last_min = then
+
+
 def _f18_loop():
     after = time.monotonic() + F18_TICK_SECONDS
     while True:
@@ -698,6 +730,7 @@ def _f18_loop():
             _ha_standby_tasks()
             if _ha_runs_jobs():
                 _f18_tick()
+                _f18_remember()
         except Exception:
             log.exception("scheduler tick failed (continuing)")
         try:
@@ -730,6 +763,7 @@ def _f18_start():
     try:
         if _f18_pool is None:
             _f18_pool = _f18_Pool(max_workers=F18_MAX_PARALLEL, thread_name_prefix="f18-task")
+        _f18_recall()
         _f18_threading.Thread(target=_f18_loop, daemon=True, name="f18-scheduler").start()
         log.info("scheduler armed (tick %ss, host tz %s, per-user zones %s)",
                  F18_TICK_SECONDS, time.strftime("%Z") or "local",

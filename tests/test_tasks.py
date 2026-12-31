@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import test_mobile_sync
@@ -126,6 +126,32 @@ class TasksTest(unittest.TestCase):
         self.assertIsNone(self.task(none)["last_model"])
         self.assertIn("no model answered", self.task(none)["last_result"])
         self.assertEqual(self.refs("usual"), self.listed()["backups"])
+
+    def test_more_than_eight_in_one_minute_all_run(self):
+        self.plan = {"main": [[{"content": "A"}]]}
+        ids = {self.add() for _ in range(12)}
+        self.assertEqual(ids, {x["id"] for x in self.tick()})
+
+    def test_what_was_due_during_a_restart_is_made_up_for_once(self):
+        self.plan = {"main": [[{"content": "A"}]]}
+        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        missed = self.add(cron="%d * * * *" % (now - timedelta(minutes=5)).minute)
+        often = self.add()
+        not_yet = self.add(cron="%d * * * *" % (now + timedelta(minutes=20)).minute)
+        with patch.object(self.noir, "_f18_pool", None):
+            self.noir._f18_last_min = now - timedelta(minutes=10)
+            self.noir._f18_remember()
+            self.noir._f18_last_min = None                     # the server starts anew
+            self.noir._f18_recall()
+            fired = [x["id"] for x in self.noir._f18_tick(now)]
+            self.assertEqual(sorted((missed, often)), sorted(fired))
+            self.assertNotIn(not_yet, fired)
+            # A clock that was wrong must not hold back everything.
+            self.noir._f18_last_min = now + timedelta(days=1)
+            self.noir._f18_remember()
+            self.noir._f18_last_min = None
+            self.noir._f18_recall()
+            self.assertIsNone(self.noir._f18_last_min)
 
     def test_an_empty_answer_and_a_broken_provider_go_to_the_next(self):
         self.plan = {"main": [[]], "last": [[{"content": "Yes"}]]}

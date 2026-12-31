@@ -11,6 +11,7 @@ _BOX_HOME = "/home/noir"
 _BOX_QUOTA = _env_bytes("NOIR_SANDBOX_QUOTA_BYTES", 10 * 1024 ** 3)       # for each account
 _BOX_MEMORY = _env_bytes("NOIR_SANDBOX_MEMORY_BYTES", 2 * 1024 ** 3)      # all processes of one command
 _BOX_SECONDS = 600
+_BOX_FREE = 1024 ** 3               # what always stays free on the disk of the server
 _BOX_KEPT = 200_000                 # characters of the output at the beginning, and as many at the end
 _BOX_LINES = 64                     # connections at the same time
 _BOX_SYNC_FILE = 64 * 1024 * 1024   # larger files are not synced
@@ -114,7 +115,8 @@ def _box_walls(home=None, net=None):
     for path in ("/etc/ld.so.cache", "/etc/alternatives", "/etc/ssl/certs", "/etc/ca-certificates.conf", "/etc/localtime", "/etc/mime.types"):
         if os.path.exists(path):
             walls += ["--ro-bind", os.path.realpath(path) if os.path.islink(path) else path, path]
-    walls += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--dir", _BOX_HOME, "--symlink", "noir", "/home/agora"]
+    walls += ["--proc", "/proc", "--dev", "/dev", "--size", str(_BOX_MEMORY), "--tmpfs", "/dev/shm", "--remount-ro", "/dev",
+              "--size", str(_BOX_MEMORY), "--tmpfs", "/tmp", "--size", str(16 * 1024 * 1024), "--tmpfs", "/run", "--dir", _BOX_HOME, "--symlink", "noir", "/home/agora"]
     env = {"HOME": _BOX_HOME, "USER": "noir", "LOGNAME": "noir", "LANG": "C.UTF-8", "TERM": "dumb", "TMPDIR": "/tmp", "PYTHONUNBUFFERED": "1",
            "PATH": _BOX_HOME + "/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "PIP_BREAK_SYSTEM_PACKAGES": "1", "PIP_USER": "1",
            "NPM_CONFIG_PREFIX": _BOX_HOME + "/.local"}
@@ -241,8 +243,8 @@ def _box_way_out():
 # --- running ---
 
 def _box_family_memory(pid):
-    """Bytes in memory of a process and everything below it."""
-    parents, sizes = {}, {}
+    """Bytes in memory of a process and everything below it, with the files that they keep there."""
+    parents, sizes, rooms = {}, {}, {}
     page = os.sysconf("SC_PAGE_SIZE")
     for entry in os.listdir("/proc"):
         if entry.isdigit():
@@ -257,7 +259,46 @@ def _box_family_memory(pid):
             at = parents.get(at)
         if at == pid:
             total += sizes[each]
+            rooms.setdefault(parents[each], each)
+    # The folders /tmp and /dev/shm are memory too, seen through a process that lives in the room.
+    seen = set()
+    for each in rooms.values():
+        for name in ("tmp", "dev/shm"):
+            with contextlib.suppress(OSError):
+                path = "/proc/%d/root/%s" % (each, name)
+                device = os.stat(path).st_dev
+                if device not in seen and device not in _box_own_devices():
+                    seen.add(device)
+                    room = os.statvfs(path)
+                    total += (room.f_blocks - room.f_bfree) * room.f_frsize
     return total
+
+
+def _box_own_devices():
+    """The folders of the server itself. What is in those does not count."""
+    found = set()
+    for name in ("/tmp", "/dev/shm", "/"):
+        with contextlib.suppress(OSError):
+            found.add(os.stat(name).st_dev)
+    return found
+
+
+class _BoxDisk:
+    """Watches how much a running command writes. Counting a large folder takes a while, so it is done rarely, and at once if the disk fills up quickly."""
+
+    def __init__(self, home, used):
+        self.home, self.used, self.free, self.next = home, used, shutil.disk_usage(home).free, time.time() + 2
+
+    def full(self):
+        free = shutil.disk_usage(self.home).free
+        if free < _BOX_FREE:
+            return "It was stopped because the disk of the server is nearly full."
+        begun = time.time()
+        if begun < self.next and self.free - free < _BOX_QUOTA - self.used:
+            return ""
+        self.used, self.free = _box_used(self.home), free
+        self.next = time.time() + max(2, 20 * (time.time() - begun))
+        return "It was stopped because the folder of the sandbox is full (%.1f GB)." % (_BOX_QUOTA / 1024 ** 3) if self.used > _BOX_QUOTA else ""
 
 
 def _box_used(home):
@@ -272,9 +313,10 @@ def _box_used(home):
 def _box_run(username, command, timeout, workdir=""):
     """(exit code, output, what stopped it or "")."""
     home = _box_home(username)
-    if _box_used(home) > _BOX_QUOTA:
+    used = _box_used(home)
+    if used > _BOX_QUOTA:
         raise _BoxError("The folder of the sandbox is full (%d GB). Delete something there first." % (_BOX_QUOTA // 1024 ** 3))
-    if shutil.disk_usage(home).free < 1024 ** 3:
+    if shutil.disk_usage(home).free < _BOX_FREE:
         raise _BoxError("The disk of the server is nearly full.")
     shell = "/bin/bash" if os.path.exists("/bin/bash") else "/bin/sh"
     # The limits hold for everything that the command starts, and nobody inside can lift them.
@@ -296,7 +338,7 @@ def _box_run(username, command, timeout, workdir=""):
                     del last[:-_BOX_KEPT]
         reader = Thread(target=listen, daemon=True)
         reader.start()
-        until, stopped = time.time() + timeout, ""
+        until, stopped, disk = time.time() + timeout, "", _BoxDisk(home, used)
         while True:
             try:
                 process.wait(0.5)
@@ -306,6 +348,8 @@ def _box_run(username, command, timeout, workdir=""):
                     stopped = "It was stopped after %d seconds." % timeout
                 elif _box_family_memory(process.pid) > _BOX_MEMORY:
                     stopped = "It was stopped because it used more than %.1f GB of memory." % (_BOX_MEMORY / 1024 ** 3)
+                else:
+                    stopped = disk.full()
                 if stopped:
                     # The first process of the room dies with bwrap, and with it everything inside.
                     with contextlib.suppress(OSError):

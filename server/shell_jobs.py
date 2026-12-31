@@ -230,13 +230,17 @@ def _sjob_output_block(m):
         try:
             size = (d / name).stat().st_size
             with open(d / name, "rb") as f:
-                raw = f.read(SHELL_JOB_OUT_CAP)
+                if size <= SHELL_JOB_OUT_CAP:
+                    raw = f.read(SHELL_JOB_OUT_CAP)
+                else:
+                    # How it ended matters most, and errors are at the end.
+                    half = SHELL_JOB_OUT_CAP // 2
+                    raw = f.read(half)
+                    f.seek(size - half)
+                    raw += ("\n(%d bytes left out here - %s has all of it)\n" % (size - 2 * half, d / name)).encode() + f.read(half)
         except Exception:
             size, raw = 0, b""
         txt = raw.decode("utf-8", errors="replace")
-        if size > SHELL_JOB_OUT_CAP:
-            txt += "\n(truncated: %d bytes on disk, showing first %d - read_file the path for more)" % (
-                size, SHELL_JOB_OUT_CAP)
         parts.append("%s (%d bytes on disk):\n%s" % (name, size, txt))
     return "\n".join(parts)
 def _sjob_status_line(m):
@@ -274,7 +278,7 @@ def _sjob_get(args, username, wait_ms=None):
     timed = m.get("ended") is None
     head = _sjob_status_line(m)
     if timed:
-        head += "\n(still running after %dms - call wait_for_job again; the job keeps running)" % budget
+        head += "\n(still running%s - call wait_for_job to wait for it; the job keeps running)" % (" after %dms" % budget if budget else "")
     return head + "\n" + _sjob_output_block(m)
 def _tool_list_shell_jobs(args: dict, username=None) -> str:
     if not username:

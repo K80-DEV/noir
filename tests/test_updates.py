@@ -203,6 +203,17 @@ class UpdatesTest(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual([], n._f20_waits_for())
 
+    def test_long_output_of_a_background_command_shows_how_it_ended(self):
+        n = self.noir
+        n._sjob_start("echo begin; head -c 300000 /dev/zero | tr '\\0' x; echo; echo FAILED: out of cards", None, "tester")
+        job = next(m for m in (n._sjob_load(d.name) for d in n.SHELL_JOB_DIR.iterdir()) if m["cmd"].startswith("echo begin"))
+        out = n._tool_wait_for_job({"job_id": job["id"], "timeout_ms": 10000}, "tester")
+        shown = out.split("bytes on disk):", 1)[1]
+        self.assertIn("begin", shown)
+        self.assertIn("\nFAILED: out of cards", shown)
+        self.assertIn("bytes left out here", shown)
+        self.assertLess(len(out), 70000)
+
     def test_an_update_never_cuts_in_however_long_it_takes(self):
         self.pub.release("9.1", security=True)
         with patch.dict(self.noir._CANCEL_EVENTS, {"chat": threading.Event()}), self.fast(), \

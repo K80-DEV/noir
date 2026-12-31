@@ -98,6 +98,22 @@ class SandboxTest(unittest.TestCase):
         with patch.object(self.noir, "_BOX_QUOTA", 1_000_000):
             self.assertIn("is full", self.run_in("echo x"))
 
+    def test_files_in_memory_count_and_the_folder_cannot_be_overfilled_by_one_command(self):
+        with patch.object(self.noir, "_BOX_MEMORY", 100 * 1024 * 1024):
+            for place in ("/tmp", "/dev/shm"):
+                out = self.run_in("head -c 60000000 /dev/zero > %s/a; python3 -c \"import time; x = b'1' * 60000000; time.sleep(20)\"" % place)
+                self.assertIn("more than 0.1 GB of memory", out, place)
+                self.assertNotIn("passed", self.run_in("head -c 300000000 /dev/zero > %s/a && echo passed; sleep 1" % place))
+        self.assertIn("Read-only", self.run_in("echo x > /dev/file"))
+        self.assertIn("fine", self.run_in("echo x > /dev/null && head -c 4 /dev/urandom > /tmp/x && python3 -c 'import multiprocessing; multiprocessing.Lock()' && echo fine"))
+        with patch.object(self.noir, "_BOX_QUOTA", 20_000_000):
+            begun = time.time()
+            out = self.run_in("for i in $(seq 60); do head -c 5000000 /dev/zero > f$i; sleep 0.2; done; echo passed")
+            self.assertIn("folder of the sandbox is full", out)
+            self.assertNotIn("passed", out)
+            self.assertLess(time.time() - begun, 10)
+        self.assertLess(self.noir._box_used(self.noir._box_home("alice")), 60_000_000)
+
     # the way out
 
     def test_internet_goes_through_the_proxy_and_only_to_public_addresses(self):
