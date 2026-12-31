@@ -1,18 +1,18 @@
 {
   "schema": 1,
-  "version": "0.9.4.8.1",
+  "version": "0.9.4.8.2",
   "min_allowed_version": "0.6",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.1/",
-  "nonce": 62,
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.2/",
+  "nonce": 63,
   "security": false,
-  "released_utc": "2026-12-31T17:57:47Z",
-  "notes": "NOIR 0.9.4.8.1 - bug fixes: scheduled tasks survive a restart and all tasks of a minute run, the sandbox keeps its limits, long jobs show the beginning and the end of their output. Not a security update. Version 0.9.4.8.1, shared with the Android app. Nonce 62.",
+  "released_utc": "2026-12-31T20:14:10Z",
+  "notes": "NOIR 0.9.4.8.2 - bug fixes: tasks and answers work until they are finished regardless of the output budget, scheduled tasks are not left half done, a full context no longer ends a task, and files the AI writes count towards the context. Not a security update. Version 0.9.4.8.2, shared with the Android app. Nonce 63.",
   "files": [
     {
       "path": "cairn.py",
-      "sha256": "95ef6734631858a9d5c5032dbde3cb7c930662e74f034952b3759e239753e500",
-      "bytes": 3367288
+      "sha256": "1bdbdab4b9b246d7fc23b2eea5271e510e905fad391fda36c4fe212305c17848",
+      "bytes": 3373599
     }
   ],
-  "sig": "LvGpLe+N/Of6xAFQ1v7k/MJYBzXKkyxWHl/H/Owqc4X4JX1oJeb+3G1ktPqWqYE2hvaENVx7uHDbnZCUQsmTDA=="
+  "sig": "yCGHyoTxikUQu1tiK+KBXCTvBahwxcz7f0TGG5wRUiJc3crJ89lods8uOMJdWrvVKByBg0YLnnyhK0oOlNZRBg=="
 }
