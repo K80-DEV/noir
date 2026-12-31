@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.1/",
+  "schema": 1,
+  "version": "0.9.4.8.1",
+  "min_allowed_version": "0.6",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.1/",
+  "nonce": 62,
+  "security": false,
+  "released_utc": "2026-12-31T17:57:47Z",
+  "notes": "NOIR 0.9.4.8.1 - bug fixes: scheduled tasks survive a restart and all tasks of a minute run, the sandbox keeps its limits, long jobs show the beginning and the end of their output. Not a security update. Version 0.9.4.8.1, shared with the Android app. Nonce 62.",
   "files": [
     {
-      "bytes": 3363472,
       "path": "cairn.py",
-      "sha256": "58a3b9a1a725f0a964c8212ffad03619d82cd5e3184e4a914d883ed866617be9"
+      "sha256": "95ef6734631858a9d5c5032dbde3cb7c930662e74f034952b3759e239753e500",
+      "bytes": 3367288
     }
   ],
-  "min_allowed_version": "0.6",
-  "nonce": 61,
-  "notes": "NOIR 0.9.4.1 - sandbox file sync between phone and server (off until enabled), deletions count on both sides, shell-startup files never sync, music ducks only when the voice starts. Not a security update. Version 0.9.4.1, shared with the Android app. Nonce 61.",
-  "released_utc": "2026-12-30T00:02:03Z",
-  "schema": 1,
-  "security": false,
-  "version": "0.9.4.1",
-  "sig": "WkmF54ok9mEKY3tiXPV3HPcgJNHP8uJZ9Ocd+eInBIjKZZsQPC9xwybTqwwwBUSONa4zXDe+DerNJ+tdZ/VgAg=="
+  "sig": "LvGpLe+N/Of6xAFQ1v7k/MJYBzXKkyxWHl/H/Owqc4X4JX1oJeb+3G1ktPqWqYE2hvaENVx7uHDbnZCUQsmTDA=="
 }
