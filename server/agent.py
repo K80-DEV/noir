@@ -718,7 +718,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             finish_reason = None
             ended = False
             side = gate is None and bool(username)      # lookups may run side by side
-            begun, asked_at, first_at, characters = {}, time.time(), None, 0
+            begun, asked_at, first_at, characters, thinks = {}, time.time(), None, 0, False
 
             try:
                 _b7_resp = _open_model(model_cfg, payload)
@@ -761,6 +761,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                     # Reasoning (chain of thought) - stream it; the owner wants to see it
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning") or ""
                     if reasoning:
+                        thinks = True
                         _p1g_c[1] += len(reasoning.encode("utf-8", "ignore"))
                         if _p1g_c[1] > 10485760:
                             raise RuntimeError("provider response exceeded the 10 MB reasoning byte budget")
@@ -823,6 +824,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                                            username, conv_id, messages, approval_turn)
 
             pace = _pace(pace, asked_at, first_at, time.time(), use, characters)
+            _usage_speed(usage, use, model, asked_at, first_at, time.time(), bool(use and use.get("thought")) and not thinks)
             _usage_add(usage, use, _cache_why(conv_id, model_cfg, payload, use), username, model_cfg, model)
 
             if cancel is not None and cancel.is_set():

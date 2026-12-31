@@ -79,6 +79,7 @@ class UsageTest(unittest.TestCase):
     def test_a_chat_shows_its_share_and_the_likely_cause(self):
         self.figures = [self.told(4000, 0), self.told(4000, 3000), self.told(4000, 0)]
         first = self.chat("Hello")
+        self.assertEqual(first["usage"].pop("speed")["rn"], 4000)
         self.assertEqual(first["usage"], {"in": 4000, "out": 5, "told": 4000, "cached": 0, "why": "first"})
         conv = first["conversation_id"]
         self.assertNotIn("why", self.chat("Again", conv)["usage"])
@@ -94,6 +95,7 @@ class UsageTest(unittest.TestCase):
     def test_not_reported_is_not_zero(self):
         self.figures = [{"prompt_tokens": 300, "completion_tokens": 5}]
         done = self.chat("Hello")
+        self.assertEqual(done["usage"].pop("speed")["tn"], 1)
         self.assertEqual(done["usage"], {"in": 300, "out": 5})
         self.assertNotIn("usage", self.chat("No figures at all", done["conversation_id"]))
         self.assertEqual(self.request("/api/usage", cookie=self.owner)[1]["models"][0]["told"], 0)
@@ -113,6 +115,17 @@ class UsageTest(unittest.TestCase):
         self.assertEqual(read({"output_tokens": 7}, start), {"in": 100, "cached": 80, "out": 7})
         for odd in ("x", [], {"prompt_tokens": "9"}, {"prompt_tokens": 5, "prompt_tokens_details": {"cached_tokens": 9}}):
             self.assertIsNone((read(odd) or {"cached": None})["cached"])
+
+    def test_the_cache_does_not_make_reading_look_fast(self):
+        add, total = self.noir._usage_speed, {}
+        add(total, {"in": 100000, "cached": 98000, "out": 100}, "m", 10, 11, 13, False)
+        # Nearly all of it from the cache, a burst, and thinking that nobody saw: none of them tells how fast it is.
+        add(total, {"in": 100000, "cached": 99950, "out": 100}, "m", 20, 21, 21.1, False)
+        add(total, {"in": 9000, "cached": 0, "out": 900}, "m", 30, 60, 61, True)
+        add(total, None, "m", 30, 60, 61, False)
+        self.assertEqual(total["speed"], {"model": "m", "rn": 2000, "rs": 1, "wn": 100, "ws": 2, "tn": 3, "ts": 32, "at": 61})
+        add(total, {"in": 4000, "cached": None, "out": 50}, "other", 40, 42, 43, False)
+        self.assertEqual(total["speed"], {"model": "other", "rn": 4000, "rs": 2, "wn": 50, "ws": 1, "tn": 1, "ts": 2, "guess": 1, "at": 43})
 
     def test_the_first_difference_is_the_cause(self):
         def why(before, after, use=None, tools=((), ()), pause=1):

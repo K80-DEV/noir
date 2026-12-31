@@ -458,7 +458,7 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
   <button id="menuBtn" class="icon-btn" aria-label="Chat list" title="Chat list">
     <svg viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
   </button>
-  <span id="convPill" class="convpill" title="current conversation"><span class="cpt" id="convPillTitle">New chat</span><span id="ctxMeter" class="ctxmeter"></span></span>
+  <span id="convPill" class="convpill" title="current conversation"><span class="cpt" id="convPillTitle">New chat</span><span id="ctxMeter" class="ctxmeter"></span><span id="speedMeter" class="ctxmeter" hidden></span></span>
   <button id="exportBtn" class="icon-btn" title="Options for this chat" aria-label="Options for this chat" hidden>
     <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
   </button>
@@ -1520,7 +1520,33 @@ function replyActs(b) {
   }
   return acts;
 }
+/* How fast the model of this chat was lately. The time it looks back is chosen in Settings, Usage. */
+let speedChat, speedSeen = new Map();
+function speedKeep(use) {
+  if (speedChat !== currentConv) { speedChat = currentConv; speedSeen = new Map(); }
+  if (use && use.speed) speedSeen.set(use.speed.at, use);
+  speedShow();
+}
+function speedShow() {
+  const el = document.getElementById('speedMeter');
+  let minutes = 0;
+  try { minutes = +localStorage.getItem('noir-speed') || 0; } catch (e) {}
+  const since = Date.now() / 1000 - minutes * 60;
+  const now = speedChat === currentConv && minutes ? [...speedSeen.values()].filter((u) => u.speed.at >= since).sort((x, y) => x.speed.at - y.speed.at) : [];
+  el.hidden = !now.length;
+  if (!now.length) return;
+  const model = now[now.length - 1].speed.model, all = { rn: 0, rs: 0, wn: 0, ws: 0, tn: 0, ts: 0, told: 0, cached: 0, guess: 0 };
+  now.filter((u) => u.speed.model === model).forEach((u) => {
+    for (const k in all) all[k] += u.speed[k] || u[k] || 0;
+  });
+  const rate = (n, s) => s ? (n / s).toLocaleString(undefined, { maximumFractionDigits: n / s < 100 ? 1 : 0 }) : '\u2014';
+  el.textContent = 'Reads ' + rate(all.rn, all.rs) + ' t/s \u00b7 writes ' + rate(all.wn, all.ws) + ' t/s \u00b7 ' + (cachePct(all) || '\u2014') + ' cached' + (all.tn ? ' \u00b7 TTFT ' + (all.ts / all.tn).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' s' : '');
+  el.title = model + ', average of the last ' + minutes + ' minutes. Reading counts only new text, because text from the cache needs almost no time. TTFT is the time to first token.'
+    + (all.guess ? ' This provider does not say what came from its cache, so reading may look faster than it is.' : '');
+}
+setInterval(speedShow, 15000);
 function replyUse(b, use) {
+  speedKeep(use);
   if (!b) return;
   const acts = replyActs(b);
   if (!use || !use.in) return;

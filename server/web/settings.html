@@ -1061,6 +1061,9 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
     <option value="1">Today</option><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="365">Last 365 days</option>
   </select></div>
   <div id="usageList"></div>
+  <div class="row" style="margin-top:8px"><label for="speedWindow">Speed counter in the chat</label><select id="speedWindow">
+    <option value="">Off</option><option value="1">Last minute</option><option value="5">Last 5 minutes</option><option value="15">Last 15 minutes</option><option value="60">Last hour</option><option value="240">Last 4 hours</option></select></div>
+  <div class="hint">Shows how fast the model reads new text and writes on average, how much came from the cache, and the time to first token (TTFT). Saved in this browser.</div>
 </div>
   <div class="card" data-sec="personal">
   <h2>System</h2>
@@ -2898,6 +2901,8 @@ async function loadUsage() {
   d.models.forEach((m) => show(m.model + (m.provider ? ' (' + m.provider + ')' : ''), m));
 }
 document.getElementById('usageDays').onchange = loadUsage;
+try { document.getElementById('speedWindow').value = localStorage.getItem('noir-speed') || ''; } catch (e) {}
+document.getElementById('speedWindow').onchange = (e) => { try { localStorage.setItem('noir-speed', e.target.value); } catch (x) {} };
 loadUsage();
 async function loadStatus() {
   // DOM build with textContent. Also: anonymous health is now just

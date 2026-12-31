@@ -156,6 +156,9 @@ def _usage_read(told, before=None):
     for key in ("completion_tokens", "output_tokens"):
         if num(told.get(key)) is not None:
             out["out"] = told[key]
+    more = told.get("completion_tokens_details")
+    if isinstance(more, dict) and num(more.get("reasoning_tokens")):
+        out["thought"] = more["reasoning_tokens"]
     if out["cached"] is not None and out["cached"] > (out["in"] or 0):
         out["cached"] = None
     return out
@@ -198,6 +201,28 @@ def _cache_why(conv_id, cfg, payload, use, now=None):
     if use["in"] < 1024:
         return "short"
     return "pause" if now["at"] - last["at"] > 300 else "provider"
+
+
+_SPEED_READ, _SPEED_WRITE = 1000, 0.3       # less new text, or a burst all at once, says nothing about the speed
+
+
+def _usage_speed(total, use, model, asked, first, last, hidden):
+    """Adds what one request says about the speed of the model to its reply: tokens and seconds of reading and of writing.
+    Only new text counts as read, because what comes from the cache needs almost no time.
+    tn and ts are the requests and their time to first token: the user waits for hidden thinking, too."""
+    if total is None or not use or first is None or first <= asked:
+        return
+    fresh = (use["in"] or 0) - (use["cached"] or 0)
+    read = (fresh, first - asked) if fresh >= _SPEED_READ and not hidden else (0, 0)
+    write = (use["out"], last - first) if use["out"] and last - first >= _SPEED_WRITE and not hidden else (0, 0)
+    speed = total.get("speed") or {}
+    if speed.get("model") != model:             # another one took over
+        speed = {"model": model, "rn": 0, "rs": 0, "wn": 0, "ws": 0, "tn": 0, "ts": 0}
+    for key, value in zip(("rn", "rs", "wn", "ws", "tn", "ts"), read + write + (1, first - asked)):
+        speed[key] = round(speed[key] + value, 3)
+    if read[0] and use["cached"] is None:
+        speed["guess"] = 1                      # the provider does not say what it had in its cache
+    total["speed"] = dict(speed, at=int(last))
 
 
 def _usage_add(total, use, why, username, cfg, model):
