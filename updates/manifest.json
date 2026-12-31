@@ -1,18 +1,18 @@
 {
-  "schema": 1,
-  "version": "0.9.4.8.2",
-  "min_allowed_version": "0.6",
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.2/",
-  "nonce": 63,
-  "security": false,
-  "released_utc": "2026-12-31T20:14:10Z",
-  "notes": "NOIR 0.9.4.8.2 - bug fixes: tasks and answers work until they are finished regardless of the output budget, scheduled tasks are not left half done, a full context no longer ends a task, and files the AI writes count towards the context. Not a security update. Version 0.9.4.8.2, shared with the Android app. Nonce 63.",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.3/",
   "files": [
     {
+      "bytes": 3377943,
       "path": "cairn.py",
-      "sha256": "1bdbdab4b9b246d7fc23b2eea5271e510e905fad391fda36c4fe212305c17848",
-      "bytes": 3373599
+      "sha256": "d1556979f8135589e9e6aefc8a61b2ced346ed5f6427ab6ef2e7165fd5b4fcb6"
     }
   ],
-  "sig": "yCGHyoTxikUQu1tiK+KBXCTvBahwxcz7f0TGG5wRUiJc3crJ89lods8uOMJdWrvVKByBg0YLnnyhK0oOlNZRBg=="
+  "min_allowed_version": "0.6",
+  "nonce": 64,
+  "notes": "Speed counter in the chat (off by default): average prefill and decode tokens per second, cache share and time to first token over a window the user picks; only uncached text counts. Nonce 64.",
+  "released_utc": "2026-12-31T22:05:57Z",
+  "schema": 1,
+  "security": false,
+  "version": "0.9.4.8.3",
+  "sig": "QnD2lbALQugmK8OI7HeoSQUwmE5cPVn5b7PCvZrP9ZhtuDYt6sYKj8G8DXFpp0Fr+DLXXTgVi3v9vQTbVkHhDg=="
 }
