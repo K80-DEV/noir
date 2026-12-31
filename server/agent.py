@@ -22,7 +22,8 @@ def _p26_pinger(wfile, wlock, stop):
         except Exception:
             return  # connection gone; the owning handler will notice too
 
-KEEP_GOING_CUT = 12        # how often one turn goes on after the output limit
+KEEP_GOING_CUT = 12        # how often in a row one turn goes on after the output limit without getting any further
+KEEP_GOING_PART = 200      # characters; less than this is not worth a request of its own
 KEEP_GOING_SAID = 1        # how often in a row the AI is reminded that it only announced something
 _DONE_WORD = "[done]"
 # What it is about to do has to be work, and the verb has to be right there. "I'll be right here", "Let's do it!" or "I'll keep a seat
@@ -58,6 +59,57 @@ def _only_announced(text):
     return sentence.endswith((":", "\uff1a")) or bool(_GOES_ON.match(sentence) or _GOES_ON_OTHER.match(sentence) and _WORK_OTHER.search(sentence))
 
 
+_LIMIT_WORD = (r"(?:output|token|response|message|context|length|space|turn|step|reply|answer)s?(?:[ -](?:output|token|length|size|context|window|space))?[ -]"
+               r"(?:budget|limit|constraint|allowance|capacity|window)s?")
+_ENDS_FOR_ROOM = re.compile(
+    r"\b(?:i|i['\u2019]m|i['\u2019]ve|i['\u2019]ll|my|this (?:turn|response|reply|message|step|session))\b[^.!?\n]{0,80}(?:"
+    r"(?:reach|hit|ran out|run(?:ning)? (?:out|low|short)|exceed|exhaust|us(?:ed|ing) up|close to|near|due to|because of|given|out of|low on)[^.!?\n]{0,40}\b" + _LIMIT_WORD +
+    r"|\b" + _LIMIT_WORD + r"[^.!?\n]{0,40}\b(?:reach|hit|exceed|exhaust|used up|running (?:out|low)|nearly|almost|spent))"
+    r"|\b(?:due to|because of|given) (?:the |my )?" + _LIMIT_WORD + r"\b[^.!?\n]{0,60}\b(?:i|continue|stop|pause)\b"
+    r"|\bich\b[^.!?\n]{0,80}\b(?:ausgabe|token|kontext|antwort)[- ]?(?:budget|limit|grenze|l\u00e4nge)", re.I)
+
+
+def _ends_for_room(text):
+    """True if an answer ends because the AI thinks that it has no room left. The same rules as in the app."""
+    text = (text or "").rstrip()
+    return not text.endswith("```") and bool(_ENDS_FOR_ROOM.search(text[-500:]))
+
+
+def _repeats(before, part):
+    """True if most of part was written before. A model that is stuck writes the same without end."""
+    text = before + part
+    starts = range(len(before), len(text) - 39, max(40, len(part) // 40))
+    return len(starts) >= 4 and 10 * sum(text.find(text[i:i + 40]) < i for i in starts) >= 7 * len(starts)
+
+
+def _turn_tokens(messages):
+    """With what the AI wrote into its tool calls, such as whole files. It fills the context like any other text."""
+    return messages_token_count(messages) + sum(estimate_tokens(c["function"].get("arguments") or "") for m in messages for c in m.get("tool_calls") or [])
+
+
+def _drop_rounds(messages, start, keep=2):
+    """The last resort when a turn does not fit any more: its old tool rounds go, except a list of what was called.
+    Nothing before start is touched. True if something went."""
+    rounds = [i for i in range(start, len(messages)) if messages[i].get("tool_calls")]
+    if len(rounds) < keep + 2:
+        return False
+    first, edge = rounds[0], rounds[-keep]
+    calls = ["%s %s" % (c["function"]["name"], (c["function"].get("arguments") or "")[:120])
+             for m in messages[first:edge] for c in m.get("tool_calls") or []]
+    head = messages[first]
+    head["tool_calls"] = head["tool_calls"][:1]
+    result = next(m for m in messages[first:edge] if m.get("tool_call_id") == head["tool_calls"][0]["id"])
+    listed = [m["content"].partition(_DROPPED)[2].strip() for m in messages[first:edge]
+              if m.get("role") == "tool" and str(m.get("content")).startswith(_DROPPED)]
+    result["content"] = _DROPPED + "\n" + "\n".join(listed + calls)[-6000:]
+    messages[first:edge] = [head, result]
+    return True
+
+
+_DROPPED = ("[NOIR removed the older steps of this turn to make room. They are done; do not start again. Look at the files or the state "
+            "if you need details. What was called, oldest first:]")
+
+
 def _says_again(before, text):
     """True if text brings nothing new after what was written before: only _DONE_WORD, or mostly the same once more."""
     if text.strip(" \t\r\n*_`.!").lower() in ("", _DONE_WORD, "done"):
@@ -73,6 +125,10 @@ def _keep_going_note(why, cut_tool=False):
     if why == "said":
         return ("[NOIR, not the user: Your turn is about to end because you called no tool, but you wrote that you would go on. "
                 "Do it now by calling the tool. If nothing is left to do, or you need the user first, answer only %s.]" % _DONE_WORD)
+    if why == "room":
+        return ("[NOIR, not the user: You wrote that you stop because of a limit. There is no limit for the whole work: when an answer "
+                "gets too long, NOIR lets you go on by itself, and old steps are shortened. So go on now by calling the next tool, until "
+                "everything is finished. If nothing is left to do, or you need the user first, answer only %s.]" % _DONE_WORD)
     if why == "empty":
         return ("[NOIR, not the user: You ended your turn without writing an answer. Go on with the work if something is left, "
                 "or write the answer now.]")
@@ -503,7 +559,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
 
         final_text = ""
         kept = live["kept"]   # what was written before the turn went on by itself
-        cuts = reminders = 0
+        cuts = reminders = fresh = 0      # fresh: the last round that brought something new
+        begin = len(messages)
         hold = None           # what is written after a reminder, until it is clear that it says something new
 
 
@@ -552,7 +609,10 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                 if cancelled is None or not cancelled.is_set():
                     raise
                 return None
-        for iteration in range(MAX_TOOL_ITERATIONS):
+        for iteration in itertools.count():
+            # Work that gets further has no end here. Only a turn that goes in circles for this long has.
+            if iteration - (fresh if keep_going else 0) >= MAX_TOOL_ITERATIONS:
+                break
             if cancel is not None and cancel.is_set():
                 break
             # CTXGUARD-20261022 (the owner CDT, full autonomy; ported into the
@@ -575,14 +635,17 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             # turn-start trigger; refusing a plain chat on identity size alone
             # would be a worse failure than the one we fix.
             if username is not None and iteration > 0:
-                _cg_est = messages_token_count(messages)
+                _cg_est = _turn_tokens(messages)
                 _cg_lim = int(ctx_budget(username, model_cfg) * compaction_threshold_for(username))
                 for newest in (6, 3, 1) if keep_going else ():
                     # Down to 3/4 of the limit, so that this does not happen (and empty the provider's cache) every round.
                     if _cg_est > (_cg_lim if newest == 6 else _cg_lim * 3 // 4) and _shorten_tool_results(messages, newest):
                         log.info("CTXGUARD: shortened old tool results for conv %s at iteration %d (est %d > %d)",
                                  conv_id or "?", iteration, _cg_est, _cg_lim)
-                        _cg_est = messages_token_count(messages)
+                        _cg_est = _turn_tokens(messages)
+                if _cg_est > _cg_lim and keep_going and _drop_rounds(messages, begin):
+                    log.info("CTXGUARD: removed old steps for conv %s at iteration %d", conv_id or "?", iteration)
+                    _cg_est = _turn_tokens(messages)
                 if _cg_est > _cg_lim:
                     log.info("CTXGUARD: ended agent turn for conv %s at iteration %d (est %d > %d)",
                              conv_id or "?", iteration, _cg_est, _cg_lim)
@@ -601,7 +664,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             }
             if temperature is not None:
                 payload["temperature"] = temperature
-            if max_tokens is not None:
+            if max_tokens is not None and cuts < 2:      # it gets nowhere within the user's own limit
                 payload["max_tokens"] = max_tokens
             if top_p is not None:
                 payload["top_p"] = top_p
@@ -615,7 +678,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             # P3.3 agent power = owner power. Non-admins get chat, no tools.
             # P3.3 the instance tier filters what is offered (user tier =
             # web_search + web_fetch only); the dispatch guard enforces the same set.
-            if allow_tools and iteration < MAX_TOOL_ITERATIONS - 1:
+            if allow_tools and iteration - (fresh if keep_going else 0) < MAX_TOOL_ITERATIONS - 1:
                 offered = [t for t in TOOLS if tool_names is None or t["function"]["name"] in tool_names]
                 if tool_names is not None and SHARE_ASK_NAME in tool_names:
                     # The ask pseudo-tool rides OUTSIDE the TOOLS tier
@@ -925,6 +988,8 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                     came, often = seen.get(same, (None, 0))
                     often = often + 1 if came == hash(result) else 1
                     seen[same] = hash(result), often
+                    if keep_going and often == 1:
+                        fresh, _p1g_turn[0] = iteration, 0
                     result = _fit(result, _result_max(username, conv_id), username, conv_id,
                                   _reads_outside(tc["name"], _r10_args, username), "read_more" in names)
                     if often >= 3 and tc["name"] not in ("wait_for_job", "get_shell_job", "phone_look"):
@@ -940,25 +1005,29 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                 if reasoning_acc:
                     reasoning_acc.append(_rsep)
                 tseq += 1
-                kept, reminders = [], 0
+                kept, reminders, cuts = [], 0, 0
                 live["kept"] = kept
                 continue  # Next iteration: send tool results back to model
 
             # No tool calls. Either this is the answer, or the AI was cut off or stopped halfway.
             part, why = "".join(full_content), None
-            if keep_going and iteration < MAX_TOOL_ITERATIONS - 1:
+            if keep_going and iteration - fresh < MAX_TOOL_ITERATIONS - 1:
                 if finish_reason == "length":
                     why = "length" if cuts < KEEP_GOING_CUT else None
-                    cuts += 1
+                    if tool_calls_acc or len(part) < KEEP_GOING_PART:
+                        cuts += 1
+                    else:
+                        cuts = cuts + KEEP_GOING_CUT // 3 if _repeats("".join(kept), part) else 0
                 elif "tools" in payload and finish_reason != "content_filter" and reminders < KEEP_GOING_SAID:
-                    why = "said" if _only_announced(part) else "empty" if tool_log and not (kept or part.strip()) else None
+                    why = "said" if _only_announced(part) else "room" if _ends_for_room(part) else \
+                        "empty" if (tool_log or reasoning_acc) and not (kept or part.strip()) else None
                     reminders += why is not None
             if why:
                 if part:
                     kept.append(part)
                     messages.append({"role": "assistant", "content": part})
                 messages.append({"role": "user", "content": _keep_going_note(why, bool(tool_calls_acc))})
-                hold = "" if why == "said" else None
+                hold = "" if why in ("said", "room") else None
                 log.info("  the turn goes on (%s), conv %s", why, conv_id or "?")
                 log_event(username, "chat.keep_going", reason=why)
                 continue

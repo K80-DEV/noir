@@ -120,6 +120,11 @@ def _anthropic_body(payload):
     return body
 
 
+def _anthropic_end(reason, tools):
+    """An answer that was cut off must not look finished, or nobody lets it go on."""
+    return "length" if reason in ("max_tokens", "model_context_window_exceeded") else "tool_calls" if tools else "stop"
+
+
 def _anthropic_to_oai(result):
     """Non-stream Anthropic response -> OAI response shape (the daemon's
     existing choices[0].message parsing works unchanged)."""
@@ -130,7 +135,7 @@ def _anthropic_to_oai(result):
            for b in content if b.get("type") == "tool_use"]
     return {"choices": [{"message": {"role": "assistant", "content": text or None,
                                      "tool_calls": tcs or None},
-                         "finish_reason": "tool_calls" if tcs else "stop"}]}
+                         "finish_reason": _anthropic_end(result.get("stop_reason"), tcs)}]}
 
 
 def _line_iter(resp, next_line_fn):
@@ -209,7 +214,7 @@ def iter_anthropic_chunks(lines):
         elif event == "message_delta":
             sr = (d.get("delta") or {}).get("stop_reason")
             yield {"choices": [{"delta": {},
-                                "finish_reason": "tool_calls" if sr == "tool_use" else "stop"}]}
+                                "finish_reason": _anthropic_end(sr, sr == "tool_use")}]}
         elif event == "message_stop":
             break
         elif event == "error":

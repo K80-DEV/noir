@@ -426,8 +426,8 @@ TOOLS = [
                     "goal": {"type": "string", "description": "For start: the whole task, and how to tell that it is finished"},
                     "notes": {"type": "string", "description": "What you need to go on without the chat: done, left, where files are, what did not work. Replaces the earlier notes. For done or blocked: the result, or what you need."},
                     "wait_minutes": {"type": "number", "description": "For working: pause before the next step"},
-                    "max_steps": {"type": "integer", "description": "Only for start: steps until the user is asked whether it should go on, 1 - 1000 (default 50)."},
-                    "hours": {"type": "integer", "description": "Only for start: hours until the user is asked, 1 - 720 (default 24)."}
+                    "max_steps": {"type": "integer", "description": "Only for start, if the user wants a limit: steps until the user is asked, 1 - 1000."},
+                    "hours": {"type": "integer", "description": "Only for start, if the user wants a limit: hours until the user is asked, 1 - 720."}
                 },
                 "required": ["status"]
             }

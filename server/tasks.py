@@ -22,6 +22,7 @@ F18_MAX_TASKS = 100
 F18_RESULT_CHARS = 400
 F18_CATCHUP_CAP = 120          # minutes; a VM suspend must not cause a firehose
 F18_MAX_PARALLEL = 4           # Bounded worker pool for model calls
+TASK_AGAIN = (2, 30, 120)      # seconds before the last model goes on with work that it could not finish
 F18_LEASE_SECS = 900           # Fire lease; report sketched 600, agent loops with tool chains legitimately exceed 10 min — expiry is recoverable either way
 _f18_pool = None               # ThreadPoolExecutor, created in _f18_start
 _f18_inflight = {}             # task_id -> True while a worker owns it
@@ -251,6 +252,7 @@ def _task_agent(t, messages, models, errs, between=lambda: None, live=None, **tu
     Returns (text, tool_log, label of the model that answered, [what went wrong before])."""
     tool_log, failed, first = [] if live is None else live["tools"], [], next((cfg for _, cfg, _ in models if cfg), None)
     asked = get_setting("task_cloud_backups", "", t["owner"]) == "1"
+    models, pauses = list(models), list(TASK_AGAIN)
     for i, (label, cfg, why) in enumerate(models):
         if cfg is None:
             failed.append("%s: %s" % (label, why))
@@ -279,6 +281,11 @@ def _task_agent(t, messages, models, errs, between=lambda: None, live=None, **tu
         if text or errs:
             return text, tool_log, label, failed
         failed.append("%s: %s" % (label, why))
+        if i == len(models) - 1 and tool_log and pauses and get_setting("keep_going", "on", t["owner"]) != "off" and "spending limit" not in why:
+            # Work that has begun is not left half done. The same model reads what is there and goes on.
+            stop = (live or {}).get("cancel") or Event()
+            if not stop.wait(pauses.pop(0)):
+                models.append((label, cfg, None))
     return "", tool_log, None, failed
 def _task_claim(db, task, due, by):
     """One run of one task at one minute belongs to whoever asks first. Another may take it over only if it failed

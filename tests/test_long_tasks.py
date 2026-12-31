@@ -76,13 +76,14 @@ class LongTasksTest(unittest.TestCase):
 
     # one turn
 
-    def turn(self, *plan, messages=None, tools=True):
+    def turn(self, *plan, messages=None, tools=True, all_used=True):
         self.plan, events = list(plan), []
         cfg, err = self.noir.model_config("owner")
         self.assertIsNone(err)
         text, _, _ = self.noir.agent_loop(messages or [{"role": "user", "content": "Do it"}], cfg, lambda kind, data: events.append((kind, data)),
                                           username="owner", allow_tools=tools, tool_names=frozenset(["execute_shell"]), conv_id=self.chat)
-        self.assertEqual([], self.plan)
+        if all_used:
+            self.assertEqual([], self.plan)
         self.events = events
         self.streamed = "".join(d["content"] for kind, d in events if kind == "message")
         return text
@@ -101,6 +102,70 @@ class LongTasksTest(unittest.TestCase):
     def test_an_endless_answer_ends(self):
         most = self.noir.KEEP_GOING_CUT
         self.assertEqual("a" * (most + 1), self.turn(*[says("a", "length")] * (most + 1)))
+
+    def test_there_is_no_end_as_long_as_something_new_comes(self):
+        parts = [" ".join("word%d" % (n * 100 + i) for i in range(60)) for n in range(40)]
+        self.assertEqual("".join(parts) + "end", self.turn(*[says(p, "length") for p in parts], says("end")))
+        same = "the same line once more, nothing else. " * 20
+        self.turn(*[says(same, "length")] * 20, all_used=False)
+        self.assertLess(len(self.asked), 48)
+
+    def test_a_tool_call_that_never_fits_gets_more_room(self):
+        self.noir.set_setting("max_tokens", "100", "owner")
+        self.addCleanup(self.noir.set_setting, "max_tokens", "", "owner")
+        self.turn(*[calls("execute_shell", "length")] * 3, calls("execute_shell"), says("Saved"))
+        self.assertEqual([100, 100, None, None, 100], [a.get("max_tokens") for a in self.asked])
+
+    def test_who_stops_because_of_a_budget_is_told_to_go_on(self):
+        self.assertEqual("Done.", self.turn(says("Half is done. I'm running low on my output budget, so tell me to continue."), calls("execute_shell"), says("Done.")))
+        self.assertIn("no limit for the whole work", self.asked[1]["messages"][-1]["content"])
+        for text in ("I've reached the output limit for this turn. I will continue in the next message.", "Due to length constraints I'll stop here.",
+                     "I have used up most of my token budget.", "Ich h\u00f6re hier auf, weil mein Token-Limit erreicht ist."):
+            self.assertTrue(self.noir._ends_for_room(text), text)
+        for text in ("The API allows 100 requests per minute.", "Your monthly budget is 200 dollars, and I put it in the table.",
+                     "The model has an output limit of 8192 tokens."):
+            self.assertFalse(self.noir._ends_for_room(text), text)
+
+    def test_only_thinking_is_no_end(self):
+        self.assertEqual("42", self.turn([{"reasoning_content": "hm"}, "stop"], says("42")))
+
+    def test_work_that_gets_further_has_no_last_round(self):
+        with patch.object(self.noir, "MAX_TOOL_ITERATIONS", 5):
+            self.assertEqual("Done", self.turn(*[calls("execute_shell", command="ls %d" % n) for n in range(230)], says("Done")))
+            self.assertEqual(230, len(self.ran))
+            self.turn(*[calls("execute_shell")] * 20, all_used=False)
+            self.assertLess(len(self.ran), 230 + 8)
+
+    def test_a_turn_that_is_full_drops_its_oldest_steps(self):
+        self.noir.set_setting("context_budget", "20000", "owner")
+        big = lambda name, *a, **k: self.ran.append(name) or "y" * 400
+        long = "z" * 1900
+        with patch.object(self.noir, "execute_tool", big):
+            text = self.turn(*[calls("execute_shell", command="ls %d %s" % (n, long)) for n in range(120)], says("Finished"),
+                             messages=[{"role": "user", "content": "Do it"}])
+        self.assertEqual("Finished", text)
+        last = self.asked[-1]["messages"]
+        self.assertEqual("Do it", last[-1 - 2 * sum(1 for m in last if m.get("tool_calls"))]["content"])
+        self.assertIn("removed the older steps", json.dumps(last))
+        asked = [c["id"] for m in last for c in m.get("tool_calls") or []]
+        self.assertEqual(asked, [m["tool_call_id"] for m in last if m["role"] == "tool"])
+
+    def test_claude_models_say_when_they_were_cut_off(self):
+        said = {"content": [{"type": "text", "text": "Half"}], "stop_reason": "max_tokens"}
+        self.assertEqual("length", self.noir._anthropic_to_oai(said)["choices"][0]["finish_reason"])
+        self.assertEqual(["length", "tool_calls", "stop"], [self.noir._anthropic_end(*a) for a in (("max_tokens", True), ("tool_use", True), ("end_turn", False))])
+
+    def test_a_scheduled_task_goes_on_with_its_only_model(self):
+        cfg, _ = self.noir.model_config("owner")
+        def run(*plan):
+            self.plan, self.asked = list(plan), []
+            return self.noir._task_agent({"id": "t", "owner": "owner"}, [{"role": "user", "content": "Do it"}], [("main", cfg, None)], [],
+                                         send_event=lambda *a: None, allow_tools=True, tool_names=frozenset(["execute_shell"]), conv_id=self.chat)
+        with patch.object(self.noir, "TASK_AGAIN", (0, 0, 0)):
+            text, tools, used, failed = run(calls("execute_shell"), 503, says("Finished"))
+            self.assertEqual(("Finished", 1, "main", 1), (text, len(tools), used, len(failed)))
+            self.assertEqual(4, len(run(calls("execute_shell"), *[401] * 4)[3]))
+            self.assertEqual(1, len(run(401)[3]))       # it did nothing yet
 
     def test_a_failure_after_the_limit_keeps_what_is_there(self):
         self.assertEqual("Half", self.turn(says("Half", "length"), 401))
@@ -233,6 +298,14 @@ class LongTasksTest(unittest.TestCase):
             self.step(says("Hm."))
         self.assertEqual("Nothing happened in the last 3 steps.", self.row()["why"])
 
+    def test_without_limits_it_goes_on_until_it_is_done(self):
+        self.start()
+        with contextlib.closing(sqlite3.connect(self.noir.DB_PATH)) as db, db:
+            db.execute("UPDATE loops SET cycles_done=1500, created_at=1")
+        self.step(calls("execute_shell"), says("More"))
+        self.assertEqual("active", self.row()["status"])
+        self.assertIn("step 1501 of a long task. You", self.asked[0]["messages"][-1]["content"])
+
     def test_waiting_time_and_a_chat_in_between(self):
         self.start()
         self.step(calls("long_task", status="working", notes="Upload runs", wait_minutes=30), says("Later"))
@@ -260,7 +333,7 @@ class LongTasksTest(unittest.TestCase):
         self.assertIn("no long task", tool("somebody", status="done"))
         self.assertIn("too long", tool(status="working", notes="x" * 20000))
         self.assertEqual(404, self.noir._long_start("somebody", {"conv_id": self.chat, "goal": "x"})[0])
-        for bad in ({"max_steps": 0}, {"max_steps": 5000}, {"hours": "x"}, {"goal": " "}):
+        for bad in ({"max_steps": -1}, {"max_steps": 5000}, {"hours": "x"}, {"goal": " "}):
             self.assertEqual(400, self.noir._long_start("owner", {"conv_id": self.chat, "goal": "x", **bad})[0], bad)
 
     def test_an_update_waits_for_a_long_task_but_not_for_weeks(self):

@@ -46,9 +46,8 @@ def _u44_ensure(db):
 # A loop with a goal: one step follows the other until the AI says that it is done. One answer has
 # an end (the output limit, a full context, a restart); a step ends there and the next one goes on
 # from the notes that the AI keeps in the row, outside of the chat.
-LONG_STEPS = 50                # until the user is asked whether it should go on
-LONG_STEPS_MAX = 1000
-LONG_HOURS = 24
+LONG_STEPS_MAX = 1000          # until the user is asked whether it should go on; without a limit it goes on until it is finished
+LONG_STEPS_ALL = 1000000       # stands for "no limit" in the table
 LONG_HOURS_MAX = 24 * 30
 LONG_PER_ACCOUNT = 5
 LONG_GOAL_CHARS = 20000
@@ -68,8 +67,9 @@ def _long_end(username, conv_id, status, steps, why):
 def _long_text(L):
     """What the AI reads with every step. It is not kept in the chat."""
     left = max(0.0, (L["ends"] or 0) - time.time()) / 3600
-    return ("\n\n[NOIR: This is step %d of at most %d of a long task; %s left. You work alone, the user may be away. "
-            "After your answer the next step starts by itself, so you do not have to finish now.\n"
+    return ("\n\n[NOIR: This is step %d%s of a long task%s. You work alone, the user may be away. "
+            "After your answer the next step starts by itself, so you do not have to finish now. "
+            "A full answer or a full chat does not end the task: NOIR goes on by itself. Never stop or ask to go on because of a length, token or output limit.\n"
             "- Work on the task with your tools. Do not only announce what you will do.\n"
             "- Call long_task with status \"working\" and your notes whenever something is finished, and before a step gets long: what is done, "
             "what is left, where files are, what did not work. Older parts of this chat may be missing later; the notes are always there.\n"
@@ -77,7 +77,8 @@ def _long_text(L):
             "- Call long_task with status \"blocked\" if only the user can help, and say what you need.\n"
             "- If you have to wait for something, call it with status \"working\" and wait_minutes.\n"
             "The task:\n%s\n\nYour notes so far:\n%s]"
-            % (L["cycles_done"], L["max_cycles"], "%d hours" % left if left >= 2 else "%d minutes" % (left * 60),
+            % (L["cycles_done"], "" if L["max_cycles"] >= LONG_STEPS_ALL else " of at most %d" % L["max_cycles"],
+               "" if not L["ends"] else "; %d hours left" % left if left >= 2 else "; %d minutes left" % (left * 60),
                L["goal"], (L["notes"] or "").strip() or "(none yet)"))
 
 
@@ -130,9 +131,10 @@ def _long_close(lid, status, why, username, conv):
         _long_end(username, conv, status, steps[0], why)
 
 
-def _long_number(value, usual, most):
-    if value in (None, ""):
-        return usual
+def _long_number(value, most):
+    """0: no limit."""
+    if value in (None, "", 0):
+        return 0
     value = int(value)
     if not 1 <= value <= most:
         raise ValueError
@@ -143,10 +145,11 @@ def _long_start(username, body):
     """Starts a long task, or continues one that waits. Returns (http code, payload)."""
     conv, goal = str(body.get("conv_id") or "").strip(), str(body.get("goal") or "").strip()
     try:
-        steps, hours = _long_number(body.get("max_steps"), LONG_STEPS, LONG_STEPS_MAX), _long_number(body.get("hours"), LONG_HOURS, LONG_HOURS_MAX)
+        steps, hours = _long_number(body.get("max_steps"), LONG_STEPS_MAX), _long_number(body.get("hours"), LONG_HOURS_MAX)
     except (TypeError, ValueError, OverflowError):
         return 400, {"error": "max_steps must be between 1 and %d, and hours between 1 and %d" % (LONG_STEPS_MAX, LONG_HOURS_MAX)}
     now = time.time()
+    ends = now + 3600 * hours if hours else 0
     with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
         _u44_ensure(db)
         row = db.execute("SELECT user_id FROM conversations WHERE id=?", (conv,)).fetchone()
@@ -167,14 +170,14 @@ def _long_start(username, body):
         try:
             if waits:
                 lid = waits[0]
-                db.execute("UPDATE loops SET status='active', next_fire=?, max_cycles=cycles_done+?, ends=?, fails=0, idle=0, why=NULL,"
-                           " lease_until=NULL WHERE id=?", (now, steps, now + 3600 * hours, lid))
+                db.execute("UPDATE loops SET status='active', next_fire=?, max_cycles=CASE WHEN ?=0 THEN %d ELSE cycles_done+? END, ends=?, fails=0, idle=0, why=NULL,"
+                           " lease_until=NULL WHERE id=?" % LONG_STEPS_ALL, (now, steps, steps, ends, lid))
             else:
                 lid = str(uuid.uuid4())
                 db.execute("UPDATE loops SET status='stopped' WHERE conv_id=? AND goal IS NOT NULL AND status='paused'", (conv,))
                 db.execute("INSERT INTO loops (id, owner, conv_id, prompt, interval_secs, max_cycles, cycles_done, next_fire, status,"
                            " created_at, goal, notes, ends, fails, idle) VALUES (?,?,?,'',?,?,0,?,'active',?,?,?,?,0,0)",
-                           (lid, username, conv, U44_MIN_INTERVAL, steps, now, now, goal, str(body.get("notes") or "")[:LONG_NOTES_CHARS], now + 3600 * hours))
+                           (lid, username, conv, U44_MIN_INTERVAL, steps or LONG_STEPS_ALL, now, now, goal, str(body.get("notes") or "")[:LONG_NOTES_CHARS], ends))
         except sqlite3.IntegrityError:
             return 409, {"error": "a loop or a long task runs in this chat already - stop it first"}
     log_event(username, "longtask.start", conv_id=conv, max_steps=steps, hours=hours)
@@ -190,7 +193,7 @@ def _long_after(L, ok, res):
         row = db.execute("SELECT * FROM loops WHERE id=? AND lease_token=? AND status='active'", (L["id"], L["lease_token"])).fetchone()
         if row is None:
             return                            # stopped, or another server took over
-        fails = 0 if ok else (row["fails"] or 0) + 1
+        fails = 0 if ok else 1 if "| tools:" in (res or "") else (row["fails"] or 0) + 1
         idle = 0 if not ok or said.get("noted") or said.get("wait") or "| tools:" in (res or "") else (row["idle"] or 0) + 1
         status, why, after = "active", None, now
         if said.get("status") in ("done", "blocked"):
@@ -205,7 +208,7 @@ def _long_after(L, ok, res):
             status, why = "paused", "Nothing happened in the last %d steps." % idle
         elif row["cycles_done"] >= row["max_cycles"]:
             status, why = "paused", "%d steps are used up." % row["cycles_done"]
-        elif now >= (row["ends"] or 0):
+        elif row["ends"] and now >= row["ends"]:
             status, why = "paused", "The time for this task is over."
         elif not ok:
             after = now + _LONG_RETRY[fails - 1]
@@ -392,7 +395,8 @@ def _u44_cycle(L, live=None):
         return False, str(e)
     except Exception as e:
         log.exception("loop cycle failed")
-        return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180]
+        # A step that did something before it failed was not for nothing.
+        return False, "crashed: " + type(e).__name__ + ": " + str(e)[:180] + (" | tools: yes" if L.get("goal") and live and live["tools"] else "")
     finally:
         _go_gone(live)
 

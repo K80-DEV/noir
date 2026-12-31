@@ -847,14 +847,15 @@ every step. That is why a full context or a restart does no harm.</li>
 <li><b>Stop</b> above the message field ends the step that is running, too.</li>
 </ul>
 <h2>Limits</h2>
-<p>After 50 steps or 24 hours NOIR pauses and asks you. You can choose up to 1000 steps and 30 days. It also pauses when three steps
-in a row did nothing. Each step costs tokens like a normal message, so start with a small number if your provider is expensive.
+<p>There is none unless you set one: a long task works until it is finished. If you want NOIR to pause and ask you, choose a number of
+steps (up to 1000) or hours (up to 30 days). It always pauses when three steps in a row did nothing, and at your spending limit. Each step
+costs tokens like a normal message, so set a limit if your provider is expensive.
 Questions before commands work as in any chat: a step waits for your answer until the question runs out.</p>
 <h2>Loops</h2>
 <p>A loop is something else: it sends the same message every few seconds, minutes or days. Use it to look at something regularly.</p>
 <h2>Replies that stop too early</h2>
-<p>This also works without a long task. If a reply is cut off at the output limit, NOIR lets the model go on from there, up to twelve
-times. If your AI writes that it will do something and then stops, NOIR reminds it once or twice. When a turn fills the context, old
+<p>This also works without a long task. If a reply is cut off at the output limit, NOIR lets the model go on from there, as often as
+needed while something new comes. If your AI writes that it will do something, or that it stops because of a limit, NOIR reminds it once or twice. When a turn fills the context, old
 results of tools are shortened. You can turn this off in the settings, under "Advanced", where you also set the output limit.</p>
 """
 HELP_INDEX.append(("updates", "Updates", "security updates, automatic updates and what the updater will never do"))

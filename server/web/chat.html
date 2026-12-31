@@ -3292,10 +3292,10 @@ function cmLongOpen(old) {
   b.appendChild(toolSheetEl('tsheet-sub', old ? (old.why || 'It waits for you.') + ' You can write in the chat first, for example to answer a question.'
     : 'The AI works on this step by step, also while you are away. When an answer reaches its limit, the next step goes on from its notes. It uses your model and your tools, and every step costs tokens.'));
   function field(text, el) { var l = toolSheetEl('tlabel', text), n = document.createElement('label'); n.style.display = 'block'; n.style.marginTop = '10px'; n.appendChild(l); el.style.width = '100%'; el.style.boxSizing = 'border-box'; n.appendChild(el); b.appendChild(n); return el; }
-  function number(text, v, most) { var i = document.createElement('input'); i.type = 'number'; i.min = '1'; i.max = String(most); i.value = String(v); return field(text, i); }
+  function number(text, most) { var i = document.createElement('input'); i.type = 'number'; i.min = '1'; i.max = String(most); i.placeholder = 'No limit'; return field(text, i); }
   var goal = null;
   if (!old) { goal = document.createElement('textarea'); goal.rows = 5; goal.maxLength = 20000; goal.placeholder = 'What should be finished, and how can the AI tell that it is?'; field('Task', goal); }
-  var steps = number('Ask me after this many steps (1 - 1000)', 50, 1000), hours = number('Ask me after this many hours (1 - 720)', 24, 720);
+  var steps = number('Ask me after this many steps (1 - 1000, empty: until it is finished)', 1000), hours = number('Ask me after this many hours (1 - 720, empty: until it is finished)', 720);
   var er = document.createElement('div'); er.className = 'loerr'; er.setAttribute('role', 'alert'); b.appendChild(er);
   var bar = document.createElement('div'); bar.className = 'loacts';
   function button(text, fn) { var k = document.createElement('button'); k.className = 'btn'; k.type = 'button'; k.textContent = text; k.addEventListener('click', fn); bar.appendChild(k); }
