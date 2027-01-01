@@ -189,8 +189,7 @@ def _import_kai_identity(d, username, stats, source="Kai"):
                 if _store_total_bytes(folder, exclude=path.name) + len(text.encode("utf-8")) > MEMORY_TOTAL_CAP:
                     log.warning("%s import: the memory store of %s is full", source, username)
                     break
-                path.write_text(text)
-                path.chmod(0o600)
+                _write_whole(path, text)
                 stats["memories"] += len(parts) - 1
                 wrote = True
     soul = d.get("soul_text")

@@ -25,8 +25,6 @@ import subprocess as _cs_sp
 import tempfile as _cs_tf
 import shutil as _cs_sh
 CS_TIMEOUT_MAX = 300
-CS_OUT_CAP = 50000
-CS_ERR_CAP = 10000
 CS_SECRET_MAX = 4              # secrets per run_with_secret call
 _CS_HOST_RE = r"[A-Za-z0-9._-]{1,253}"
 _CS_ENV_RE = r"[A-Z][A-Z0-9_]{0,31}"
@@ -38,9 +36,7 @@ def _cs_tmpdir():
         return _cs_tf.mkdtemp(prefix="cairn-cs-")
 
 def _cs_render(r):
-    out = (r.stdout or "")[:CS_OUT_CAP] if isinstance(r.stdout, str) else ""
-    err = (r.stderr or "")[:CS_ERR_CAP] if isinstance(r.stderr, str) else ""
-    return "exit_code: %s\nstdout: %s\nstderr: %s" % (r.returncode, out, err)
+    return _shell_said(r.returncode, *(x if isinstance(x, str) else "" for x in (r.stdout, r.stderr)))
 
 # Logins that NOIR itself uses. No tool can use or list them.
 _VAULT_OWN = ("vaultwarden-login", "backup-nextcloud")
@@ -170,7 +166,7 @@ def _run_with_secret(username, args):
             _rc, _so, _se = _shell_run_bounded(command, timeout, env=full_env)
         except _cs_sp.TimeoutExpired:
             return "Error: run_with_secret timed out after %d s" % timeout
-        return "exit_code: %s\nstdout: %s\nstderr: %s" % (_rc, (_so or "")[:CS_OUT_CAP], (_se or "")[:CS_ERR_CAP])
+        return _shell_said(_rc, _so, _se)
     try:
         return run_chain(0, {})
     except RuntimeError as e:

@@ -611,8 +611,7 @@ class MaraHandler(_GetRoutes, _PostRoutes, _ChatRoutes, BaseHTTPRequestHandler):
                 return
             p.parent.mkdir(parents=True, exist_ok=True)
             p.parent.chmod(0o700)
-            p.write_text(content)
-            p.chmod(0o600)
+            _write_whole(p, content)
         reload_identity()
         resp = {"ok": True, "name": name, "size": size}
         if size > MEMORY_FILE_WARN:

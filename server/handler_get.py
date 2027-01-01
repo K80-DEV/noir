@@ -992,7 +992,7 @@ class _GetRoutes:
             # shapes - this route serves memory files, not the filesystem.
             fpath = _memory_file_path(fname, u["username"])
             if fpath is not None and fpath.exists():
-                self._json(200, {"name": fname, "content": fpath.read_text()[:50000]})
+                self._json(200, {"name": fname, "content": fpath.read_text()})
             else:
                 self._json(404, {"error": "not found"})
         elif path == "/api/skills":

@@ -42,21 +42,41 @@ _WORK_OTHER = re.compile(
     r"|revis|busc|le(?:er|o)\b|escrib|abr|cre[ao]|corr|ejecut|empez|comprob|mir[ao]"
     r"|v\u00e9rif|regard|cherch|lire|\u00e9cri|ouvr|cr\u00e9|lanc|ex\u00e9cut|commenc"
     r"|verific|procur|l(?:er|endo)\b|escrev|execut|come\u00e7|controll|cerc|legg|scriv|apr[io]|esegu|inizi)", re.I)
+# Where nothing is being worked on. "I'll get the blankets" or "I'll check on you later" is no work.
+_CLEAR_WORK = re.compile(
+    r"\b(?:check|inspect|examin|investigat|analy[sz]|review|verif|test|run(?:ning)? (?:the|a|an|it|that|this|these|those|some|all)\b|search|look|fetch|download|upload|install|updat|fix|edit|delet|renam|build|compil|deploy|configur|set up|continu|proceed|query|scan|convert|calculat|moving on|get started|start (?:with|by)|write|writing|draft|creat|generat|call the|use the)", re.I)
+_TO_SOMEBODY = re.compile(r"\b(?:check|look|test|fix|build|writ|draft|creat|updat|review|search)\w*(?:\s+(?:at|on|in on|after|to))?\s+(?:you|us|me|him|her)\b(?!r)", re.I)
+_TO_SOMEBODY_OTHER = re.compile(r"\b(?:dir|dich|euch|uns|te|ti|vous|toi|voc[\u00ea]|nos|tu)\b", re.I)
+# For these, the text itself can be what is still missing.
+_WRITES = re.compile(r"\b(?:write|writing|draft|creat|generat|continu|proceed|moving on|calculat|convert|schreib|erstell|mache? weiter|escrib|\u00e9cri|escrev|scriv)", re.I)
 _WAITS = re.compile(
     r"\?|\b(?:if you|when you|once you|whenever|as soon as you|after you|unless|let me know|tell me|your (?:reply|answer|go|ok|approval|call)|wait(?:ing)? (?:for|until)|be here|remember|"
     r"keep (?:that|this|it) in mind|wenn du|sobald du|falls|sag (?:mir )?bescheid|si (?:quieres|me|tu|vous)|cuando|quand|quando|se (?:quiser|vuoi))\b", re.I)
 
 
-def _only_announced(text):
-    """True if an answer ends with something the AI is about to do, although it called no tool for it."""
+def _last_sentence(text):
+    last = re.split(r"\n\s*\n|\n(?=\s*(?:[-*\u2022#]|\d+[.)]))", text.rstrip())[-1].strip()
+    return re.split(r"(?<=[.!?\u3002\uff01\uff1f])\s+", last)[-1].strip(" *_`")
+
+
+def _only_announced(text, working=True):
+    """True if an answer ends with something the AI is about to do, although it called no tool for it.
+    Where nothing is being worked on, it has to be clearly work. The same rules as in the app."""
     text = (text or "").rstrip()
     if not text or text.endswith("```"):
         return False
-    last = re.split(r"\n\s*\n|\n(?=\s*(?:[-*\u2022#]|\d+[.)]))", text)[-1].strip()
-    sentence = re.split(r"(?<=[.!?\u3002\uff01\uff1f])\s+", last)[-1].strip(" *_`")
+    sentence = _last_sentence(text)
     if _WAITS.search(sentence):
         return False
-    return sentence.endswith((":", "\uff1a")) or bool(_GOES_ON.match(sentence) or _GOES_ON_OTHER.match(sentence) and _WORK_OTHER.search(sentence))
+    return (sentence.endswith((":", "\uff1a"))
+            or bool(_GOES_ON.match(sentence)) and (working or bool(_CLEAR_WORK.search(sentence)) and not _TO_SOMEBODY.search(sentence))
+            or bool(_GOES_ON_OTHER.match(sentence) and _WORK_OTHER.search(sentence)) and (working or not _TO_SOMEBODY_OTHER.search(sentence)))
+
+
+def _promises_text(text):
+    """True if what comes after it can be meant for the user, and not only a tool call."""
+    sentence = _last_sentence(text)
+    return sentence.endswith((":", "\uff1a")) or bool(_WRITES.search(sentence))
 
 
 _LIMIT_WORD = (r"(?:output|token|response|message|context|length|space|turn|step|reply|answer)s?(?:[ -](?:output|token|length|size|context|window|space))?[ -]"
@@ -69,10 +89,17 @@ _ENDS_FOR_ROOM = re.compile(
     r"|\bich\b[^.!?\n]{0,80}\b(?:ausgabe|token|kontext|antwort)[- ]?(?:budget|limit|grenze|l\u00e4nge)", re.I)
 
 
-def _ends_for_room(text):
-    """True if an answer ends because the AI thinks that it has no room left. The same rules as in the app."""
+_STOPS = re.compile(r"\b(?:continue|stop|pause|pick (?:it|this|that) up|(?:next|new) (?:message|turn|response|reply|session)|remaining|weiter|h\u00f6re|pausier)", re.I)
+_NOT_FULL = re.compile(r"\b(?:nowhere|no longer|never|nothing|not|far|\w+n['\u2019]t)\b(?:\s+\w+){0,2}?\s+(?:near|close|from|hit|reach|run|ran|exceed|out)\b", re.I)
+
+
+def _ends_for_room(text, working=True):
+    """True if an answer ends because the AI thinks that it has no room left. Many chats are about limits, so where nothing is
+    being worked on, it also has to say that it stops. The same rules as in the app."""
     text = (text or "").rstrip()
-    return not text.endswith("```") and bool(_ENDS_FOR_ROOM.search(text[-500:]))
+    end = text[-500:]
+    found = None if text.endswith("```") else _ENDS_FOR_ROOM.search(end)
+    return bool(found) and not _NOT_FULL.search(found.group()) and (working or bool(_STOPS.search(end[found.start():])))
 
 
 def _repeats(before, part):
@@ -119,6 +146,16 @@ def _says_again(before, text):
         return new in old
     pieces = {new[i:i + 5] for i in range(len(new) - 4)}
     return 2 * sum(p in old for p in pieces) >= len(pieces)
+
+
+def _starts_over(before, text):
+    """True if text begins like before did, instead of going on where that ended."""
+    new = re.sub(r"\W+", "", text.lower())[:200]
+    old = re.sub(r"\W+", "", before.lower())[:len(new) * 3 // 2]
+    if min(len(new), len(old)) < 60:
+        return False
+    pieces = [new[i:i + 8] for i in range(len(new) - 7)]
+    return 10 * sum(p in old for p in pieces) >= 6 * len(pieces)
 
 
 def _keep_going_note(why, cut_tool=False):
@@ -562,12 +599,22 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
         cuts = reminders = fresh = 0      # fresh: the last round that brought something new
         begin = len(messages)
         hold = None           # what is written after a reminder, until it is clear that it says something new
-
+        may_start_over = False   # after the output limit some models begin their whole answer anew
+        only_calls = False    # after this reminder a tool call is what counts; another answer would only be a second one
 
         def let_out():
-            nonlocal hold
+            nonlocal hold, only_calls
             text, hold = hold, None
-            if not _says_again("".join(kept), text):
+            if may_start_over:
+                before = "".join(kept)
+                if _starts_over(before, text):
+                    text = text.partition(before[-40:])[2]     # only what comes after the place where the limit was is new
+                    only_calls = not text
+                if text:
+                    full_content.append(text)
+                    send_event("message", {"content": text})
+                return
+            if not only_calls and not _says_again("".join(kept), text):
                 full_content.append("\n\n" + text.lstrip())
                 send_event("message", {"content": full_content[-1]})
         keep_going = get_setting("keep_going", "on", username) != "off"
@@ -768,7 +815,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                         _mark_first()
                         reasoning_acc.append(reasoning)
                         # What it thinks about the reminder has a card of its own, "Loose ends".
-                        send_event("reasoning", {"content": reasoning, **({"loose": True} if hold is not None else {})})
+                        send_event("reasoning", {"content": reasoning, **({"loose": True} if hold is not None and not may_start_over else {})})
 
                     # Content — stream it live
                     if delta.get("content"):
@@ -779,7 +826,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                         piece = delta["content"]
                         if hold is not None:
                             hold += piece
-                            if len(hold) > 240 and not _says_again("".join(kept), hold):
+                            if not only_calls and len(hold) > 240 and not (_starts_over if may_start_over else _says_again)("".join(kept), hold):
                                 let_out()
                         else:
                             full_content.append(piece)
@@ -789,6 +836,7 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
                     # is sent to the client until the turn actually ends on them)
                     if delta.get("tool_calls"):
                         _mark_first()
+                        only_calls = False
                         if hold is not None:
                             let_out()
                         for tc in delta["tool_calls"]:
@@ -1014,22 +1062,27 @@ def _agent_turn(messages: list, model_cfg: dict, send_event, cancel=None, userna
             # No tool calls. Either this is the answer, or the AI was cut off or stopped halfway.
             part, why = "".join(full_content), None
             if keep_going and iteration - fresh < MAX_TOOL_ITERATIONS - 1:
-                if finish_reason == "length":
+                if only_calls and not tool_calls_acc:
+                    pass              # it called no tool after the reminder, so that was the answer
+                elif finish_reason == "length":
                     why = "length" if cuts < KEEP_GOING_CUT else None
                     if tool_calls_acc or len(part) < KEEP_GOING_PART:
                         cuts += 1
                     else:
                         cuts = cuts + KEEP_GOING_CUT // 3 if _repeats("".join(kept), part) else 0
                 elif "tools" in payload and finish_reason != "content_filter" and reminders < KEEP_GOING_SAID:
-                    why = "said" if _only_announced(part) else "room" if _ends_for_room(part) else \
+                    working = bool(tool_log) or live.get("kind") in ("task", "loop")
+                    why = "said" if _only_announced(part, working) else "room" if _ends_for_room(part, working) else \
                         "empty" if (tool_log or reasoning_acc) and not (kept or part.strip()) else None
                     reminders += why is not None
+                    only_calls = why == "said" and not working and not _promises_text(part) or why == "room" and not _ends_for_room(part, False)
             if why:
                 if part:
                     kept.append(part)
                     messages.append({"role": "assistant", "content": part})
                 messages.append({"role": "user", "content": _keep_going_note(why, bool(tool_calls_acc))})
-                hold = "" if why in ("said", "room") else None
+                may_start_over = why == "length" and bool(part.strip()) and not tool_calls_acc and not (tool_log or live.get("kind") in ("task", "loop"))
+                hold = "" if why in ("said", "room") or may_start_over else None
                 log.info("  the turn goes on (%s), conv %s", why, conv_id or "?")
                 log_event(username, "chat.keep_going", reason=why)
                 continue

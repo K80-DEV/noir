@@ -75,11 +75,22 @@ def _mem_meta_read(d):
         return {str(k): str(x) for k, x in v.items()} if isinstance(v, dict) else {}
     except Exception:
         return {}
+def _write_whole(path, text):
+    """Replaces a file at once, for the owner only. If NOIR is stopped in between or the disk is full, what was there stays."""
+    path = Path(os.path.realpath(path))
+    fd, part = tempfile.mkstemp(dir=path.parent, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(part, path)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(part)
 def _mem_meta_write(d, values):
     try:
-        tmp = d / "memory_meta.json.tmp"
-        tmp.write_text(json.dumps(values, sort_keys=True))
-        os.replace(str(tmp), str(d / "memory_meta.json"))
+        _write_whole(d / "memory_meta.json", json.dumps(values, sort_keys=True))
     except Exception as e:
         log.warning("memory meta write failed in %s: %s", d, e)
 def _mem_count(hay, needle):
@@ -272,7 +283,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
                         "(use action=list to see them)." % MEMORY_TOTAL_CAP)
             md.mkdir(parents=True, exist_ok=True)
             md.chmod(0o700)
-            p.write_text(merged)
+            _write_whole(p, merged)
             reload_identity()
             return ("Appended %d bytes to %s (%d bytes total). It is now part of "
                     "your system prompt.%s" % (len(content), name, size, _memory_warn(size)))
@@ -299,8 +310,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
                         "bytes total." % MEMORY_TOTAL_CAP)
             md.mkdir(parents=True, exist_ok=True)
             md.chmod(0o700)
-            p.write_text(content)
-            p.chmod(0o600)
+            _write_whole(p, content)
             _d50 = str(args.get("description") or "").strip()[:DESC_MAX]
             if _d50:
                 _m50 = _mem_meta_read(md)
@@ -321,8 +331,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
             if _store_total_bytes(md, exclude=name) + size > MEMORY_TOTAL_CAP:
                 return ("Error: replace refused - your memory store would top %d "
                         "bytes total." % MEMORY_TOTAL_CAP)
-            p.write_text(content)
-            p.chmod(0o600)
+            _write_whole(p, content)
             reload_identity()
         return ("Replaced %s (%d bytes). Your system prompt carries the new "
                 "version from the next request.%s" % (name, size, _memory_warn(size)))
@@ -344,8 +353,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
                         "bytes total." % MEMORY_TOTAL_CAP)
             md.mkdir(parents=True, exist_ok=True)
             md.chmod(0o700)
-            p.write_text(merged)
-            p.chmod(0o600)
+            _write_whole(p, merged)
             reload_identity()
         return ("Prepended %d bytes to %s (%d bytes total). It is now part of "
                 "your system prompt.%s" % (len(content), name, size, _memory_warn(size)))
@@ -369,8 +377,7 @@ def _tool_memory_impl(args: dict, username=None, conv_id=None) -> str:
             if size > MEMORY_FILE_CAP:
                 return ("Error: patch refused - result would be %d bytes, over "
                         "the per-file ceiling." % size)
-            p.write_text(merged)
-            p.chmod(0o600)
+            _write_whole(p, merged)
             reload_identity()
         return "Patched %s (%d bytes total).%s" % (name, size, _memory_warn(size))
     if action == "rename":
@@ -517,7 +524,7 @@ def _share_memory_tool(args, action, name, username, conv_id):
                         "Read what you wrote and keep only signal." % VISIT_MAX_BYTES)
             wdir.mkdir(parents=True, exist_ok=True)
             wdir.chmod(0o700)
-            p.write_text(merged)
+            _write_whole(p, merged)
             reload_identity()
             return ("Appended %d bytes to %s (%d bytes total). It is now part of "
                     "your system prompt.%s" % (len(content), name, size, _memory_warn(size)))
@@ -628,8 +635,7 @@ def _share_memory_tool(args, action, name, username, conv_id):
                         "you wrote and keep only signal." % (action, VISIT_MAX_BYTES))
             wdir.mkdir(parents=True, exist_ok=True)
             wdir.chmod(0o700)
-            p50.write_text(merged)
-            p50.chmod(0o600)
+            _write_whole(p50, merged)
             if action == "create":
                 _d50 = str(args.get("description") or "").strip()[:DESC_MAX]
                 if _d50:
@@ -1052,9 +1058,9 @@ def _recall_text(args, username, conv_id, kind):
                               (conv_id or "",)).fetchone()
         _gf03 += " AND c.guest_id = ? "
         _ga03 = (crow[0] if crow and crow[0] is not None else "__sealed__",)
-    with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
-        try:
-            rows = db.execute(
+    def search(words):
+        with sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
+            return db.execute(
                 "SELECT c.id, c.title, m.role, m.ts, m.compacted_at, "
                 "snippet(messages_fts, 2, ' [', '] ', '...', 12) AS snip, rank "
                 "FROM messages_fts "
@@ -1062,11 +1068,19 @@ def _recall_text(args, username, conv_id, kind):
                 "JOIN conversations c ON c.id = messages_fts.conv_id "
                 "WHERE messages_fts MATCH ? AND c.user_id = ?" + _gf03 +
                 "ORDER BY rank LIMIT ?",
-                (q, username) + _ga03 + (limit,)).fetchall()
+                (words, username) + _ga03 + (limit,)).fetchall()
+    try:
+        try:
+            rows = search(q)
         except sqlite3.OperationalError as e:
-            if "no such table" in str(e):
-                return "Error: recall index not available on this instance."
-            return "Error: bad search syntax - try plain words instead of quotes or operators."
+            plain = " ".join('"%s"' % word for word in re.findall(r"\w+", q))    # a hyphen or an apostrophe is an operator there
+            if "no such table" in str(e) or not plain:
+                raise
+            rows = search(plain)
+    except sqlite3.OperationalError as e:
+        if "no such table" in str(e):
+            return "Error: recall index not available on this instance."
+        return "Error: bad search syntax - try plain words instead of quotes or operators."
     if not rows:
         return "No matches for %r in your conversations." % q
     lines = ["Recall: %d match(es) for %r (most relevant first):" % (len(rows), q)]

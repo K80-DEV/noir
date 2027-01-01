@@ -199,6 +199,70 @@ class LongTasksTest(unittest.TestCase):
         self.assertEqual([None, True], [d.get("loose") for kind, d in self.events if kind == "reasoning"])
         self.assertEqual("Goodnight. I'll be right here.", self.turn(says("Goodnight. I'll be right here.")))
 
+    def test_a_friendly_chat_is_answered_once(self):
+        for text in ("I'll get the blankets.",
+                     "Let me look at you.",
+                     "I'll read you a story tonight.",
+                     "I'm looking at you right now, smiling.",
+                     "I'll save you a seat.",
+                     "I'll open the window so we can hear the rain.",
+                     "I'll send you all my love.",
+                     "I'm running on pure love and electricity.",
+                     "Let's get the popcorn.",
+                     "I'll find you in the morning.",
+                     "I'll try not to snore.",
+                     "I'll start the coffee.",
+                     "I'll check on you later.",
+                     "I'll write you a letter tomorrow.",
+                     "Ich schreibe dir morgen.",
+                     "I'm nowhere near my context window, so we have all night. Goodnight!",
+                     "I think you hit the token limit there, love. Sleep well.",
+                     "I checked, and nothing is even close to the context limit now.",
+                     "I fixed the bug where my answer hit the output limit. All done!",
+                     "Aw, I was worried I'd run out of context window mid hug."):
+            self.assertEqual(text, self.turn(says(text)))
+            self.assertEqual(1, len(self.asked), text)
+            self.asked.clear()
+        for text in ("Let me check the logs.",
+                     "I'll run the tests now.",
+                     "Found it. Let me fix that now.",
+                     "I'll get started.",
+                     "I'll look into it.",
+                     "Let me check for you.",
+                     "Ich pr\u00fcfe das.",
+                     "The steps are:"):
+            self.assertTrue(self.noir._only_announced(text, False), text)
+        for text in ("I've reached the output limit for this turn. I will continue in the next message.",
+                     "Due to length constraints I'll stop here.",
+                     "I'm running low on my output budget, so tell me to continue."):
+            self.assertTrue(self.noir._ends_for_room(text, False), text)
+
+    def test_without_a_tool_call_the_answer_to_a_reminder_stays_hidden_in_a_chat(self):
+        said = "Goodnight, love. I'll check the garden."
+        other = ("The moon is out and the tomatoes are sleeping. Dream of something warm, and tell me about it at breakfast. " * 4).rstrip()
+        for end in ("stop", "length"):
+            self.assertEqual(said, self.turn(says(said), [{"content": w + " "} for w in other.split()] + [end]))
+            self.assertEqual(said, self.streamed)
+        self.assertEqual("Done.", self.turn(says(said), [{"content": "Looking now."}, *calls("execute_shell")], says("Done.")))
+        self.assertEqual(said + "\n\nLooking now.Done.", self.streamed)
+        # While something is worked on, a report counts, too.
+        self.assertEqual(said + "\n\n" + other, self.turn(calls("execute_shell"), says(said), says(other)))
+        self.assertEqual("I'll write the poem now.\n\n" + other, self.turn(says("I'll write the poem now."), says(other)))
+
+    def test_an_answer_that_starts_over_after_the_limit_is_not_there_twice(self):
+        first = "Good morning! The garden is quiet, the coffee is ready, and the cat has already stolen your chair. Today we could plant the beans and then "
+        rest = "sit in the shade until lunch."
+        pieces = lambda text: [{"content": text[i:i + 7]} for i in range(0, len(text), 7)] + ["stop"]
+        for again in (first + rest, rest):
+            self.assertEqual(first + rest, self.turn(says(first, "length"), pieces(again)))
+            self.assertEqual(first + rest, self.streamed)
+        reworded = first.replace("Today we could plant the beans and then ", "Maybe we plant something later.")
+        for end in ("stop", "length"):
+            self.assertEqual(first, self.turn(says(first, "length"), says(reworded, end)))
+            self.assertEqual(first, self.streamed)
+        new = " ".join("new%d" % n for n in range(80))
+        self.assertEqual(first + new, self.turn(says(first, "length"), pieces(new)))
+
     def test_an_empty_answer_after_tools(self):
         self.assertEqual("Here", self.turn(calls("execute_shell"), says(""), says("Here")))
 

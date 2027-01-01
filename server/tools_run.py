@@ -114,9 +114,11 @@ def _tool_shell(args: dict, username=None) -> str:
     except subprocess.TimeoutExpired:
         return ("Error: command timed out after %d s - its whole process group was killed. "
                 "For long-running work start it with background=true." % timeout)
-    out = _so[:50000] if _so else ""
-    err = _se[:10000] if _se else ""
-    return f"exit_code: {_rc}\nstdout: {out}\nstderr: {err}"
+    return _shell_said(_rc, _so, _se)
+
+TOOL_OUT_MAX = 1_000_000       # characters of one output; how much of it goes into the chat is decided later, see _fit
+def _shell_said(code, out, err):
+    return "exit_code: %s\nstdout: %s\nstderr: %s" % (code, _fit(out or "", TOOL_OUT_MAX, more=False), _fit(err or "", TOOL_OUT_MAX, more=False))
 
 def _shell_run_bounded(cmd, timeout, cwd=None, env=None):
     """A foreground shell command whose timeout is REAL.
@@ -243,7 +245,10 @@ def _tool_edit_file(args: dict) -> str:
         return _file_missing(p)
     if not old:
         return "Error: old_string is empty. Give the exact text to replace, or use write_file for a new file."
-    content = p.read_text()
+    with open(p, encoding="utf-8", newline="") as f:      # the line ends stay as they are
+        content = f.read()
+    if "\r\n" in content and old not in content:
+        old, new = (re.sub(r"\r?\n", "\r\n", t) for t in (old, new))
     if old not in content:
         return _edit_missed(path, content, old)
     if old == new:
@@ -252,7 +257,8 @@ def _tool_edit_file(args: dict) -> str:
     _ra52 = str(args.get("replace_all") or "").strip().lower() in ("1", "true", "yes", "on")
     hits = content.count(old) if _ra52 else 1
     content = content.replace(old, new, hits)
-    p.write_text(content)
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        f.write(content)
     if hits == 1:
         return f"Edited {path} (replaced {len(old)} chars with {len(new)} chars)" + (
             f". {others} more place(s) with the same text were not changed; replace_all=true changes all." if others and not _ra52 else "")
@@ -299,7 +305,7 @@ def _tool_grep(args: dict) -> str:
         _inc52 = _g52
     r = subprocess.run(
         ["grep", "-rnI", "--exclude-dir=.git", "--include=" + _inc52, "-E", "-e", str(pattern), "--", str(path)],
-        capture_output=True, text=True, timeout=30
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30
     )
     _l52 = r.stdout.splitlines()
     # One line of a packed file can be longer than everything else together.

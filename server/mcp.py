@@ -27,7 +27,6 @@ _MCP_OWN_HEADERS = frozenset(("accept", "content-type", "content-length", "host"
 MCP_MAX_SERVERS = 8
 MCP_TIMEOUT_INIT = 25.0
 MCP_TIMEOUT_CALL = 120.0
-MCP_RESULT_CAP = 40000
 MCP_CACHE_TTL = 300.0
 _MCP_TOOL_CACHE = {}
 _MCP_NAME_MAP = {}
@@ -579,7 +578,7 @@ def _mcp_execute(name, args, username, conv_id=None, files_sink=None):
             notes.append(_f17_deliver("mcp-" + uuid.uuid4().hex[:8] + "." + ext,
                                       raw, mime, "image", username,
                                       conv_id, files_sink))
-        txt = txt[:MCP_RESULT_CAP]
+        txt = _fit(txt, TOOL_OUT_MAX, more=False)
         if notes:
             txt = (txt + "\n" if txt else "") + "\n".join(notes)
         return txt if txt else "(mcp call completed with no text content)"

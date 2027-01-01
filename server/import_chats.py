@@ -821,6 +821,10 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
         # one global pool only the owner could ever write). Unsafe namespaces
         # and names are refused LOUD.
         _r7_refused = 0
+        try:
+            about = json.loads(zf.read("memories/memory_db/memory_meta.json"))
+        except (KeyError, ValueError):
+            about = None
         for n3 in zf.namelist():
             if n3.startswith("memories/memory_db/") and n3.endswith(".md"):
                 rel = n3[len("memories/memory_db/"):]
@@ -861,8 +865,10 @@ def _import_cairn_archive(zf, username, restore, restore_identity=False, import_
                 with _MEMORY_LOCK:
                     p.parent.mkdir(parents=True, exist_ok=True)
                     p.parent.chmod(0o700)
-                    p.write_bytes(data)
-                    p.chmod(0o600)
+                    _write_whole(p, data)
+                    said = about.get(rel) if isinstance(about, dict) else None
+                    if isinstance(said, str) and said.strip():
+                        _mem_meta_write(p.parent, {**_mem_meta_read(p.parent), mname: said.strip()[:DESC_MAX]})
                 _identity_written = True
         if _r7_refused:
             log.warning("import: %d memory entr(y/ies) refused - see warnings above", _r7_refused)
@@ -958,6 +964,8 @@ def _import_chatgpt(convs, username):
             nid = node.get("parent")
         path.reverse()
         rows = []
+        thinking, ts = [], None     # a thought is a message of its own there and belongs to the answer after it
+        only_thought = lambda: rows.append(("assistant", "[import note: this answer has only its thinking in the export]", "\n\n".join(thinking), ts, 1))
         for node in path:
             msg = node.get("message")
             if not isinstance(msg, dict):
@@ -989,18 +997,35 @@ def _import_chatgpt(convs, username):
                         texts.append(p["text"])
                 _ct = content_obj.get("text")
                 text = (_ct if isinstance(_ct, str) and _ct else "".join(texts)) or ""
+            pictures = sum(isinstance(p, dict) and "asset_pointer" in str(p) for p in content_obj.get("parts") or []) if isinstance(content_obj.get("parts"), list) else 0
+            if pictures:
+                text = (text + "\n\n[import note: %d picture(s) or file(s) not included]" % pictures).strip()
+                stats["attachments"] += pictures
             _th = content_obj.get("thoughts")
             thoughts = [str(t.get("content") or t.get("summary") or "")
                         for t in (_th if isinstance(_th, list) else []) if isinstance(t, dict)]
-            _rc = content_obj.get("content")
+            _rc = content_obj.get("content") if content_obj.get("content_type") != "reasoning_recap" else None   # "Thought for 5 s"
             reasoning = (_rc if isinstance(_rc, str) and _rc else None) or ("".join(thoughts) if any(thoughts) else None)
             md = msg.get("metadata") if isinstance(msg.get("metadata"), dict) else {}
+            before = ts
             try:
-                ts = float(msg.get("create_time") or conv.get("create_time") or now)
+                ts = float(msg.get("create_time") or before or conv.get("create_time") or now)
             except (TypeError, ValueError):
-                ts = now   # Junk timestamps degrade to "now", not a 500
+                ts = before or now   # Junk timestamps degrade, not a 500
+            if before is not None and ts <= before:      # chats are read by time, and this order is the right one
+                ts = before + 0.001
+            if role == "user" and thinking:
+                only_thought()
+                thinking = []
+            if reasoning:
+                thinking.append(reasoning)
+            if not text.strip():
+                continue
             stopped = 1 if md.get("is_complete") is False else 0
-            rows.append((role, text, reasoning, ts, stopped))
+            rows.append((role, text, "\n\n".join(thinking) or None, ts, stopped))
+            thinking = []
+        if thinking:
+            only_thought()
         if not rows:
             continue
         title = str(conv.get("title") or rows[0][1][:50] or "Imported conversation")[:200]
@@ -1016,7 +1041,7 @@ def _import_chatgpt(convs, username):
                        (new_cid, title, rows[0][3], rows[-1][3], username))
             for role, text, reasoning, ts, stopped in rows:
                 db.execute("INSERT INTO messages (id, conv_id, role, content, ts, reasoning, stopped) VALUES (?,?,?,?,?,?,?)",
-                           (str(uuid.uuid4()), new_cid, role, text if text else "(attachment)", ts, reasoning, stopped))
+                           (str(uuid.uuid4()), new_cid, role, text, ts, reasoning, stopped))
                 stats["messages"] += 1
             stats["conversations"] += 1
     return stats
@@ -1059,7 +1084,10 @@ def _import_claude(convs, username):
                     ts = datetime.fromisoformat(ca.replace("Z", "+00:00")).timestamp()
                 except Exception:
                     ts = now
-            rows.append((sender, text, thinking, ts))
+            if rows and ts <= rows[-1][3]:       # chats are read by time, and this order is the right one
+                ts = rows[-1][3] + 0.001
+            if text.strip() or thinking:
+                rows.append((sender, text or "[import note: this answer has only its thinking in the export]", thinking, ts))
         if not rows:
             continue
         title = str(conv.get("name") or conv.get("summary") or "Imported conversation")[:200]
@@ -1072,7 +1100,7 @@ def _import_claude(convs, username):
                        (new_cid, title, rows[0][3], rows[-1][3], username))
             for role, text, reasoning, ts in rows:
                 db.execute("INSERT INTO messages (id, conv_id, role, content, ts, reasoning, stopped) VALUES (?,?,?,?,?,?,?)",
-                           (str(uuid.uuid4()), new_cid, role, text if text else "(attachment)", ts, reasoning, 0))
+                           (str(uuid.uuid4()), new_cid, role, text, ts, reasoning, 0))
                 stats["messages"] += 1
             stats["conversations"] += 1
     return stats

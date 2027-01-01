@@ -3047,7 +3047,7 @@ async function loadMemory() {
         try {
           const rr = await fetch('api/memory/' + encodeURIComponent(f.name));
           const data = await rr.json();
-          loading.textContent = (data.content || '').substring(0, 5000);
+          loading.textContent = data.content || '';
         } catch (e) {
           loading.textContent = 'Failed to load file.';
         }

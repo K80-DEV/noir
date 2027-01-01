@@ -966,17 +966,6 @@ def _mobile_library_validate(username, changes, current, skills=None):
         raise _MobileSyncError(413, "the skills exceed the sync limit")
 
 
-def _mobile_write_memory_file(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        staged = Path(tmp.name)
-        try:
-            tmp.write(data)
-            tmp.close()
-            os.replace(staged, path)
-        finally:
-            staged.unlink(missing_ok=True)
-
-
 def _mobile_library_apply(db, username, directory, changes, skills=None):
     originals = {}
     folders = {"memory": directory, "skill": skills}
@@ -989,7 +978,7 @@ def _mobile_library_apply(db, username, directory, changes, skills=None):
         if data is None:
             path.unlink(missing_ok=True)
         else:
-            _mobile_write_memory_file(path, data)
+            _write_whole(path, data)
 
     try:
         for key, value in changes.items():
@@ -1038,7 +1027,7 @@ def _mobile_library_apply(db, username, directory, changes, skills=None):
             if data is None:
                 path.unlink(missing_ok=True)
             else:
-                _mobile_write_memory_file(path, data)
+                _write_whole(path, data)
         raise
 
 

@@ -331,10 +331,12 @@ class _PostRoutes:
             # Custom title prompt. One short instruction; control chars
             # rejected outright (it ships as a system message), blank = default.
             if "title_prompt" in body:
-                _tp12 = str(body["title_prompt"] or "").strip()[:2000]
-                if any(ord(ch) < 32 or ord(ch) == 127 for ch in _tp12):
-                    _tp12 = ""
+                _tp12 = re.sub(r"[^\S\n]+|[\x00-\x08\x0e-\x1f\x7f]", " ", str(body["title_prompt"] or "")).strip()
                 muts.append(("title_prompt", _tp12, u["username"]))
+            # Told, not cut. A longer text that is saved already, for example from an import, must not block the other settings.
+            for _k7, _cap7 in (("title_prompt", 2000), ("custom_instructions", USER_PERSONA_CAP), ("tool_notes", TOOL_NOTES_CAP)):
+                if len(str(body.get(_k7) or "").strip()) > _cap7 and str(body[_k7]) != get_setting(_k7, "", u["username"]):
+                    self._json(400, {"error": "%s too long (%d character cap)" % (_k7, _cap7)}); return
             for _sw in ("web_face", "warm_up"):
                 if _sw in body:
                     muts.append((_sw, "on" if body[_sw] is True else "", u["username"]))
@@ -665,7 +667,7 @@ class _PostRoutes:
             # Per-user custom instructions (clamped to the persona budget)
             if "custom_instructions" in body:
                 muts.append(("custom_instructions",
-                             str(body["custom_instructions"] or "")[:USER_PERSONA_CAP], u["username"]))
+                             str(body["custom_instructions"] or ""), u["username"]))
             # Conversation memory (semantic recall) settings. Changing
             # embed_model invalidates every cached vector (dims/space differ),
             # so the cache is wiped for that user on any model change.
@@ -752,7 +754,7 @@ class _PostRoutes:
             # capabilities (tool authority is daemon-enforced).
             if "tool_notes" in body:
                 muts.append(("tool_notes",
-                             str(body["tool_notes"] or "")[:TOOL_NOTES_CAP], u["username"]))
+                             str(body["tool_notes"] or ""), u["username"]))
             # Tool toggles - remove-only, never grants. The list is
             # re-intersected with the tier base before storing, so a
             # hand-crafted request can only disable, never enable.
@@ -1070,7 +1072,10 @@ class _PostRoutes:
                     self._json(400, {"error": "id/name/body must be strings"})
                     return
                 name_in = name_in.strip()[:120]
-                text_in = text_in.strip()[:USER_PERSONA_CAP]
+                text_in = text_in.strip()
+                if len(text_in) > USER_PERSONA_CAP:
+                    self._json(400, {"error": "too long (%d character cap)" % USER_PERSONA_CAP})
+                    return
                 if not name_in:
                     self._json(400, {"error": "name is required"})
                     return
@@ -1185,7 +1190,10 @@ class _PostRoutes:
             if not isinstance(txt_in, str):
                 self._json(400, {"error": "text must be a string"})
                 return
-            txt_in = txt_in.strip()[:8000]
+            txt_in = txt_in.strip()
+            if len(txt_in) > 8000:
+                self._json(400, {"error": "too long (8000 character cap)"})
+                return
             if any((ord(ch) < 32 and ch != chr(10) and ch != chr(9)) or ord(ch) == 127 for ch in txt_in):
                 self._json(400, {"error": "text contains control characters"})
                 return

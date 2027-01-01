@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -130,6 +131,130 @@ class ServerTest(unittest.TestCase):
         with contextlib.closing(noir._mobile_pieces_db()) as pieces:
             self.assertEqual(pieces.execute("SELECT data FROM pieces WHERE hash='kept'").fetchone(), ("x",))
         self.assertEqual(list(noir.STATE.glob("*.f22tmp")) + list(noir.BASE.glob("restore-stage-*")), [])
+
+    def test_a_memory_that_cannot_be_saved_keeps_its_old_text(self):
+        noir = self.noir
+        def memory(action, **more):
+            return noir._tool_memory(dict(more, action=action, name="kept.md"), username="owner")
+        self.addCleanup(memory, "delete")
+        self.assertIn("Created", memory("create", content="everything so far\n"))
+        path = noir._memory_file_path("kept.md", "owner")
+        def full(*_):
+            raise OSError(28, "No space left on device")
+        for action, more in (("replace", {"content": "new"}), ("append", {"content": "new"}), ("prepend", {"content": "new"}),
+                             ("patch", {"old_string": "far", "new_string": "now"})):
+            with self.subTest(action), patch.object(noir.os, "fsync", full), contextlib.suppress(OSError):
+                memory(action, **more)
+            self.assertEqual(path.read_text(), "everything so far\n")
+        self.assertEqual([p.name for p in path.parent.iterdir() if p.name.endswith(".tmp")], [])
+        self.assertIn("Appended", memory("append", content="more"))
+        self.assertIn("Patched", memory("patch", old_string="more", new_string="and more"))
+        self.assertEqual(path.read_text().split("\n")[:2], ["everything so far", "and more"])
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_editing_a_long_skill_keeps_its_end(self):
+        noir = self.noir
+        def skill(name, **args):
+            return noir._u47_skill_tool(name, dict(args, name="long.md"), "owner")
+        self.addCleanup(skill, "delete_skill_file")
+        text = "begin\n" + "x" * (noir.SKILL_FILE_CAP - 20) + "\nthe end"
+        self.assertIn("Created", skill("create_skill_file", content=text))
+        self.assertIn("Updated", skill("edit_skill_file", operation="patch", old_string="begin", new_string="start"))
+        self.assertEqual(noir._skill_file_path("long.md", "owner").read_text(), text.replace("begin", "start"))
+
+    def test_the_end_of_a_long_output_is_not_lost(self):
+        noir = self.noir
+        command = "yes 'compiling one more file' | head -n 20000; echo 'error: the reason'; exit 3"
+        text = noir._execute_tool_impl("execute_shell", {"command": command}, username="owner")
+        self.assertTrue(text.startswith("exit_code: 3"))
+        self.assertIn("error: the reason", text)
+        self.assertIn("error: the reason", noir._fit(text, 24000, "owner", "c"))
+        huge = noir._shell_said(1, "a" * 3 * noir.TOOL_OUT_MAX + "the end", "")
+        self.assertIn("the end", huge)
+        self.assertIn("NOIR left out", huge)
+        self.assertLess(len(huge), noir.TOOL_OUT_MAX + 1000)
+
+    def test_edit_file_keeps_the_line_ends(self):
+        noir = self.noir
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "windows.txt"
+            def edit(old, new):
+                return noir._execute_tool_impl("edit_file", {"path": str(path), "old_string": old, "new_string": new}, username="owner")
+            path.write_bytes("one\r\ntwo é\r\nthree\r\n".encode())
+            self.assertIn("Edited", edit("one", "1"))
+            self.assertIn("Edited", edit("two é\nthree", "2\n3"))
+            self.assertIn("Edited", edit("2\r\n3", "b\r\nc"))
+            self.assertEqual(path.read_bytes(), b"1\r\nb\r\nc\r\n")
+            path.write_bytes(b"a\nb\n")
+            self.assertIn("Edited", edit("a\nb", "c\nd"))
+            self.assertEqual(path.read_bytes(), b"c\nd\n")
+            path.write_bytes(b"gr\xfc\xdfe needle\n")
+            found = noir._execute_tool_impl("grep_files", {"pattern": "needle", "path": folder}, username="owner")
+            self.assertFalse(found.startswith("Error"), found)
+
+    def test_recall_takes_words_with_signs_in_them(self):
+        noir = self.noir
+        self.add_chat("recall-%d" % time.time_ns(), content="The wi-fi password isn't on the fridge")
+        for query in ("wi-fi", "isn't", "fridge AND password", "fridge?", '"on the fridge"'):
+            self.assertIn("fridge", noir._tool_recall({"query": query}, username="owner"), query)
+        self.assertIn("bad search syntax", noir._tool_recall({"query": '"?'}, username="owner"))
+        self.assertIn("No matches", noir._tool_recall({"query": "zeppelin-hangar"}, username="owner"))
+
+    def test_settings_keep_a_text_or_say_that_it_is_too_long(self):
+        noir = self.noir
+
+        def save(path, **body):
+            return self.send("POST", path, json.dumps(body))[0]
+        for key in ("title_prompt", "custom_instructions", "tool_notes"):
+            self.addCleanup(noir.set_setting, key, "", "owner")
+            self.assertEqual(save("/api/settings", **{key: "One line\nand\ta second"}), 200)
+            self.assertEqual(noir.get_setting(key, "", "owner"), "One line\nand a second" if key == "title_prompt" else "One line\nand\ta second")
+            self.assertEqual(save("/api/settings", **{key: "x" * 40000}), 400)
+            self.assertTrue(noir.get_setting(key, "", "owner").startswith("One line"))
+            noir.set_setting(key, "y" * 40000, "owner")            # from an import: the other settings can still be saved
+            self.assertEqual(save("/api/settings", **{key: "y" * 40000, "top_p": ""}), 200)
+        self.assertEqual(save("/api/prompts", action="save", name="n", body="x" * 40000), 400)
+
+    def test_chatgpt_thoughts_belong_to_their_answer(self):
+        noir, nodes, parent = self.noir, {}, None
+        for number, (role, content, at) in enumerate((
+                ("user", {"content_type": "text", "parts": ["Why?"]}, 100),
+                ("assistant", {"content_type": "thoughts", "thoughts": [{"content": "hm"}]}, None),
+                ("assistant", {"content_type": "reasoning_recap", "content": "Thought for 5s"}, 103),
+                ("assistant", {"content_type": "text", "parts": ["Because."]}, 102),
+                ("user", {"content_type": "user_editable_context", "user_profile": "p"}, 104),
+                ("user", {"content_type": "multimodal_text", "parts": [{"asset_pointer": "file-service://a"}, "Look"]}, 105),
+                ("assistant", {"content_type": "thoughts", "thoughts": [{"content": "so"}]}, 106))):
+            nodes[str(number)] = {"parent": parent, "message": {"author": {"role": role}, "content": content, "create_time": at}}
+            parent = str(number)
+        done = noir._import_chatgpt([{"title": "From there", "create_time": 1, "current_node": parent, "mapping": nodes}], "owner")
+        self.assertEqual((done["messages"], done["attachments"]), (4, 1))
+        with contextlib.closing(sqlite3.connect(noir.DB_PATH)) as db:
+            rows = db.execute("SELECT m.role, m.content, m.reasoning FROM messages m JOIN conversations c ON c.id=m.conv_id"
+                              " WHERE c.title='From there' ORDER BY m.ts").fetchall()
+        self.assertEqual(rows, [("user", "Why?", None), ("assistant", "Because.", "hm"),
+                                ("user", "Look\n\n[import note: 1 picture(s) or file(s) not included]", None),
+                                ("assistant", "[import note: this answer has only its thinking in the export]", "so")])
+
+    def test_web_fetch_reads_files_as_they_are(self):
+        read = self.noir._html_to_text
+        code = b"#include <stdio.h>\n\nint main() {\n    vector<int> a;\n}\n"
+        self.assertEqual(read(code), code.decode())
+        self.assertEqual(read(b"<!doctype html><head><title>T</title><body><p>Hi &amp; <b>you</b></p><script>x</script>").strip(), "Hi & you")
+        self.assertEqual(read(b"\n<html><head><style>a</style></head><body>One</body></html>").strip(), "One")
+
+    def test_an_export_keeps_the_descriptions_of_memories(self):
+        noir = self.noir
+        def memory(action, **more):
+            return noir._tool_memory(dict(more, action=action, name="told.md"), username="owner")
+        self.addCleanup(memory, "delete")
+        memory("create", content="text", description="What it is about")
+        place, _, _ = noir._build_cairn_export("owner")
+        self.addCleanup(os.unlink, place)
+        memory("delete")
+        with zipfile.ZipFile(place) as archive:
+            noir._import_cairn_archive(archive, "owner", False, True, False)
+        self.assertIn("told.md (4 bytes) - What it is about", memory("list"))
 
     def test_damaged_backups_change_nothing(self):
         noir, files = self.noir, self.fill()

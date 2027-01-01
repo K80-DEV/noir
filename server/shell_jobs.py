@@ -55,9 +55,7 @@ def _sjob_save(m):
             os.chmod(d, 0o700)
         except OSError:
             pass
-        with open(d / "meta.json", "w") as f:
-            json.dump(m, f)
-        _p1i_owner_only_file(d / "meta.json")
+        _write_whole(d / "meta.json", json.dumps(m))
     except Exception:
         pass
 def _sjob_pstart(pid):

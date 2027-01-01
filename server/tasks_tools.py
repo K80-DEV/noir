@@ -338,7 +338,7 @@ def _u47_read_core(u, fname):
     which one it was), same as the handler this core came from."""
     fpath = _skill_file_path(fname, u["username"])
     if fpath is not None and fpath.exists():
-        return 200, {"name": fname, "content": fpath.read_text()[:64000]}
+        return 200, {"name": fname, "content": fpath.read_text()}
     return 404, {"error": "not found"}
 
 
@@ -380,8 +380,7 @@ def _u47_save_core(u, name, content):
             return 413, {"error": "skill store would exceed %d bytes total for this account - delete or trim other skills first" % SKILL_TOTAL_CAP}
         p.parent.mkdir(parents=True, exist_ok=True)
         p.parent.chmod(0o700)
-        p.write_text(content)
-        p.chmod(0o600)
+        _write_whole(p, content)
     sel = _skills_selected(who)
     sel = [f["name"] for f in _skills_list(who)] if sel is None else sel
     if not existed:

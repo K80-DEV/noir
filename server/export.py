@@ -413,7 +413,7 @@ def _build_cairn_export(username, only_id=None, message_ids=None):
                 for name in mem_ns[ns]:
                     z.write(str(MEMORY_DIR / ns / name), "memories/memory_db/%s/%s" % (ns, name))
             z.writestr("memories/memory_db/memory_meta.json", json.dumps(
-                {("%s/%s" % (ns, n2)): "" for ns in mem_ns for n2 in mem_ns[ns]}))
+                {"%s/%s" % (ns, n2): about.get(n2, "") for ns in mem_ns for about in [_mem_meta_read(MEMORY_DIR / ns)] for n2 in mem_ns[ns]}))
             z.writestr("system_prompts.json", json.dumps(sp_list, ensure_ascii=False))
             z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
     # Hard ceiling. An archive over EXPORT_MAX_BYTES is deleted

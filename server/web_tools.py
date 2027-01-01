@@ -573,6 +573,8 @@ class _TextExtractor(HTMLParser):
         # rest of the document. Depth counter: skip while > 0.
         self._skip = 0
     def handle_starttag(self, tag, attrs):
+        if tag == "body":        # the end of the head may be left out
+            self._skip = 0
         if tag in ("script", "style", "nav", "footer", "header", "aside", "svg", "noscript", "head"):
             self._skip += 1
     def handle_endtag(self, tag):
@@ -587,8 +589,12 @@ class _TextExtractor(HTMLParser):
 
 
 def _html_to_text(body):
+    text = body.decode("utf-8", "replace")
+    start = text.lstrip("\ufeff \t\r\n")[:2000]
+    if not start.startswith("<") and not re.search(r"<(?:!doctype html|html|body)\b", start, re.I):
+        return text              # code, JSON or Markdown: what stands in <...> belongs to it
     parser = _TextExtractor()
-    parser.feed(body.decode("utf-8", "replace"))
+    parser.feed(text)
     return "".join(parser.text)
 
 
