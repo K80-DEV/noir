@@ -90,6 +90,7 @@ def _web_text(text, **names):
 # A release is still a single file: "--pack-release FILE" puts the parts, the pages and the connectors into it.
 _PARTS = (
     "base",            # Paths, limits, defaults and the log
+    "skill_parts",     # Long skills: their table of contents, and reading one section
     "identity",        # Who the agent is: prompts and skills
     "database",        # Settings, the database, and the page to sign in
     "shares",          # Shared agents: what a guest may do

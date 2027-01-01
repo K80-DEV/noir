@@ -1081,7 +1081,7 @@ def _mobile_library_handler(handler, username, write, with_skills=False, with_fa
                 _mobile_library_apply(db, username, directory, changes, skills)
         if write:
             _sp_clear_principal(username)
-        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries, "skills": with_skills, "face": with_face})
+        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries, "skills": with_skills, "skill_bytes": SKILL_FILE_CAP, "face": with_face})
     except _MobileSyncError as err:
         handler._json(err.status, {"error": str(err)})
     except (UnicodeError, OSError):

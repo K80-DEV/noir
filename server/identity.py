@@ -113,7 +113,7 @@ def _share_tier_projected(username, key):
 # change lands in the selection explicitly. Share principals get NOTHING
 # projected here - their seed-memory/room layering owns that plane.
 _SKILLS_LOCK = Lock()
-SKILL_FILE_CAP = 64 * 1024      # per-file ceiling (memory files allow 256KB; skills ride every request too)
+SKILL_FILE_CAP = 256 * 1024     # per-file ceiling, like a memory file. A long one is not part of every request, see skill_parts.py
 SKILL_TOTAL_WARN = 48 * 1024    # soft "this eats your context" threshold across SELECTED skills
 SKILL_TOTAL_CAP = 2 * 1024 * 1024  # Hard per-principal total across ALL skill files
 def _user_skills_dir(username=None):
@@ -177,10 +177,11 @@ def _skills_list(username=None):
             except OSError:
                 continue
     return out
-def _skills_block_for(username=None):
+def _skills_block_for(username=None, can_read=False):
     """Injection: framed block of the SELECTED skills, or "" when nothing
     applies. Owner+resident principals only (callers gate shares); missing
-    selection file = all files selected (a saved skill works immediately)."""
+    selection file = all files selected (a saved skill works immediately).
+    [can_read]: this request has the tool to read sections, so a long skill does not have to be here as a whole."""
     if (username or "").startswith("share-"):
         return ""  # Fence: share clones never see the skills plane
     files = _skills_list(username)
@@ -199,8 +200,8 @@ def _skills_block_for(username=None):
         except Exception as e:
             log.warning("failed to read skill %s: %s", f["name"], e)
             continue
-        total += len(text.encode("utf-8"))
-        parts.append("\n\n=== SKILL FILE: %s ===\n%s" % (f["name"], text))
+        parts.append(_skill_in_prompt(f["name"], text, can_read, d))
+        total += len(parts[-1].encode("utf-8"))
     if not parts:
         return ""
     if total > SKILL_TOTAL_WARN:
@@ -208,7 +209,7 @@ def _skills_block_for(username=None):
                  username or DAEMON_OWNER, total)
     return ("\n\n=== SKILLS (saved instruction files selected by this user; "
             "follow them in your work) ===" + "".join(parts))
-def load_system_prompt(username=None, gid=None, personal=True) -> str:
+def load_system_prompt(username=None, gid=None, personal=True, can_read=False) -> str:
     """R7a (S21 Tier 3, the owner "memories definitely should NOT be
     For SHARE principals the memory plane is layered by
     visit - seed (read-only) + room (history ON) / visits/<gid> (history OFF).
@@ -268,7 +269,7 @@ def load_system_prompt(username=None, gid=None, personal=True) -> str:
     # Share namespaces stay byte-stable for the B5/S06 fences above; a share
     # that needs the content gets it merged into its own memory by the sharer.
     if personal and not (username or "").startswith("share-"):
-        _b15 = _skills_block_for(username)
+        _b15 = _skills_block_for(username, can_read)
         if _b15:
             parts.append(_b15)
     return "\n\n".join(parts) if parts else "You are NOIR, a helpful assistant."
@@ -292,14 +293,14 @@ def _user_memory_dir(username):
     if not isinstance(who, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{2,31}", who):
         return None
     return MEMORY_DIR / who
-def system_prompt_for(username=None, gid=None) -> str:
-    # Cache keyed (principal, gid) - per-visit share projections coexist.
+def system_prompt_for(username=None, gid=None, can_read=False) -> str:
+    # Cache keyed (principal, gid, can_read) - per-visit share projections coexist.
     # reload_identity's full clear stays the blunt instrument; _sp_clear_
     # principal is the targeted one. Non-share callers pass gid=None.
     who = username or DAEMON_OWNER
-    hit = _SP_CACHE.get((who, gid))
+    hit = _SP_CACHE.get((who, gid, can_read))
     if hit is None:
-        hit = load_system_prompt(who, gid=gid)
+        hit = load_system_prompt(who, gid=gid, can_read=can_read)
         # Every guest LOGIN mints a fresh gid, and each (share, gid)
         # key parked a full copy of the projected prompt here until the next
         # identity write happened to clear the cache - an unbounded dict a
@@ -309,7 +310,7 @@ def system_prompt_for(username=None, gid=None) -> str:
             _old8 = [k for k in list(_SP_CACHE) if k[1] is not None][:_SP_CACHE_MAX // 2]
             for _k8 in (_old8 or list(_SP_CACHE)[:_SP_CACHE_MAX // 2]):
                 _SP_CACHE.pop(_k8, None)
-        _SP_CACHE[(who, gid)] = hit
+        _SP_CACHE[(who, gid, can_read)] = hit
     return hit
 def migrate_memory_namespaces():
     """R7a one-time boot migration: legacy flat MEMORY_DIR/*.md -> the owner

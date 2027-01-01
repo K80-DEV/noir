@@ -155,7 +155,7 @@ def _est_prompt_tokens(username):
     instructions) — the same estimator as the top-bar ctx meter. Feeds the
     context-window fit warning and the prompt counter."""
     return messages_token_count([{"role": "system",
-        "content": system_prompt_for(username) + _user_persona_block(username)
+        "content": system_prompt_for(username, can_read="read_skill_file" in effective_tool_names(username)) + _user_persona_block(username)
         + _tool_reference_block(effective_tool_names(username), True, username)}])
 
 
@@ -316,7 +316,9 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
                         msg["_text"] = text_repr
             msgs.append(msg)
 
-    total = messages_token_count([{"content": system_prompt_for(username, gid)}] + msgs)
+    _tn = tool_names if tool_names is not None else effective_tool_names(username)
+    _reads = bool(tools_allowed) and "read_skill_file" in _tn
+    total = messages_token_count([{"content": system_prompt_for(username, gid, _reads)}] + msgs)
     # Context window is a per-user setting (128K floor, 1M cap)
     _budget = ctx_budget(username, model_cfg)
     # The trigger threshold is a per-user setting (a/o only;
@@ -328,7 +330,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
             latest_summary = row[0] if row else None
             done = {r[0] for r in db.execute("SELECT id FROM messages WHERE conv_id=? AND compacted_at IS NOT NULL", (conv_id,))}
         msgs = [m for m in msgs if m["_mid"] not in done]
-        total = messages_token_count([{"content": system_prompt_for(username, gid)}] + msgs)
+        total = messages_token_count([{"content": system_prompt_for(username, gid, _reads)}] + msgs)
     if total > _budget * compaction_threshold_for(username) and len(msgs) > _kr46:
         summary = run_compaction(conv_id, msgs, model_cfg, status=status, username=username,
                                  prior_summary=latest_summary or "")  # Chaining
@@ -347,7 +349,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
                 except Exception:
                     pass
 
-    sys_text = system_prompt_for(username, gid)  # Per-principal projection
+    sys_text = system_prompt_for(username, gid, _reads)  # Per-principal projection
     # P3.3 per-user agent name (CORE seed deploy, the owner-approved
     # ). The lite instance is multi-user and its seed carries
     # the line "Your name is your agent_name."; the model must see a
@@ -363,7 +365,7 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     _persona = _user_persona_block(username)
     if _persona:
         sys_text += _persona
-    sys_text += _pf_block(username, "\n".join([latest_summary or ""] + [_pf_said(m["content"]) for m in msgs if m["role"] == "user"]), "profile" in (tool_names if tool_names is not None else effective_tool_names(username)))
+    sys_text += _pf_block(username, "\n".join([latest_summary or ""] + [_pf_said(m["content"]) for m in msgs if m["role"] == "user"]), "profile" in _tn)
     # Conversation-scoped user notes ride right after the persona
     # block - below identity/persona, above the tool reference and the
     # compaction handoff. They refine THIS chat; they can never grant tools
@@ -375,7 +377,6 @@ def build_api_messages(conv_id: str, history_rows: list, model_cfg: dict, status
     # The tool reference is request-time projection (same seam as the
     # persona block) - generated from the TOOLS schema, outside the identity
     # file and the F3 editor, so it cannot drift from what the daemon offers.
-    _tn = tool_names if tool_names is not None else effective_tool_names(username)
     sys_text += _tool_reference_block(_tn, tools_allowed, username)
     if _face:
         sys_text += "\n\n" + WEB_FACE_NOTE

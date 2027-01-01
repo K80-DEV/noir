@@ -1,0 +1,16 @@
+{
+ "text": "---\nname: bread\ndescription: \"Baking bread, from flour to crust\"\n---\n\n# Bread\n\nRead this first.\n\n## 1. Flour\n\nRye or wheat.\n\n### 1.1 Rye ###\n\nDark.\n\n```sh\n# not a heading\n```\n\n## 2. Oven: `hot`\n\n~~~\n## also not one\n```\n~~~\n\n230 degrees.\n\n## 10. Flour for guests\n\nSpelt.\n",
+ "about": "Baking bread, from flour to crust",
+ "contents": "- Bread\n  - 1. Flour\n    - 1.1 Rye\n  - 2. Oven: `hot`\n  - 10. Flour for guests",
+ "sections": {
+  "1. Flour": "## 1. Flour\n\nRye or wheat.\n\n### 1.1 Rye ###\n\nDark.\n\n```sh\n# not a heading\n```",
+  "## 1.1 rye": "### 1.1 Rye ###\n\nDark.\n\n```sh\n# not a heading\n```",
+  "1": "Error: several sections fit: 1. Flour; 1.1 Rye",
+  "1.": "## 1. Flour\n\nRye or wheat.\n\n### 1.1 Rye ###\n\nDark.\n\n```sh\n# not a heading\n```",
+  "2. oven: hot": "## 2. Oven: `hot`\n\n~~~\n## also not one\n```\n~~~\n\n230 degrees.",
+  "10": "## 10. Flour for guests\n\nSpelt.",
+  "oven": "## 2. Oven: `hot`\n\n~~~\n## also not one\n```\n~~~\n\n230 degrees.",
+  "flour": "Error: several sections fit: 1. Flour; 10. Flour for guests",
+  "not a heading": "Error: no section like that. The sections are:\n- Bread\n  - 1. Flour\n    - 1.1 Rye\n  - 2. Oven: `hot`\n  - 10. Flour for guests"
+ }
+}

@@ -502,6 +502,7 @@ class MobileSyncTest(unittest.TestCase):
         new = path + "?skills=1"
         self.assertEqual(self.request("/api/skills", cookie=cookie, body={"name": "web.md", "content": "From the web"})[0], 200)
         before = self.request(new, cookie=cookie)[1]
+        self.assertEqual(before["skill_bytes"], 256 * 1024)
         self.assertEqual((before["skills"], before["entries"]["skill:web.md"]), (True, {"label": "", "text": "From the web"}))
         old = self.request(path, cookie=cookie)[1]
         self.assertFalse(old["skills"])
@@ -520,7 +521,7 @@ class MobileSyncTest(unittest.TestCase):
         self.assertEqual(self.request(new, cookie=cookie, body={"base": after["revision"], "changes": change})[0], 200)
         self.assertEqual((noir._skills_selected("alice"), [f["name"] for f in noir._skills_list("alice")]), ([], ["cook.md"]))
         last = self.request(new, cookie=cookie)[1]
-        for name, text, status in (("../x.md", "a", 400), ("skills.json", "a", 400), ("big.md", "a" * 70000, 413)):
+        for name, text, status in (("../x.md", "a", 400), ("skills.json", "a", 400), ("big.md", "a" * 262145, 413)):
             body = {"base": last["revision"], "changes": {"skill:" + name: {"label": "", "text": text}}}
             self.assertEqual(self.request(new, cookie=cookie, body=body)[0], status, name)
         self.assertEqual(self.request(new, cookie=cookie)[1]["revision"], last["revision"])

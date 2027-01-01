@@ -152,6 +152,66 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(path.read_text().split("\n")[:2], ["everything so far", "and more"])
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_sections_of_a_skill_are_found_like_in_the_app(self):
+        noir, case = self.noir, json.loads((Path(__file__).parent / "skill_sections.json").read_text())
+        text = case["text"]
+        self.assertEqual(noir._skill_about(text), case["about"])
+        self.assertEqual(noir._skill_contents(text), case["contents"])
+        for want, found in case["sections"].items():
+            self.assertEqual(noir._skill_section(text, want), found, want)
+        self.assertEqual(noir._skill_section(text.replace("\n", "\r\n"), "10"), case["sections"]["10"].replace("\n", "\r\n"))
+        self.assertEqual(noir._skill_about("\n## Tone\nBe kind"), "Tone")
+        self.assertEqual(noir._skill_about("---\nname: x\nno end"), "---")
+        self.assertEqual(noir._skill_contents("# Only one\ntext"), "")
+        self.assertIn("no sections", noir._skill_section("text", "a"))
+        many = noir._skill_contents("".join("# %d\n## a%d\n" % (i, i) for i in range(50)))
+        self.assertEqual(many.count("\n"), 49)
+        self.assertNotIn("a1", many)
+        self.assertTrue(noir._skill_contents("".join("# %d\n" % i for i in range(70))).endswith("- 59\n- and 10 more"))
+
+    def test_a_long_skill_is_in_the_request_only_as_its_contents(self):
+        noir = self.noir
+
+        def skill(tool, name, **args):
+            return noir._u47_skill_tool(tool, dict(args, name=name), "owner")
+        for name in ("short.md", "big.md", "better.md", "flat.md"):
+            self.addCleanup(skill, "delete_skill_file", name)
+        big = "# Big\n\nFirst words.\n\n## One\n\nLEAF-ONE " + "a" * 20000 + "\n\n## Two\n\nLEAF-TWO " + "b" * 20000
+        self.assertIn("Created", skill("create_skill_file", "short.md", content="# Short\n\n## A\n\nSHORT-TEXT"))
+        self.assertIn("Created", skill("create_skill_file", "big.md", content=big, description="How big things work"))
+        self.assertIn("Created", skill("create_skill_file", "flat.md", content="FLAT-TEXT " + "c" * 9000))
+        full, short = noir.system_prompt_for("owner"), noir.system_prompt_for("owner", can_read=True)
+        for said in ("LEAF-ONE", "LEAF-TWO", "SHORT-TEXT", "FLAT-TEXT"):
+            self.assertIn(said, full)
+        self.assertNotIn("LEAF-", short)
+        for said in ("SHORT-TEXT", "FLAT-TEXT", "How big things work", "- Big\n  - One\n  - Two", "read_skill_file"):
+            self.assertIn(said, short)
+        # What a request gets follows from the tools that it has.
+        def asked(**more):
+            return json.dumps(noir.build_api_messages("no-such-chat", [], {"provider": "x", "model": "x"}, username="owner", **more)[0])
+        self.assertNotIn("LEAF-ONE", asked(tool_names={"read_skill_file"}))
+        self.assertIn("LEAF-ONE", asked(tool_names={"web_search"}))
+        self.assertIn("LEAF-ONE", asked(tool_names={"read_skill_file"}, tools_allowed=False))
+        # Reading
+        whole = skill("read_skill_file", "big.md")
+        self.assertIn("First words.", whole)
+        self.assertIn("  - Two", whole)
+        self.assertNotIn("LEAF-", whole)
+        self.assertEqual(skill("read_skill_file", "big.md", section="two"), big[big.index("## Two"):])
+        self.assertIn("SHORT-TEXT", skill("read_skill_file", "short.md"))
+        self.assertIn("exactly one name", skill("read_skill_file", "", names=["short.md", "big.md"], section="A"))
+        # The description goes along
+        self.assertIn("Updated", skill("edit_skill_file", "big.md", operation="rename", new_name="better.md"))
+        self.assertIn("How big things work", noir._u47_skill_tool("list_skill_files", {}, "owner"))
+        self.assertIn("Updated", skill("edit_skill_file", "better.md", operation="describe", description="New words"))
+        self.assertIn("New words", noir.system_prompt_for("owner", can_read=True))
+        self.assertIn("Error", skill("edit_skill_file", "better.md", operation="describe", description="x" * 513))
+        self.assertIn("Deleted", skill("delete_skill_file", "better.md"))
+        self.assertNotIn("better.md", noir._mem_meta_read(noir._user_skills_dir("owner")))
+        # The limit
+        self.assertIn("Created", skill("create_skill_file", "better.md", content="d" * 200000))
+        self.assertIn("capped", skill("edit_skill_file", "better.md", operation="replace", content="d" * 262145))
+
     def test_editing_a_long_skill_keeps_its_end(self):
         noir = self.noir
         def skill(name, **args):

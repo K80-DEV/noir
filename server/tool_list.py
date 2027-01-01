@@ -520,7 +520,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "list_skill_files",
-            "description": "List saved skill files with their names and compact descriptions.",
+            "description": "List the saved skill files.",
             "parameters": {"type": "object", "properties": {}}
         }
     },
@@ -528,13 +528,14 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "read_skill_file",
-            "description": "Read one or more saved skill files. Read a relevant skill before applying it.",
+            "description": "Read skill files, or one section of a long one. Do it before applying a skill.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "One skill file name."},
-                    "names": {"type": "array", "description": "Multiple skill file names.",
-                              "items": {"type": "string", "description": "A skill file name."}}
+                    "name": {"type": "string", "description": "One file name."},
+                    "names": {"type": "array", "description": "Several file names.",
+                              "items": {"type": "string", "description": "A file name."}},
+                    "section": {"type": "string", "description": "Only this one: its heading or the start of it."}
                 }
             }
         }
@@ -547,8 +548,8 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "The skill file name."},
-                    "content": {"type": "string", "description": "The complete Markdown instructions."},
+                    "name": {"type": "string", "description": "The file name."},
+                    "content": {"type": "string", "description": "The whole Markdown text."},
                     "description": {"type": "string", "description": "A compact catalog description."}
                 },
                 "required": ["name", "content"]
@@ -583,7 +584,7 @@ TOOLS = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "name": {"type": "string", "description": "The skill file name to delete."}
+                    "name": {"type": "string", "description": "The file name."}
                 },
                 "required": ["name"]
             }

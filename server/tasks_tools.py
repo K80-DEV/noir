@@ -306,11 +306,9 @@ def _u46_task_tool(name, args, username):
 # create refuses existing names; patch requires a
 # NON-EMPTY, UNIQUE old_string; rename refuses existing targets and a
 # same-name rename is a no-op; success strings are "Created X" / "Updated X"
-# / "Deleted X" / "No changes made.". NOIR deviations, owned and documented
-# (not hidden): skill files carry NO separate description metadata - the
-# catalog line agents see is DERIVED from each file's first content line, so
-# create's "description" arg is accepted-and-noted (U46 model-param
-# precedent) and edit operation "describe" explains instead of pretending.
+# / "Deleted X" / "No changes made.". Descriptions are kept beside the files,
+# like those of memories, and sync with the app. Without one, the line that
+# agents see comes from the text of the skill, see _skill_line.
 # Errors with a REST counterpart ride _u47_err (the HTTP-shaped error
 # strings); Agora-only semantics get plain Agora-worded errors.
 _u47_json = _u46_json
@@ -352,6 +350,7 @@ def _u47_delete_core(u, name):
         return 404, {"error": "not found"}
     with _SKILLS_LOCK:
         p.unlink()
+    _skill_describe(p.parent, name, "")
     sel = _skills_selected(who)
     if sel is not None and name in sel:
         _skills_set_selected(who, [n for n in sel if n != name])
@@ -445,18 +444,11 @@ def _u47_user_gate(username):
 
 
 def _u47_desc(p):
-    """NOIR's catalog line, DERIVED (no sidecar metadata): the first content
-    line of the file, heading hashes off, 120 chars. Honest fallbacks beat
-    invented summaries."""
+    """The line that agents see in the list."""
     try:
-        head = p.read_text(errors="replace")[:4096]
+        return _skill_line(p.parent, p.name, p.read_text(errors="replace")) or "(no description in file)"
     except Exception:
         return "(unreadable)"
-    for line in head.splitlines():
-        t = line.strip().lstrip("#").strip()
-        if t:
-            return t[:120]
-    return "(no description in file)"
 
 
 def _u47_rename_core(u, old_name, new_name):
@@ -491,6 +483,8 @@ def _u47_rename_core(u, old_name, new_name):
             src.unlink()
         except OSError:
             pass
+    _skill_describe(dst.parent, dst.name, _mem_meta_read(src.parent).get(src.name, ""))
+    _skill_describe(src.parent, src.name, "")
     after = _skills_selected(who)
     if after is not None:
         fixed = [n for n in after if n not in (old_name, new_name)]
@@ -538,12 +532,12 @@ def _u47_edit_tool(u, args, arg):
             return _u47_err(code, payload)
         return "No changes made." if payload.get("noop") else "Updated %s" % payload["renamed"]
     if op == "describe":
-        # Schema honesty: NOIR stores no
-        # description sidecar, so we say so instead of faking success.
-        return ("note: NOIR skill files carry no separate description metadata "
-                "and nothing was changed; the catalog line agents see is derived "
-                "from the file's first content line - use operation patch (or "
-                "replace) to edit that line itself.")
+        said = " ".join(arg("description").split())
+        if len(said) > DESC_MAX:
+            return "Error: a description can have up to %d characters." % DESC_MAX
+        _skill_describe(_user_skills_dir(u["username"]), fname, said)
+        reload_identity()
+        return "Updated %s" % fname
     return "Error: operation must be replace, patch, rename, or describe."
 
 
@@ -580,12 +574,14 @@ def _u47_skill_tool(name, args, username):
             names = [arg("name").strip()]
         if not names:
             return "Error: Provide name or names."
+        if arg("section").strip() and len(names) > 1:
+            return "Error: section needs exactly one name."
         clipped = names[U47_READ_MAX_NAMES:]
         names = names[:U47_READ_MAX_NAMES]
         parts = []
         for fn in names:
             code, payload = _u47_read_core(u, fn)
-            body = _u47_err(code, payload) if code >= 400 else payload["content"]
+            body = _u47_err(code, payload) if code >= 400 else _skill_to_read(payload["content"], arg("section"))
             parts.append("--- %s ---\n%s" % (fn, body) if len(names) > 1 else body)
         if clipped:
             parts.append("(not read this call, only first %d names honored: %s)"
@@ -600,15 +596,16 @@ def _u47_skill_tool(name, args, username):
         if _skill_file_path(fname, u["username"]).exists():
             # Agora rule: create never clobbers; use edit replace to rewrite.
             return "Error: File already exists: %s" % fname
+        said = " ".join(arg("description").split())
+        if len(said) > DESC_MAX:
+            return "Error: a description can have up to %d characters." % DESC_MAX
         code, payload = _u47_save_core(u, fname, arg("content"))
         if code >= 400:
             return _u47_err(code, payload)
-        out = "Created %s" % fname
-        if arg("description").strip():
-            out += (" (note: NOIR skill files carry no separate description "
-                    "metadata; the catalog line is derived from the file's "
-                    "first content line)")
-        return out
+        if said:
+            _skill_describe(_user_skills_dir(u["username"]), fname, said)
+            reload_identity()
+        return "Created %s" % fname
     if name == "edit_skill_file":
         return _u47_edit_tool(u, args, arg)
     if name == "delete_skill_file":
