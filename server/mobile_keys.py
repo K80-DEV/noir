@@ -644,8 +644,12 @@ def _mobile_sync_handler(handler, path, write=False):
         return _pb_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/backups"):].lstrip("/"), write)
     if path == _MOBILE_SYNC_PATH + "/sandbox" or path.startswith(_MOBILE_SYNC_PATH + "/sandbox/"):
         return _box_handler(handler, username, path[len(_MOBILE_SYNC_PATH + "/sandbox"):].lstrip("/"), query, write)
+    if path == _MOBILE_SYNC_PATH + "/parts":
+        return _sync_off_handler(handler, username, write)
+    if path.startswith(_MOBILE_SYNC_PATH + "/face/"):
+        return _face_file_handler(handler, username, path[len(_MOBILE_SYNC_PATH + "/face/"):], query, write)
     if path == _MOBILE_SYNC_PATH + "/library":
-        return _mobile_library_handler(handler, username, write, query.get("skills") == "1")
+        return _mobile_library_handler(handler, username, write, query.get("skills") == "1", query.get("face") == "1")
     if path == _MOBILE_SYNC_PATH + "/push" or path.startswith(_MOBILE_SYNC_PATH + "/push/"):
         try:
             result = _mobile_push_handler(handler, user, path[len(_MOBILE_SYNC_PATH + "/push"):].lstrip("/"), write)

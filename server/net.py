@@ -141,7 +141,7 @@ _NOIR_SAFE_SETTINGS = frozenset({
     "audiogen_mode", "audiogen_model", "audiogen_voice",
     "embed_model", "conv_search", "conv_sim_min",
     "mcp_servers",
-    "compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "compaction_backups", "notebook", "web_face", "warm_up", "context_budget", "model_limits",
+    "compaction_prompt", "compaction_threshold", "compaction_media", "compaction_model", "compaction_backups", "notebook", "web_face", "face", "warm_up", "context_budget", "model_limits",
     "custom_instructions", "google_client_id",
     "imagegen_cf_account", "imagegen_kind", "imagegen_mode",
     "imagegen_model", "imagegen_size", "logs_level", "logs_retention",

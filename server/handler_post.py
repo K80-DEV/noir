@@ -222,6 +222,8 @@ class _PostRoutes:
             _f22_api_auto_delete(self)
         elif path == "/api/backup/restore":
             _f22_api_restore(self)
+        elif path.startswith("/api/face/"):
+            _face_page(self, path[len("/api/face/"):], True)
         elif path == "/api/avatar":
             self._handle_avatar_post()
         elif path == "/api/avatar/reset":
@@ -337,6 +339,16 @@ class _PostRoutes:
             for _k7, _cap7 in (("title_prompt", 2000), ("custom_instructions", USER_PERSONA_CAP), ("tool_notes", TOOL_NOTES_CAP)):
                 if len(str(body.get(_k7) or "").strip()) > _cap7 and str(body[_k7]) != get_setting(_k7, "", u["username"]):
                     self._json(400, {"error": "%s too long (%d character cap)" % (_k7, _cap7)}); return
+            if "sync_off" in body:
+                _off = _sync_off_text(body["sync_off"])
+                if _off is None:
+                    self._json(400, {"error": "invalid choice"}); return
+                muts.append(("sync_off", _off, u["username"]))
+            if "face" in body:
+                _look = _face_changed(u["username"], body["face"])
+                if _look is None:
+                    self._json(400, {"error": "unknown face"}); return
+                muts.append(("face", _look, u["username"]))
             for _sw in ("web_face", "warm_up"):
                 if _sw in body:
                     muts.append((_sw, "on" if body[_sw] is True else "", u["username"]))

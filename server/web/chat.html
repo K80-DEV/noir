@@ -371,13 +371,14 @@ button.drawer-new:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.po
 .side-tabs button:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){flex:1;background:none;border:0;border-radius:8px;color:var(--dim);font-size:13.5px;font-weight:500;min-height:34px;padding:0}
 .side-tabs button[aria-selected=true]:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:var(--surface);color:var(--text)}
 .face-pane{display:none;flex:1;min-height:0;flex-direction:column;align-items:center;justify-content:center;padding:10px;color:var(--accent)}
+@media (max-height:640px){.drawer{overflow-y:auto}.conv-list{flex:1 0 auto;min-height:120px;overflow:visible}.face-pane{flex:1 0 200px}}
 .drawer.faced .face-pane{display:flex}.drawer.faced :is(.conv-find,.conv-tools,#convList,#msgResults){display:none!important}
 .conv-tools{display:flex;gap:8px;align-items:center;padding:0 12px 6px;font-size:12.5px;color:var(--dim)}.conv-tools[hidden],.conv-tools [hidden]{display:none}
 .conv-tools button:not(.btn):not(.btn-small):not(.icon-btn):not(.jumpbtn):not(.pop-item){background:none;border:0;color:var(--accent);font:inherit;padding:4px 0;min-height:32px;cursor:pointer}
 .conv-tools label{margin-left:auto}.conv-tools select{font:inherit;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:3px 4px}
 .conv-item .conv-pick{width:18px;height:18px;margin:0 8px 0 0;flex:none;accent-color:var(--accent)}.conv-kind{font-size:11px;color:var(--dim);flex:none}
-#faceBox{width:100%;max-width:340px}#faceBox svg{width:100%;height:auto;max-height:46vh;filter:drop-shadow(0 0 7px var(--glow))}
-#faceBox path{fill:none;stroke:currentColor;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}#faceBox .chee{stroke:var(--accent2);stroke-width:7}#faceBox .tear{fill:currentColor;stroke-width:1}#faceBox text{fill:var(--accent2);font-size:24px}
+#faceBox{width:100%;max-width:340px;flex:0 1 272px;min-height:0}#faceBox canvas{display:block;width:100%;height:100%}
+#liveFace{width:100%;max-width:820px;margin:8px auto 0}#liveFace canvas{display:block}.face-small .thinking .tlogo{display:none}
 #faceName{color:var(--dim);font-size:13px;margin:8px 0 0}
 html.side-right .drawer{left:auto;right:0;border-right:0;border-left:1px solid var(--border);transform:translateX(105%)}html.side-right .drawer.open{transform:none}
 .ver{padding:6px 18px calc(10px + env(safe-area-inset-bottom));font-size:11.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -506,6 +507,7 @@ html.side-right:not(.side-off) body{padding-left:0;padding-right:var(--side)}htm
     </div>
     <button id="jumpBottom" class="jumpbtn" hidden aria-label="Jump to bottom">↓</button>
   </div>
+  <div id="liveFace"></div>
 </main>
 
 <footer class="composer">
@@ -692,7 +694,7 @@ function f21Label() {
   lab.title = (own ? 'Only this chat: ' : 'Your usual model: ') + (f21ProvNames[prov] || prov) + (model ? ', ' + model : '');
 }
 async function f21Init() {
-  try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); if (s.web_face) faceKnown(); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Off = s.providers_off || []; f21Saved = (Array.isArray(s.saved_models) ? s.saved_models : []).filter((m) => !f21Off.includes(m.provider)); } } catch (e) {}
+  try { const r = await fetch('api/settings'); if (r.ok) { const s = await r.json(); if (s.web_face) faceKnown(); faceSet(s.face); f21Acct = { provider: s.model_provider || 'featherless', model: s.model || '' }; f21Off = s.providers_off || []; f21Saved = (Array.isArray(s.saved_models) ? s.saved_models : []).filter((m) => !f21Off.includes(m.provider)); } } catch (e) {}
   const sel = $('cmProv');
   if (sel && !sel.options.length) {
     const d = document.createElement('option'); d.value = ''; d.textContent = 'account default'; sel.appendChild(d);
@@ -840,9 +842,10 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawe
 
 /* ── the face of the agent, beside the chats ──
    How each feeling bends it comes from the app, so both look alike. */
-const FEEL = {"calm":[{},""],"happy":[{"smile":1.0,"raised":0.3,"hop":0.4},""],"amused":[{"smile":1.0,"raised":0.5,"tilt":5.0,"eyes":0.35,"hop":0.5,"shake":0.3},""],"excited":[{"smile":1.0,"raised":0.8,"hop":1.0},"SPARKS"],"celebrating":[{"smile":1.0,"raised":0.6,"tilt":-4.0,"hop":1.0,"shake":0.4},"CONFETTI"],"proud":[{"smile":0.8,"brow":0.3,"tilt":-5.0,"eyes":0.8,"nod":0.5},"SPARKS"],"confident":[{"smile":0.7,"brow":0.5,"arch":0.7,"tilt":-3.0,"eyes":0.75,"nod":0.4},""],"loving":[{"smile":1.0,"raised":0.2,"tilt":6.0,"eyes":0.75,"blush":1.0},"HEARTS"],"grateful":[{"smile":0.8,"brow":-0.4,"tilt":4.0,"eyes":0.1,"blush":0.5,"nod":0.6},""],"playful":[{"smile":1.0,"raised":0.3,"tilt":6.0,"wink":1.0,"hop":0.5},""],"mischievous":[{"smile":1.0,"brow":0.9,"tilt":5.0,"eyes":0.7,"nod":0.3},""],"musical":[{"smile":0.8,"tilt":6.0,"eyes":0.15,"hop":0.4,"shake":0.6},"NOTES"],"hopeful":[{"smile":0.6,"brow":-0.5,"raised":0.6},"SPARKS"],"relieved":[{"smile":0.6,"brow":-0.4,"eyes":0.1,"nod":0.2},""],"curious":[{"smile":0.2,"raised":0.5,"arch":0.4,"tilt":7.0},"QUESTION"],"thoughtful":[{"brow":0.2,"arch":0.8,"tilt":5.0,"eyes":0.65,"nod":0.2},"DOTS"],"inspired":[{"smile":0.8,"raised":0.9,"hop":0.7},"IDEA"],"focused":[{"smile":-0.1,"brow":0.7,"eyes":0.7,"nod":0.3},""],"determined":[{"smile":0.3,"brow":1.0,"nod":0.8},""],"confused":[{"smile":-0.3,"brow":-0.3,"arch":1.0,"tilt":7.0},"QUESTION"],"skeptical":[{"smile":-0.3,"brow":0.4,"arch":1.0,"tilt":-4.0,"eyes":0.6},""],"surprised":[{"raised":1.0,"hop":0.5},"EXCLAIM"],"shocked":[{"smile":-0.6,"brow":-0.6,"raised":1.0},"EXCLAIM"],"shy":[{"smile":0.4,"brow":-0.6,"tilt":7.0,"eyes":0.65,"blush":1.0},""],"embarrassed":[{"smile":-0.2,"brow":-0.8,"tilt":4.0,"eyes":0.5,"blush":1.0},"SWEAT"],"sympathetic":[{"smile":0.1,"brow":-1.0,"tilt":6.0,"eyes":0.8},""],"nervous":[{"smile":-0.5,"brow":-0.7,"raised":0.2,"shake":0.5},"SWEAT"],"worried":[{"smile":-0.6,"brow":-0.8,"tilt":2.0},"SWEAT"],"scared":[{"smile":-0.8,"brow":-1.0,"raised":0.5,"shake":0.8},"EXCLAIM"],"sad":[{"smile":-1.0,"brow":-1.0,"tilt":5.0,"eyes":0.75,"tear":1.0,"nod":0.2},""],"disappointed":[{"smile":-0.8,"brow":-0.6,"tilt":4.0,"eyes":0.6,"shake":0.3},""],"tired":[{"smile":-0.2,"brow":-0.3,"tilt":6.0,"eyes":0.3},"SLEEP"],"bored":[{"smile":-0.3,"tilt":7.0,"eyes":0.5},"DOTS"],"annoyed":[{"smile":-0.7,"brow":0.8,"eyes":0.8,"shake":0.6},"ANGER"],"angry":[{"smile":-1.0,"brow":1.0,"tilt":-2.0,"shake":0.3},"ANGER"]};
+@@_FACE_JS@@
+const FEEL = {"calm":[{},""],"happy":[{"smile":1.0,"raised":0.3,"hop":0.4},""],"amused":[{"smile":1.0,"raised":0.5,"tilt":5.0,"eyes":0.35,"hop":0.5,"shake":0.3},""],"excited":[{"smile":1.0,"raised":0.8,"hop":1.0},"SPARKS"],"celebrating":[{"smile":1.0,"raised":0.6,"tilt":-4.0,"hop":1.0,"shake":0.4},"CONFETTI"],"proud":[{"smile":0.8,"brow":0.3,"tilt":-5.0,"eyes":0.8,"nod":0.5},"SPARKS"],"confident":[{"smile":0.7,"brow":0.5,"arch":0.7,"tilt":-3.0,"eyes":0.75,"nod":0.4},""],"loving":[{"smile":1.0,"raised":0.2,"tilt":6.0,"eyes":0.75,"blush":1.0,"lean":-0.7},"HEARTS"],"grateful":[{"smile":0.8,"brow":-0.4,"tilt":4.0,"eyes":0.1,"blush":0.5,"nod":0.6},""],"playful":[{"smile":1.0,"raised":0.3,"tilt":6.0,"wink":1.0,"hop":0.5,"lean":0.6},""],"mischievous":[{"smile":1.0,"brow":0.9,"tilt":5.0,"eyes":0.7,"lean":-0.8,"nod":0.3},""],"musical":[{"smile":0.8,"tilt":6.0,"eyes":0.15,"hop":0.4,"shake":0.6},"NOTES"],"hopeful":[{"smile":0.6,"brow":-0.5,"raised":0.6,"lean":0.3},"SPARKS"],"relieved":[{"smile":0.6,"brow":-0.4,"eyes":0.1,"nod":0.2},""],"curious":[{"smile":0.2,"raised":0.5,"arch":0.4,"tilt":7.0,"lean":0.9},"QUESTION"],"thoughtful":[{"brow":0.2,"arch":0.8,"tilt":5.0,"eyes":0.65,"nod":0.2},"DOTS"],"inspired":[{"smile":0.8,"raised":0.9,"hop":0.7},"IDEA"],"focused":[{"smile":-0.1,"brow":0.7,"eyes":0.7,"nod":0.3},""],"determined":[{"smile":0.3,"brow":1.0,"nod":0.8},""],"confused":[{"smile":-0.3,"brow":-0.3,"arch":1.0,"tilt":7.0,"lean":-0.9},"QUESTION"],"skeptical":[{"smile":-0.3,"brow":0.4,"arch":1.0,"tilt":-4.0,"eyes":0.6,"lean":0.5},""],"surprised":[{"raised":1.0,"hop":0.5},"EXCLAIM"],"shocked":[{"smile":-0.6,"brow":-0.6,"raised":1.0,"hide":0.6},"EXCLAIM"],"shy":[{"smile":0.4,"brow":-0.6,"tilt":7.0,"eyes":0.65,"blush":1.0,"hide":0.3},""],"embarrassed":[{"smile":-0.2,"brow":-0.8,"tilt":4.0,"eyes":0.5,"blush":1.0,"hide":0.5},"SWEAT"],"sympathetic":[{"smile":0.1,"brow":-1.0,"tilt":6.0,"eyes":0.8,"lean":-0.5},""],"nervous":[{"smile":-0.5,"brow":-0.7,"raised":0.2,"shake":0.5,"hide":0.3},"SWEAT"],"worried":[{"smile":-0.6,"brow":-0.8,"tilt":2.0,"lean":-0.4},"SWEAT"],"scared":[{"smile":-0.8,"brow":-1.0,"raised":0.5,"shake":0.8,"behind":1.0},"EXCLAIM"],"sad":[{"smile":-1.0,"brow":-1.0,"tilt":5.0,"eyes":0.75,"tear":1.0,"nod":0.2,"lean":-0.6},""],"disappointed":[{"smile":-0.8,"brow":-0.6,"tilt":4.0,"eyes":0.6,"shake":0.3},""],"tired":[{"smile":-0.2,"brow":-0.3,"tilt":6.0,"eyes":0.3,"sleep":1.0},"SLEEP"],"bored":[{"smile":-0.3,"tilt":7.0,"eyes":0.5,"sleep":0.6},"DOTS"],"annoyed":[{"smile":-0.7,"brow":0.8,"eyes":0.8,"shake":0.6},"ANGER"],"angry":[{"smile":-1.0,"brow":1.0,"tilt":-2.0,"shake":0.3,"behind":1.0},"ANGER"]};
 const SIGNS = { HEARTS: '♥', SPARKS: '✦', CONFETTI: '✶', NOTES: '♪', IDEA: '✺', QUESTION: '?', EXCLAIM: '!', SWEAT: '💧', ANGER: '✹', SLEEP: 'z', DOTS: '…' };
-const face = { on: false, known: false, feel: 'calm', doing: '', talk: 0, now: null, blink: 0, next: 2 };
+const face = { on: false, known: false, feel: 'calm', doing: '', talk: 0, now: null, views: [], last: 0, set: { face: 'eyes', color: 'neon', small: true, size: 32 } };
 function faceFeel(raw) {
   let last; faceMarks(String(raw), n => { last = n; }); if (last) face.feel = FEEL[last] ? last : 'calm';
 }
@@ -897,44 +900,40 @@ function faceTail(text) {
   return FACE_WORD.split('|').some(could) || FACE_WORDS.some(could) ? m.index : text.length;
 }
 function faceDo(what) { face.doing = what; if (what === 'talk') face.talk = performance.now(); }
-function facePart(tag, more) { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k in more) e.setAttribute(k, more[k]); return e; }
-function faceMake(box) {
-  const svg = facePart('svg', { viewBox: '-100 -80 200 160', role: 'img' }), g = facePart('g', {}); svg.appendChild(g);
-  const p = face.parts = { svg, g };
-  for (const n of ['browL', 'browR', 'eyeL', 'eyeR', 'mouth', 'tear', 'cheekL', 'cheekR']) { p[n] = facePart('path', { class: n.slice(0, 4) }); g.appendChild(p[n]); }
-  p.sign = facePart('text', { x: 66, y: -42, 'text-anchor': 'middle' }); svg.appendChild(p.sign);
-  box.appendChild(svg); face.on = true; face.now = null; requestAnimationFrame(faceDraw);
+/* The big face beside the chats and the small one below a running answer show the same mood. */
+function faceShow(box, small) {
+  const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img'); box.appendChild(canvas); face.views.push({ canvas: canvas, small: small }); faceRun(); return canvas;
 }
+function faceHide(small) { face.views = face.views.filter((v) => { if (v.small === small) v.canvas.remove(); return v.small !== small; }); }
+function faceRun() { if (!face.on && face.views.length) { face.on = true; face.now = null; requestAnimationFrame(faceDraw); } }
 function faceDraw(ms) {
-  if (!face.on) return;
-  const t = ms / 1000, p = face.parts, still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const talking = face.doing === 'talk' && ms - face.talk < 700;
-  const name = face.feel !== 'calm' && !['think', 'tool'].includes(face.doing) ? face.feel : face.doing === 'think' ? 'thoughtful' : face.doing === 'tool' ? 'focused' : face.doing === 'fail' ? 'worried' : face.feel;
-  const want = Object.assign({ smile: 0, brow: 0, raised: 0, arch: 0, tilt: 0, eyes: 1, wink: 0, blush: 0, tear: 0, hop: 0, shake: 0, nod: 0 }, FEEL[name][0]);
-  if (!face.now) face.now = want; const n = face.now; for (const k in want) n[k] += (want[k] - n[k]) * (still ? 1 : .12);
-  if (t > face.next) { face.blink = t; face.next = t + 2.5 + Math.random() * 4; }
-  const shut = still ? 0 : Math.max(0, 1 - Math.abs(t - face.blink - .08) / .08), beat = still ? 0 : Math.sin(t * 5), slow = still ? 0 : Math.sin(t * 1.3);
-  const x = n.shake * beat * 3 + slow * 1.5, y = -Math.abs(n.hop * beat) * 6 + n.nod * beat * 3 + slow;
-  p.g.setAttribute('transform', 'translate(' + x.toFixed(1) + ' ' + y.toFixed(1) + ') rotate(' + (n.tilt + slow * 1.2).toFixed(1) + ')');
-  for (const s of [-1, 1]) {
-    const L = s < 0 ? 'L' : 'R', cx = s * 34, open = Math.max(.06, n.eyes * (1 - shut) * (s > 0 ? 1 - n.wink : 1)), h = 19 * open, up = n.smile > .6 && n.eyes < .5 || s > 0 && n.wink > .5 ? 7 : 0;
-    p['eye' + L].setAttribute('d', open < .45 ? 'M' + (cx - 14) + ' -8Q' + cx + ' ' + (-8 - up * 2) + ' ' + (cx + 14) + ' -8' : 'M' + (cx - 13) + ' -8a13 ' + h.toFixed(1) + ' 0 1 0 26 0a13 ' + h.toFixed(1) + ' 0 1 0 -26 0Z');
-    p['eye' + L].style.fill = open < .45 ? 'none' : 'currentColor';
-    const by = -40 - n.raised * 9 - (s > 0 ? n.arch * 9 : 0), tip = n.brow * 8;
-    p['brow' + L].setAttribute('d', 'M' + s * 18 + ' ' + (by + tip) + 'Q' + s * 34 + ' ' + (by - 5) + ' ' + s * 50 + ' ' + (by - tip * .5 + 3));
-    p['cheek' + L].setAttribute('d', 'M' + (s * 58 - 9) + ' 18h18'); p['cheek' + L].style.opacity = n.blush;
-  }
-  const w = 20 + Math.max(0, n.smile) * 6, bend = n.smile * 11, gap = talking && !still ? 5 + 6 * Math.abs(Math.sin(t * 11) * Math.sin(t * 6.3)) : n.raised > .75 && n.smile < .3 ? 9 : 0;
-  p.mouth.setAttribute('d', 'M' + -w + ' 34Q0 ' + (34 + bend - gap) + ' ' + w + ' 34' + (gap ? 'Q0 ' + (34 + bend + gap * 2) + ' ' + -w + ' 34Z' : ''));
-  p.tear.setAttribute('d', 'M-40 12q-5 9 0 12q5 -3 0 -12Z'); p.tear.style.opacity = n.tear;
-  p.sign.textContent = SIGNS[FEEL[name][1]] || ''; p.sign.setAttribute('y', (-42 + slow * 4).toFixed(1));
-  p.svg.setAttribute('aria-label', 'Your agent looks ' + name); const l = $('faceName'); if (l.textContent !== name) l.textContent = name;
+  if (!face.views.length) { face.on = false; return; }
   requestAnimationFrame(faceDraw);
+  if (ms - face.last < 32) return; const part = Math.min(1, (ms - face.last) / 140); face.last = ms;
+  const doing = face.doing === 'talk' && ms - face.talk > 700 ? '' : face.doing, still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const name = face.feel !== 'calm' && !['think', 'tool'].includes(doing) ? face.feel : doing === 'think' ? 'thoughtful' : doing === 'tool' ? 'focused' : doing === 'fail' ? 'worried' : face.feel;
+  const want = Object.assign({ smile: 0, brow: 0, raised: 0, arch: 0, tilt: 0, eyes: 1, wink: 0, blush: 0, tear: 0, hop: 0, shake: 0, nod: 0, hide: 0, lean: 0, sleep: 0, behind: 0 }, FEEL[name][0]);
+  if (!face.now) face.now = Object.assign({}, want); for (const k in want) face.now[k] += (want[k] - face.now[k]) * (still ? 1 : part);
+  for (const v of face.views) {
+    facePicture(v.canvas, face.set.face, face.set.color, face.now, doing, ms, v.small, v.small ? '' : SIGNS[FEEL[name][1]]);
+    const says = 'Your agent looks ' + name; if (v.canvas.getAttribute('aria-label') !== says) v.canvas.setAttribute('aria-label', says);
+  }
+  const l = $('faceName'); if (l.textContent !== name) l.textContent = name;
 }
+/* The small one is there while an answer is written, if it is wanted. */
+function faceLive() {
+  const want = streaming && face.set.small, there = face.views.find((v) => v.small), h = face.set.size;
+  document.documentElement.classList.toggle('face-small', !!face.set.small);
+  if (!streaming && ['think', 'tool'].includes(face.doing)) face.doing = '';
+  if (!want) { if (there) faceHide(true); return; }
+  if (!there) face.doing = 'think';
+  const canvas = there ? there.canvas : faceShow($('liveFace'), true); canvas.style.height = h + 'px'; canvas.style.width = h * 2 + 'px';
+}
+function faceSet(s) { if (s) { face.set = s; faceFiles(s); faceLive(); } }
 function sideTab(which, chosen) {
   const f = which === 'face', kind = which === 'assistant' ? 'assistant' : 'chats'; $('drawer').classList.toggle('faced', f); $('tabChats').setAttribute('aria-selected', which === 'chats'); $('tabAssist').setAttribute('aria-selected', which === 'assistant'); $('tabFace').setAttribute('aria-selected', f);
   if (f) faceKnown(); else if (kind !== convKind) { convKind = kind; convLimit = 100; pickEnd(); loadConversations(); }
-  if (f && !face.on) { $('faceBox').textContent = ''; faceMake($('faceBox')); } else if (!f) face.on = false;
+  if (f && !face.views.some((v) => !v.small)) { $('faceBox').textContent = ''; faceShow($('faceBox'), false); } else if (!f) faceHide(false);
   if (chosen) { try { localStorage.setItem('cairn-side-tab', f ? 'face' : 'chats'); } catch (e) {}
     if (f) fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ web_face: true }) }).catch(() => {}); }
 }
@@ -2790,6 +2789,7 @@ if (document.body) f25show(); else document.addEventListener("DOMContentLoaded",
    streaming + empty box = stop; streaming + text = send (queues).
    Re-evaluated on every keystroke - not frozen at stream start. */
 function refreshSendFace() {
+  faceLive();
   const hasText = !!(msgInput.value.trim() || pendingAtts.length);
   const stopFace = streaming && !hasText;
   sendBtn.classList.toggle('is-stopping', stopFace);

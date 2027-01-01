@@ -132,6 +132,7 @@ _PARTS = (
     "web_tools",       # Searching and reading the web
     "together",        # Lookups at the same time and in the background
     "agent",           # The agent loop
+    "face_web",        # How the face of the agent looks on the pages, and its settings
     "pages",           # The pages of the web app, see the folder web
     "mobile",          # Sync with the app
     "mobile_keys",     # Keys and push messages for the app

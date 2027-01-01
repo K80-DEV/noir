@@ -892,7 +892,33 @@ def _mobile_archive_handler(handler, username, path, query, write):
 
 
 _MOBILE_LIBRARY_CAP = 24 * 1024 * 1024
-_MOBILE_LIBRARY_SETTINGS = {"compaction_prompt": COMPACT_PROMPT_CAP}
+# What the user can leave out of the sync with the app. The choice itself is the same on both sides. The app keeps to it, because
+# only the app starts a sync: if the server left something out of its answers, that would look as if it had been deleted.
+_SYNC_PARTS = ("chats", "memories", "prompts", "skills", "settings", "profile", "tasks", "face")
+
+
+def _sync_off(username):
+    return [p for p in _SYNC_PARTS if p in get_setting("sync_off", "", username).split(",")]
+
+
+def _sync_off_text(parts):
+    """What to save for a list of parts, or None if it is not one. A newer app may know more of them."""
+    return ",".join(p for p in _SYNC_PARTS if p in parts) if isinstance(parts, list) and all(isinstance(p, str) for p in parts) else None
+
+
+def _sync_off_handler(handler, username, write):
+    if write:
+        body = handler._json_object_body(4096)
+        if body is None:
+            return
+        text = _sync_off_text(body.get("off"))
+        if text is None:
+            return handler._json(400, {"error": "invalid choice"})
+        set_setting("sync_off", text, username)
+    handler._json(200, {"off": _sync_off(username)})
+
+
+_MOBILE_LIBRARY_SETTINGS = {"compaction_prompt": COMPACT_PROMPT_CAP, "face": 400}
 
 
 def _mobile_files(directory, find, kind, cap, total_cap):
@@ -909,8 +935,8 @@ def _mobile_files(directory, find, kind, cap, total_cap):
     return entries
 
 
-def _mobile_library_snapshot(db, username, directory, skills=None):
-    """[skills] is the folder with the skills if the app asks for them. An older app would take an entry that it does not know for
+def _mobile_library_snapshot(db, username, directory, skills=None, face=False):
+    """[skills] is the folder with the skills if the app asks for them, [face] whether it asks for the look of the face. An older app would take an entry that it does not know for
     one that the user deleted on the phone."""
     entries = _mobile_files(directory, lambda name: _memory_file_path(name, username), "memory", MEMORY_FILE_CAP, MEMORY_TOTAL_CAP)
     if skills is not None:
@@ -918,13 +944,15 @@ def _mobile_library_snapshot(db, username, directory, skills=None):
     for pid, name, body in db.execute("SELECT id,name,body FROM prompts WHERE username=?", (username,)):
         entries["prompt:" + pid] = {"label": name, "text": body}
     for key, value in db.execute("SELECT key,value FROM settings WHERE username=?", (username,)):
+        if key == "face":
+            value = face and _face_text(value) or ""
         if key in _MOBILE_LIBRARY_SETTINGS and value.strip():
             entries["setting:" + key] = {"label": "", "text": value}
     revision = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
     return revision, entries
 
 
-def _mobile_library_validate(username, changes, current, skills=None):
+def _mobile_library_validate(username, changes, current, skills=None, face=False):
     updated = current.copy()
     for key, value in changes.items():
         kind, _, name = key.partition(":")
@@ -933,7 +961,7 @@ def _mobile_library_validate(username, changes, current, skills=None):
                 or kind == "skill" and (skills is None or chr(92) in name or any(ord(c) < 32 for c in name)
                                         or _skill_file_path(name, username) is None)
                 or kind == "prompt" and not _valid_conv_id(name)
-                or kind == "setting" and name not in _MOBILE_LIBRARY_SETTINGS
+                or kind == "setting" and (name not in _MOBILE_LIBRARY_SETTINGS or name == "face" and not face)
                 or kind not in ("memory", "skill", "prompt", "setting")):
             raise _MobileSyncError(400, "invalid library entry identity")
         if value is None:
@@ -950,7 +978,7 @@ def _mobile_library_validate(username, changes, current, skills=None):
             if len(label) > DESC_MAX or len(body.encode()) > SKILL_FILE_CAP:
                 raise _MobileSyncError(413, "the skill %s is too long for NOIR" % name)
         elif kind == "setting":
-            if label or not body.strip() or len(body.encode()) > _MOBILE_LIBRARY_SETTINGS[name]:
+            if label or not body.strip() or len(body.encode()) > _MOBILE_LIBRARY_SETTINGS[name] or name == "face" and _face_text(body) != body:
                 raise _MobileSyncError(400, "invalid portable setting")
         elif (not label.strip() or not body.strip() or len(label) > 120 or len(body) > USER_PERSONA_CAP
               or any((ord(c) < 32 and c not in "\n\t") or ord(c) == 127 for c in label + body)):
@@ -1031,7 +1059,7 @@ def _mobile_library_apply(db, username, directory, changes, skills=None):
         raise
 
 
-def _mobile_library_handler(handler, username, write, with_skills=False):
+def _mobile_library_handler(handler, username, write, with_skills=False, with_face=False):
     body = handler._json_object_body(_MOBILE_LIBRARY_CAP) if write else None
     if write and body is None:
         return
@@ -1042,18 +1070,18 @@ def _mobile_library_handler(handler, username, write, with_skills=False):
             raise _MobileSyncError(403, "memory namespace is unavailable")
         with _MEMORY_LOCK, _SKILLS_LOCK, sqlite3.connect(DB_PATH, timeout=DB_WAIT) as db:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            revision, entries = _mobile_library_snapshot(db, username, directory, skills)
+            revision, entries = _mobile_library_snapshot(db, username, directory, skills, with_face)
             if write:
                 if body.get("base") != revision:
                     raise _MobileSyncError(409, "the NOIR account library changed; retry sync")
                 changes = body.get("changes")
                 if not isinstance(changes, dict) or len(changes) > 4096:
                     raise _MobileSyncError(400, "invalid library changes")
-                _mobile_library_validate(username, changes, entries, skills)
+                _mobile_library_validate(username, changes, entries, skills, with_face)
                 _mobile_library_apply(db, username, directory, changes, skills)
         if write:
             _sp_clear_principal(username)
-        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries, "skills": with_skills})
+        handler._json(200, {"ok": True} if write else {"revision": revision, "entries": entries, "skills": with_skills, "face": with_face})
     except _MobileSyncError as err:
         handler._json(err.status, {"error": str(err)})
     except (UnicodeError, OSError):

@@ -185,6 +185,8 @@ class _GetRoutes:
                                  "notice": (_ha_problem() or _f20_problem() or _f22_problem()) if u["role"] == "owner" else None})
             else:
                 self._json(200, {"authenticated": False})
+        elif path.startswith("/api/face/"):
+            _face_page(self, path[len("/api/face/"):])
         elif path == "/api/avatar":
             self._handle_avatar_get()
         elif path == "/api/approvals":
@@ -613,6 +615,8 @@ class _GetRoutes:
                 "compaction_backups": _task_saved_refs(get_setting("compaction_backups", "", u["username"])),
                 "notebook": _lg_options(u["username"]),
                 "web_face": get_setting("web_face", "", u["username"]) == "on",
+                "sync_off": _sync_off(u["username"]),
+                "face": {**_face_settings(u["username"]), **{k: _face_version(u["username"], k) for k in _FACE_FILES}},
                 "warm_up": get_setting("warm_up", "", u["username"]) == "on",
                 # Blank when unconfigured (UI shows blank = the
                 # provider's default); the "always the house default" read

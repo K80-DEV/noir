@@ -204,7 +204,7 @@ a.btn{display:inline-flex;align-items:center;text-decoration:none}
 body{line-height:1.5}
 .wrap{max-width:760px;display:flex;flex-direction:column}
 #f22Wrap,#updWrap,#apWrap{display:contents}
-.sbar{order:-3;position:sticky;border:0;border-radius:0;box-shadow:none;background:var(--bg);padding:8px 0;margin:-16px 0 8px}
+.sbar{order:-3;position:sticky;border:0;border-radius:0;box-shadow:0 0 0 100vmax var(--bg);clip-path:inset(0 -100vmax);background:var(--bg);padding:8px 0;margin:-16px 0 8px}
 .pagehead{order:-2;margin:0 0 18px}.pagehead h1{font-size:24px;font-weight:650;line-height:1.25}.pagehead p{color:var(--dim);font-size:14px;margin-top:4px}
 .card{padding:20px 22px;margin-bottom:16px;transition:none}
 .card:hover{border-color:var(--border);box-shadow:none;transform:none}
@@ -268,7 +268,7 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
 <div class="sbar">
   <button id="secBtn" aria-label="Settings menu" aria-haspopup="true" aria-controls="secDrawer"><svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg></button>
   <div class="sbar-title">NOIR<span class="slash">//</span>Settings</div>
-  <span class="sbar-title" style="margin-left:auto;color:var(--dim);font-weight:400;font-size:12.5px"><a href="." style="color:var(--dim);text-decoration:none">Chat</a></span>
+  <span class="sbar-title" style="margin-left:auto;color:var(--dim);font-weight:400;font-size:12.5px"><a href="." style="display:block;padding:12px 0 12px 20px;color:var(--dim);text-decoration:none">Chat</a></span>
 </div>
 
 <header class="pagehead"><h1 id="secTitle">Settings</h1><p id="secAbout"></p></header>
@@ -456,6 +456,10 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
 <div class="card" id="appCard" data-sec="personal">
   <h2>NOIR app</h2>
   <div class="hint" id="appBody">Loading&hellip;</div>
+  <details id="syncParts"><summary>What syncs with the app</summary>
+  <div class="hint">This list is the same in the app. What is off stays as it is on both sides, and nothing is deleted. A change reaches the app with its next sync.</div>
+  <div id="syncList"></div><span class="status" role="status" id="syncSaid"></span>
+  <div class="hint">API keys and the files of the sandbox have their own switches in the app, because you turn them on there.</div></details>
   <div class="hint" id="pushBody"></div>
   <div class="hint" id="phoneBackups"></div>
 </div>
@@ -652,6 +656,13 @@ body{padding-left:calc(var(--side) + 20px);padding-right:20px;padding-top:28px}
   <div class="hint">Changes at once and is saved in your account.</div>
   <div class="row"><label for="sideRight">Chat list</label><select id="sideRight"><option value="">On the left</option><option value="1">On the right</option></select></div>
   <div class="hint">For this browser. The arrows above the list do the same.</div>
+  <div class="row"><label for="face_kind">Face</label><select id="face_kind"><option value="eyes">Eyes</option><option value="visor">Visor</option><option value="robot">Robot</option><option value="cat">Cat</option><option value="picture">Own picture</option><option value="character">Character</option></select>
+    <select id="face_color" aria-label="Colours of the face"><option value="neon">Neon</option><option value="theme">Like the theme</option><option value="ice">Ice</option><option value="terminal">Terminal</option></select></div>
+  <div class="row" id="faceOwn" hidden><input type="file" id="faceFile" hidden><button type="button" class="btn alt" id="faceBring">Choose…</button><button type="button" class="btn alt" id="faceGone">Remove</button><span class="status" role="status" id="faceSaid"></span></div>
+  <div class="row"><label class="check"><input type="checkbox" id="face_small"> A small face while the answer is written</label></div>
+  <div class="row"><label for="face_size">Size of the small face</label><input type="range" id="face_size" min="24" max="96" step="4" style="max-width:220px"></div>
+  <canvas id="facePreview" role="img" aria-label="The small face" style="display:block;margin:6px 0"></canvas>
+  <div class="hint">The app has the same settings, and they sync both ways.</div>
   <div class="row"><label class="check"><input type="checkbox" id="web_face"> My agent shows how it feels on its face</label></div>
   <div class="hint">The face is beside your chats, under &ldquo;Face&rdquo;. For this, your agent gets a short note with every message.</div>
   <div class="row"><label class="check"><input type="checkbox" id="title_gen"> Name new chats after the first reply</label></div>
@@ -1786,7 +1797,7 @@ async function loadSettings() {
     document.getElementById('model_params').value = s.model_params || '';
     const th = document.getElementById('theme');
     th.value = s.theme || THEME_DEFAULT;
-    document.getElementById('title_gen').checked = s.title_gen !== 'off'; document.getElementById('web_face').checked = !!s.web_face;
+    document.getElementById('title_gen').checked = s.title_gen !== 'off'; syncFill(s.sync_off || []); document.getElementById('web_face').checked = !!s.web_face; faceFill(s.face);
     document.getElementById('title_prompt').value = s.title_prompt || '';
     const mg = s.mediagen || {};
     mediaServicesLoad(mg.services);
@@ -2378,6 +2389,60 @@ function embedCacheBtn(recache) { embedAsk(recache ? 'recache' : 'cache'); }
 const CARD_FIELDS = ['model', 'model_provider', 'model_custom', 'context_budget', 'temperature', 'max_tokens', 'top_p', 'model_params',
   'embed_model', 'embed_provider', 'embed_base', 'embed_key', 'conv_search', 'conv_sim_min', 'title_prompt', 'imagegen_mode', 'imagegen_kind', 'imagegen_model', 'imagegen_size',
   'imagegen_base', 'imagegen_cf_account', 'audiogen_mode', 'audiogen_model', 'audiogen_voice', 'audiogen_base', 'media_key', 'mediagen_max_mb'];
+@@_FACE_JS@@
+function faceChosen() {
+  const v = (id) => document.getElementById(id);
+  return { face: v('face_kind').value, color: v('face_color').value, small: v('face_small').checked, size: Number(v('face_size').value) };
+}
+function faceFill(f) {
+  const v = (id) => document.getElementById(id), k = v('face_kind');
+  k.value = f.face; v('face_color').value = f.color; v('face_small').checked = f.small; v('face_size').value = f.size;
+  faceHas = { character: f.character, picture: f.picture }; faceFiles(f); faceOwn(); k.onchange = faceOwn;
+  v('faceBring').onclick = () => v('faceFile').click(); v('faceGone').onclick = () => faceBring(null);
+  v('faceFile').onchange = (e) => { const file = e.target.files[0]; e.target.value = ''; if (file) faceBring(file); };
+}
+const SYNC_PARTS = { chats: 'Chats', memories: 'Memories', prompts: 'Saved prompts', skills: 'Skills', settings: 'Settings', profile: 'Profiles', tasks: 'Tasks', face: 'Face, with your picture or character' };
+function syncFill(off) {
+  const list = document.getElementById('syncList'), said = document.getElementById('syncSaid'); list.textContent = '';
+  for (const part in SYNC_PARTS) {
+    const row = document.createElement('div'), label = document.createElement('label'), box = document.createElement('input'); row.className = 'row'; label.className = 'check'; box.type = 'checkbox'; box.checked = !off.includes(part); box.dataset.part = part;
+    label.append(box, ' ' + SYNC_PARTS[part]); row.append(label); list.append(row);
+    box.onchange = async () => {
+      const now = [...list.querySelectorAll('input')].filter((b) => !b.checked).map((b) => b.dataset.part); let ok = false;
+      try { ok = (await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sync_off: now }) })).ok; } catch (e) {}
+      if (!ok) box.checked = !box.checked; said.textContent = ok ? 'Saved.' : 'That did not work. Nothing was changed.';
+    };
+  }
+}
+/* The own picture and the character are files. They are saved at once, and the app gets them with its next sync. */
+let faceHas = {};
+function faceOwn(said) {
+  const v = (id) => document.getElementById(id), kind = v('face_kind').value, own = ['character', 'picture'].includes(kind);
+  v('faceOwn').hidden = !own; v('faceFile').accept = kind === 'picture' ? 'image/*' : ''; v('faceBring').textContent = kind === 'picture' ? 'Choose a picture…' : 'Import a file…'; v('faceGone').hidden = !faceHas[kind];
+  v('faceSaid').textContent = typeof said === 'string' ? said : own && !faceHas[kind] ? 'None yet. Until then, the eyes are shown.' : '';
+}
+async function faceBring(file) {
+  const kind = document.getElementById('face_kind').value; let blob = file;
+  try {
+    if (file && file.size > 24 * 1024 * 1024 && kind !== 'picture') throw Error('This file is too large.');
+    if (file && kind === 'picture') {   // A small copy, without the place and the time that a photo can have in it.
+      const i = await createImageBitmap(file).catch(() => { throw Error('This is not a picture that NOIR can show.'); }), k = Math.min(1, 768 / Math.min(i.width, i.height)), c = document.createElement('canvas'), side = Math.min(i.width, i.height);
+      c.width = c.height = Math.round(side * k); c.getContext('2d').drawImage(i, (i.width - side) / 2, (i.height - side) / 2, side, side, 0, 0, c.width, c.height); blob = await new Promise((done) => c.toBlob(done, 'image/png'));
+    }
+    const text = blob ? await new Promise((done, no) => { const r = new FileReader(); r.onload = () => done(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(blob); }) : '';
+    const r = await fetch('api/face/' + kind, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: text }) }), j = await r.json(); if (!r.ok) throw Error(j.error);
+    faceHas[kind] = j.version; if (!file) document.getElementById('face_kind').value = 'eyes';
+    await fetch('api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ face: { face: file ? kind : 'eyes' } }) });
+    faceFiles(faceHas); faceOwn(file ? 'Saved.' : '');
+  } catch (e) { faceOwn(e.message || 'That did not work.'); }
+}
+let faceAt = 0;
+function facePreview(ms) {
+  requestAnimationFrame(facePreview); if (ms - faceAt < 32) return; faceAt = ms;
+  const c = document.getElementById('facePreview'), f = faceChosen(); c.style.height = f.size + 'px'; c.style.width = f.size * 2 + 'px'; c.style.opacity = f.small ? 1 : .35;
+  if (c.offsetParent) facePicture(c, f.face, f.color, { smile: .6, brow: 0, raised: 0, arch: 0, tilt: 0, eyes: 1, wink: 0, blush: 0, tear: 0, hop: 0, shake: 0, nod: 0 }, 'talk', ms, true, '');
+}
+requestAnimationFrame(facePreview);
 async function saveSettings(btn) {
   const card = btn.closest('.card'), say = card.querySelector('.saveRow .status'), body = {};
   const el = (id) => { const e = document.getElementById(id); return e && card.contains(e) ? e : null; };
@@ -2386,7 +2451,7 @@ async function saveSettings(btn) {
   if (el('model_key') && modelKeyTouched) body.model_key = el('model_key').value;
   if (el('v1_token') && v1KeyTouched) body.v1_token = el('v1_token').value;
   if (el('title_gen')) body.title_gen = el('title_gen').checked ? 'on' : 'off';
-  if (el('web_face')) body.web_face = el('web_face').checked;
+  if (el('web_face')) { body.web_face = el('web_face').checked; body.face = faceChosen(); }
   if (el('mcpServers')) body.mcp_servers = el('mcpServers').value;
   const tell = (cls, text) => { say.innerHTML = ''; const x = document.createElement('span'); x.className = cls; x.textContent = text; say.appendChild(x); };
   btn.disabled = true;

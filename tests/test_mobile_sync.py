@@ -525,6 +525,103 @@ class MobileSyncTest(unittest.TestCase):
             self.assertEqual(self.request(new, cookie=cookie, body=body)[0], status, name)
         self.assertEqual(self.request(new, cookie=cookie)[1]["revision"], last["revision"])
 
+    def test_the_face_syncs_only_with_an_app_that_asks_for_it(self):
+        old, new, cookie, key = "/api/mobile-sync/v1/library?skills=1", "/api/mobile-sync/v1/library?skills=1&face=1", self.alice, "setting:face"
+        face = lambda who=cookie: {k: v for k, v in self.request("/api/settings", cookie=who)[1]["face"].items() if k not in ("character", "picture")}
+        usual = {"face": "eyes", "color": "neon", "small": True, "size": 32}
+        self.addCleanup(self.noir.set_setting, "face", "", "alice")
+        first = self.request(new, cookie=cookie)[1]
+        self.assertEqual((True, False, usual), (first["face"], key in first["entries"], face()))
+        # The same text as in NoirChoicesTest.kt of the app.
+        text = '{"face":"cat","color":"neon","small":true,"size":64}'
+        change = {"base": first["revision"], "changes": {key: {"label": "", "text": text}}}
+        self.assertEqual(self.request(old, cookie=cookie, body=change)[0], 400)
+        self.assertEqual(self.request(new, cookie=cookie, body=change)[0], 200)
+        self.assertEqual((dict(usual, face="cat", size=64), usual), (face(), face(self.bob)))
+        before = self.request(old, cookie=cookie)[1]
+        self.assertEqual((False, False), (before["face"], key in before["entries"]))
+        # From the page, also only a part of it.
+        self.assertEqual(self.request("/api/settings", cookie=cookie, body={"face": {"color": "ice", "small": False}})[0], 200)
+        there = self.request(new, cookie=cookie)[1]
+        self.assertEqual({"label": "", "text": '{"face":"cat","color":"ice","small":false,"size":64}'}, there["entries"][key])
+        for wrong in ({"face": "dog"}, {"size": 500}, {"size": True}, {"small": 1}, {"more": 1}, "cat", None):
+            self.assertEqual(self.request("/api/settings", cookie=cookie, body={"face": wrong})[0], 400, wrong)
+        for wrong in ('{"size":64}', '{"face": "cat","color":"neon","small":true,"size":64}', "x", "[]"):
+            body = {"base": there["revision"], "changes": {key: {"label": "", "text": wrong}}}
+            self.assertEqual(self.request(new, cookie=cookie, body=body)[0], 400, wrong)
+        self.assertEqual(self.request("/api/settings", cookie=cookie, body={"face": usual})[0], 200)
+        self.assertNotIn(key, self.request(new, cookie=cookie)[1]["entries"])
+
+    def test_a_character_goes_both_ways_and_only_its_account_can_see_it(self):
+        noir, alice = self.noir, self.alice
+        picture = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+        rig = {"format": 1, "name": "Robin", "body": [0, 0, 1024, 1024], "ears": [[10, 10, 5]], "neck": {"pivot": [5, 5], "rows": [1, 9]},
+               "friend": {"body": [1, 1, 9, 9], "hip": [1, 1], "neck": [2, 2], "hipRows": [1, 2], "neckRows": [1, 2], "feetRows": [1, 2]}}
+
+        def packed(rig, **parts):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+                z.writestr("character.json", rig if isinstance(rig, str) else json.dumps(rig))
+                for name, data in parts.items():
+                    z.writestr(name + ".png", data)
+            return out.getvalue()
+
+        def send(data, digest=None, cookie=alice):
+            return self.sync_request("face/character", cookie, data, {"X-Noir-Sha256": digest or hashlib.sha256(data).hexdigest()})[0]
+        self.addCleanup(noir._face_file("alice", "character").unlink, missing_ok=True)
+        self.addCleanup(noir._face_file("alice", "picture").unlink, missing_ok=True)
+        good = packed(rig, body=picture, friend=picture)
+        self.assertEqual({"sha256": ""}, json.loads(self.sync_request("face/character", alice)[1]))
+        self.assertEqual(404, self.request("/api/face/character", cookie=alice)[0])
+        self.assertEqual("", self.request("/api/settings", cookie=alice)[1]["face"]["character"])
+        self.assertEqual(200, send(good))
+        self.assertEqual({"sha256": hashlib.sha256(good).hexdigest()}, json.loads(self.sync_request("face/character", alice)[1]))
+        self.assertEqual(good, self.sync_request("face/character?file=1", alice)[1])
+        status, shown, _ = self.request("/api/face/character", cookie=alice)
+        self.assertEqual((200, rig, {"rig", "body", "friend"}), (status, shown["rig"], set(shown)))
+        self.assertTrue(shown["body"].startswith("data:image/png;base64,"))
+        self.assertTrue(self.request("/api/settings", cookie=alice)[1]["face"]["character"])
+        self.assertEqual(0o600, noir._face_file("alice", "character").stat().st_mode & 0o777)
+        # Nobody else gets it.
+        self.assertEqual(404, self.request("/api/face/character", cookie=self.bob)[0])
+        self.assertEqual(401, self.request("/api/face/character")[0])
+        # What cannot be shown, or is made to do harm, is refused, and the good one stays.
+        wrong = [dict(rig, format=2), dict(rig, name=" "), dict(rig, body=[0, 0, 1e9, 1]), dict(rig, ears="x"), dict(rig, neck={}, friend=None, chest=[4, 3, 2, 1]), [1], "{", "[" * 50000,
+                 dict(rig, eyes=[{"lens": [[1, 1]] * 3, "start": [1, 1], "end": [2, 2], "top": 1, "bottom": 2, "lid": ["#000000", "#000000", "url(x)"], "line": "#000000", "lash": "#000000"}]),
+                 json.dumps(rig).replace("1024", "NaN"), dict(rig, name="x" * 70000)]
+        for one in wrong:
+            self.assertEqual(400, send(packed(one, body=picture, friend=picture)), str(one)[:80])
+        for data in (b"no zip", packed(rig, body=picture), packed(rig, body=b"<svg onload=alert(1)>", friend=picture), packed(rig, body=picture + bytes(9 * 1024 * 1024), friend=picture), good[:-30]):
+            self.assertEqual(400, send(data))
+        self.assertEqual(400, send(good, "0" * 64))
+        self.assertEqual(200, self.request("/api/face/character", cookie=alice)[0])
+        self.assertEqual(200, self.sync_request("face/character?gone=1", alice, b"{}")[0])
+        self.assertEqual(404, self.request("/api/face/character", cookie=alice)[0])
+        # The page can bring and remove both kinds, too.
+        for kind, data in (("picture", picture), ("character", good)):
+            address, sent = "/api/face/" + kind, {"file": base64.b64encode(data).decode()}
+            for wrong in ({}, {"file": "*"}, {"file": 1}, {"file": base64.b64encode(b"<svg/>").decode()}):
+                self.assertEqual(400, self.request(address, cookie=alice, body=wrong)[0], wrong)
+            self.assertEqual(401, self.request(address, body=sent)[0])
+            self.assertTrue(self.request(address, cookie=alice, body=sent)[1]["version"])
+            self.assertEqual(data, self.sync_request("face/%s?file=1" % kind, alice)[1])
+            self.assertEqual(404, self.sync_request("face/%s?file=1" % kind, self.bob)[0])
+            self.assertEqual("", self.request(address, cookie=alice, body={"file": ""})[1]["version"])
+            self.assertEqual(404, self.request(address, cookie=alice)[0])
+        self.assertEqual([404, 404], [self.request("/api/face/..%2Fx", cookie=alice)[0], self.sync_request("face/x", alice)[0]])
+
+    def test_what_does_not_sync_is_the_same_list_on_both_sides(self):
+        alice, page = self.alice, lambda who=self.alice: self.request("/api/settings", cookie=who)[1]["sync_off"]
+        self.addCleanup(self.noir.set_setting, "sync_off", "", "alice")
+        self.assertEqual({"off": []}, json.loads(self.sync_request("parts", alice)[1]))
+        answer = json.loads(self.sync_request("parts", alice, json.dumps({"off": ["tasks", "chats", "something new"]}))[1])
+        self.assertEqual(({"off": ["chats", "tasks"]}, ["chats", "tasks"], []), (answer, page(), page(self.bob)))
+        self.assertEqual(200, self.request("/api/settings", cookie=alice, body={"sync_off": ["face"]})[0])
+        self.assertEqual({"off": ["face"]}, json.loads(self.sync_request("parts", alice)[1]))
+        for wrong in ("face", [1], None):
+            self.assertEqual(400, self.request("/api/settings", cookie=alice, body={"sync_off": wrong})[0])
+            self.assertEqual(400, self.sync_request("parts", alice, json.dumps({"off": wrong}))[0])
+
     def test_encrypted_app_backups_arrive_in_pieces_and_stay_private(self):
         noir, name = self.noir, "NOIR_backup_2026-12-0%d_03-00-00.noir"
         data = b"NOIRENC1" + bytes(range(256)) * 1000
