@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.5/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.6/",
   "files": [
     {
-      "bytes": 3429614,
+      "bytes": 3435286,
       "path": "cairn.py",
-      "sha256": "87dcc56afcc21091bf29f3ae4a6968a2fbd1651a38034db808d278bb33177313"
+      "sha256": "94ed393aaca0c86d23887d89e44b0efd1b433cc1ab365461f8ff5378b60944a8"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 66,
-  "notes": "NOIR 0.9.4.8.5 - the small face is on the web pages, too, and it syncs with the NOIR server. Not a security update. Nonce 66.",
-  "released_utc": "2027-01-01T01:45:54Z",
+  "nonce": 67,
+  "notes": "NOIR 0.9.4.8.6 - the AI finds its way in long skills: it reads the sections it needs instead of the whole file, and skills can be four times as long. Not a security update. Nonce 67.",
+  "released_utc": "2027-01-01T02:39:17Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.4.8.5",
-  "sig": "6cvdJYENnKeSrH2d+ncPbNnN+96WLmoZi1ticJ43/7vwihN/TyRIRrgR1++iVlhdKXxeW6VS+b9MIoeujEdxAQ=="
+  "version": "0.9.4.8.6",
+  "sig": "vlR2kSVY3vjOqVasje0dunzDfBvvE1f/D48iCF/U3NQdRceDT1sqEMwHRQKcFxE9ZTBvXvGyASYuTQzlTUCXDw=="
 }
