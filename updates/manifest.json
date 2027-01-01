@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.3/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.4/",
   "files": [
     {
-      "bytes": 3377943,
+      "bytes": 3385302,
       "path": "cairn.py",
-      "sha256": "d1556979f8135589e9e6aefc8a61b2ced346ed5f6427ab6ef2e7165fd5b4fcb6"
+      "sha256": "928085cee19da962e8c8bb739eb5562a7f7710dd7d7a4398df284051e209d241"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 64,
-  "notes": "Speed counter in the chat (off by default): average prefill and decode tokens per second, cache share and time to first token over a window the user picks; only uncached text counts. Nonce 64.",
-  "released_utc": "2026-12-31T22:05:57Z",
+  "nonce": 65,
+  "notes": "NOIR 0.9.4.8.4 - bug-fix and robustness wave shared with the Android app: nothing gets cut off without a word, and tool output, edits, imports and exports stay faithful. Not a security update. Nonce 65.",
+  "released_utc": "2027-01-01T00:58:48Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.4.8.3",
-  "sig": "QnD2lbALQugmK8OI7HeoSQUwmE5cPVn5b7PCvZrP9ZhtuDYt6sYKj8G8DXFpp0Fr+DLXXTgVi3v9vQTbVkHhDg=="
+  "version": "0.9.4.8.4",
+  "sig": "Ru1rheebejwGHEFA3QxuGMRic8RpWaHuoraglffzYTi6LpOiM6JXiE1AsLRbKmU4vqC+NlUKpoLuQc0ikmckAg=="
 }
