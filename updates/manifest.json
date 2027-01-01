@@ -1,18 +1,18 @@
 {
-  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.4/",
+  "base_url": "https://raw.githubusercontent.com/K80-DEV/noir/main/updates/0.9.4.8.5/",
   "files": [
     {
-      "bytes": 3385302,
+      "bytes": 3429614,
       "path": "cairn.py",
-      "sha256": "928085cee19da962e8c8bb739eb5562a7f7710dd7d7a4398df284051e209d241"
+      "sha256": "87dcc56afcc21091bf29f3ae4a6968a2fbd1651a38034db808d278bb33177313"
     }
   ],
   "min_allowed_version": "0.6",
-  "nonce": 65,
-  "notes": "NOIR 0.9.4.8.4 - bug-fix and robustness wave shared with the Android app: nothing gets cut off without a word, and tool output, edits, imports and exports stay faithful. Not a security update. Nonce 65.",
-  "released_utc": "2027-01-01T00:58:48Z",
+  "nonce": 66,
+  "notes": "NOIR 0.9.4.8.5 - the small face is on the web pages, too, and it syncs with the NOIR server. Not a security update. Nonce 66.",
+  "released_utc": "2027-01-01T01:45:54Z",
   "schema": 1,
   "security": false,
-  "version": "0.9.4.8.4",
-  "sig": "Ru1rheebejwGHEFA3QxuGMRic8RpWaHuoraglffzYTi6LpOiM6JXiE1AsLRbKmU4vqC+NlUKpoLuQc0ikmckAg=="
+  "version": "0.9.4.8.5",
+  "sig": "6cvdJYENnKeSrH2d+ncPbNnN+96WLmoZi1ticJ43/7vwihN/TyRIRrgR1++iVlhdKXxeW6VS+b9MIoeujEdxAQ=="
 }
